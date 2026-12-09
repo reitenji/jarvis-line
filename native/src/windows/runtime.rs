@@ -45,7 +45,7 @@ fn now() -> i64 {
         .as_millis() as i64
 }
 fn digest(parts: &[&str], n: usize) -> String {
-    format!("{:x}", Sha256::digest(parts.join("\0")))[..n.min(64)].to_owned()
+    hex::encode(Sha256::digest(parts.join("\0")))[..n.min(64)].to_owned()
 }
 fn nonce() -> io::Result<String> {
     let mut buf = [0u8; 16];

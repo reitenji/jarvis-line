@@ -15,7 +15,7 @@ fn matches(path: &Path, hash: &str) -> bool {
         return false;
     }
     let mut buf = Vec::new();
-    f.take(8193).read_to_end(&mut buf).is_ok() && format!("{:x}", Sha256::digest(&buf)) == hash
+    f.take(8193).read_to_end(&mut buf).is_ok() && hex::encode(Sha256::digest(&buf)) == hash
 }
 
 pub fn apply(home: &Path, cfg: &mut Value) {

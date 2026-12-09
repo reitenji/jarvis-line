@@ -31,3 +31,5 @@ windows-sys = { version = "0.61", features = [
     "Win32_Media_Audio", "Win32_Security", "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects", "Win32_System_Threading",
 ] }
+hex = "0.4"
+digest-io = "0.1"
