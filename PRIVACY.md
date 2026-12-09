@@ -60,8 +60,9 @@ shutdown can leave temporary files behind under `~/.jarvis-line/tts/generated`.
 Jarvis Line's watcher, queue, and system/Kokoro speech paths run locally. The
 following actions can use the network:
 
-- Update checks use the configured update source on macOS/Linux or the GitHub
-  Releases API on Windows. The native CLI does not install updates.
+- Update checks read tags from the configured HTTPS Git repository on macOS/Linux
+  or contact the GitHub Releases API on Windows. They do not query a package index
+  or install updates.
 - `jarvis-line kokoro download --accept-license` downloads the pinned official
   Kokoro model release from GitHub and verifies its size and SHA-256 before use.
 - Choosing an English model in macOS Setup Assistant downloads

@@ -135,7 +135,7 @@ The Settings window edits common config values without requiring users to open
 the JSON file. Unknown/custom config keys are preserved on save. The app favors
 pickers and presets over free text, then blocks invalid combinations before
 writing config. Update settings are intentionally simple in the app: Jarvis Line
-checks the official GitHub release source on the selected interval.
+checks release tags from the configured Git repository (the official repository by default).
 
 ## Storage & Cleanup
 

@@ -145,10 +145,10 @@ final class SetupAssistantModel: ObservableObject {
     var reviewActions: [String] {
         var actions = ["Write the reviewed Jarvis Line configuration", "Run a local health check"]
         if plan.installKokoro {
-            actions.insert("Download verified Kokoro assets and install approved dependencies", at: 0)
+            actions.insert("Download and verify the Kokoro model and voice files", at: 0)
         }
         if plan.installPiper {
-            actions.insert("Download the English Piper voice and install its local runtime", at: 0)
+            actions.insert("Download and verify the English Piper model and its configuration", at: 0)
         }
         if plan.installCodexHook {
             actions.append("Install or refresh the bundled Codex hook")
@@ -1187,15 +1187,16 @@ struct VoiceInstallConsent: View {
         VStack(alignment: .leading, spacing: 7) {
             if model.plan.tts == "piper" {
                 Text("Install the English Piper voice").font(.headline)
-                Text("Download about 64 MB of model files from Hugging Face, plus the Piper runtime and dependencies from PyPI. The voice is an independent fan project. Speech runs locally.")
+                Text("Download about 64 MB from Hugging Face for the English Piper model and its configuration. The voice is an independent fan project.")
                 Link("Voice model and terms (MIT)", destination: URL(string: "https://huggingface.co/vishalrao8/piper-jarvis-high")!)
-                Link("Piper runtime (GPL-3.0-or-later)", destination: URL(string: "https://pypi.org/project/piper-tts/")!)
             } else {
                 Text("Install the English Kokoro voice").font(.headline)
-                Text("Download about 350 MB of verified model and voice files from kokoro-onnx on GitHub and install its dependencies on this Mac.")
+                Text("Download about 354 MB of model and voice files from the kokoro-onnx release on GitHub.")
+                Link("Voice model release", destination: URL(string: "https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0")!)
                 Link("Model license (Apache 2.0)", destination: URL(string: "https://www.apache.org/licenses/LICENSE-2.0")!)
             }
-            Toggle("I accept the license terms and approve this installation", isOn: $model.installAccepted)
+            Text("The app verifies both files and speaks locally using its bundled runtime.")
+            Toggle("I accept the model license and approve this download", isOn: $model.installAccepted)
                 .toggleStyle(.checkbox)
         }
         .font(.callout)

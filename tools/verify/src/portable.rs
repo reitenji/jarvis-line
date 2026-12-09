@@ -137,6 +137,23 @@ pub fn verify(archive: &Path, verify_models: bool) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn unpacks_deflated_portable_zip() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let archive = tmp.path().join("portable.zip");
+        let mut writer = zip::ZipWriter::new(fs::File::create_new(&archive)?);
+        writer.start_file(
+            "JarvisLine/bin/fixture",
+            zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated),
+        )?;
+        writer.write_all(b"packaged contents")?;
+        writer.finish()?;
+        let dest = tmp.path().join("extracted");
+        unpack(&archive, &dest)?;
+        ensure!(fs::read(dest.join("JarvisLine/bin/fixture"))? == b"packaged contents");
+        Ok(())
+    }
+    #[test]
     fn rejects_escape() {
         assert!(relative(Path::new("../outside")).is_err());
         assert!(relative(Path::new("/absolute")).is_err());

@@ -268,6 +268,10 @@ On macOS and Linux you can explicitly check the repository's release tags:
 jarvis-line update check --source git --repo https://github.com/reitenji/jarvis-line.git
 ```
 
+On macOS and Linux, checks read version tags from the configured HTTPS Git
+repository. A stored `pypi` source now uses Git without rewriting the settings
+file or contacting the old package index. The repository and ref are preserved;
+as before, version checks compare tags rather than checking out the ref.
 Windows checks the latest GitHub release for the Windows archive.
 `update apply` and `update install` print manual update instructions and exit
 with status 1; neither installs software. Replace the app from the DMG on

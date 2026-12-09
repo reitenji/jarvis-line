@@ -3,6 +3,19 @@ import Testing
 @testable import JarvisLine
 
 struct JarvisConfigContractTests {
+    @Test func legacyUpdateSourceIsReadAsGitWithoutReplacingCustomSettings() throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: path) }
+        let data = Data(#"{"update_source":"pypi","update_git_repo":"https://example.org/custom.git","update_git_ref":"release"}"#.utf8)
+        try data.write(to: path)
+        let draft = try JarvisConfigStore(path: path).load()
+        #expect(draft.updateSource == "git")
+        #expect(try Data(contentsOf: path) == data)
+        let saved = draft.applying(to: [:])
+        #expect(saved["update_git_repo"] as? String == "https://example.org/custom.git")
+        #expect(saved["update_git_ref"] as? String == "release")
+    }
+
     @Test func newMacSettingsUseSystemWithoutReplacingSavedKokoro() throws {
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: path) }

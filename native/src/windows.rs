@@ -33,6 +33,7 @@ pub fn load_config() -> Result<Value, String> {
     store::Paths::load()?.effective()
 }
 pub fn patch_config(v: &Value) -> Result<(), String> {
+    crate::update_settings::validate_edit(v)?;
     store::Paths::load()?.save(v, None, false).map(|_| ())
 }
 pub fn registered_hook(bin_dir: &Path, event: &str) -> Result<bool, String> {

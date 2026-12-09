@@ -29,14 +29,8 @@ fn execute(command: &str, args: &[OsString], bin_dir: &Path) -> Result<u8> {
             if action == "configure" {
                 return update::configure(rest);
             }
-            let values = if action == "apply" {
-                &["--source", "--package", "--repo", "--ref", "--index-url"][..]
-            } else {
-                &["--source", "--package", "--repo", "--ref"][..]
-            };
-            let a = Args::parse(rest, &["--pre"], values)?;
-            if !a.pos.is_empty() || !matches!(a.opts.get("--source"), None | Some(&"git" | &"pypi"))
-            {
+            let a = Args::parse(rest, &["--pre"], &["--source", "--repo", "--ref"])?;
+            if !a.pos.is_empty() || !matches!(a.opts.get("--source"), None | Some(&"git")) {
                 return Err(invalid("invalid update arguments"));
             }
             println!("{}", update::install_hint());
