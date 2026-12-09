@@ -37,6 +37,19 @@ jobs:
           for tool in checks package verify; do
             cargo test --locked --manifest-path "tools/$tool/Cargo.toml"
           done
+      - name: Generate native dependency catalog
+        if: matrix.os == 'ubuntu-latest' && matrix.suite == 'tools'
+        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          path: ./native
+          format: spdx-json
+          output-file: jarvis-line-ci.spdx.json
+          syft-version: v1.42.3
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Check the SBOM identifies this native release
+        if: matrix.os == 'ubuntu-latest' && matrix.suite == 'tools'
+        run: cargo run --locked --manifest-path tools/checks/Cargo.toml -- sbom jarvis-line-ci.spdx.json
 
   macos-app:
     runs-on: macos-latest

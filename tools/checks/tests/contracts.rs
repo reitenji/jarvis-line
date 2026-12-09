@@ -65,3 +65,53 @@ fn external_workflow_actions_are_pinned_and_no_step_uses_the_old_cli() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn shell_adapter_only_forwards_input_to_a_marked_permission_hook() {
+    use std::{
+        io::Write,
+        os::unix::fs::PermissionsExt,
+        process::{Command, Stdio},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let runtime = home.join("moved bundle");
+    let bin = runtime.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let cli = bin.join("jarvis-line");
+    fs::write(&cli, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/args\"\n/bin/cat > \"$HOME/input\"\necho private >&2\nexit 37\n").unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let fire = |event: &str| {
+        let mut child = Command::new("/bin/sh")
+            .arg(root().join("plugins/jarvis-line/hooks/dispatch.sh"))
+            .arg(event)
+            .env_clear()
+            .env("HOME", home)
+            .env("JARVIS_LINE_PLUGIN_CLI", &cli)
+            .env("PATH", "")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _ = child.stdin.take().unwrap().write_all(b"private fixture");
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success() && output.stdout.is_empty() && output.stderr.is_empty());
+    };
+    fire("SessionStart");
+    assert!(!home.join("args").exists());
+    fs::write(runtime.join(".jarvis-line-native-plugin-hook"), "").unwrap();
+    fire("SessionStart");
+    assert_eq!(
+        fs::read_to_string(home.join("args")).unwrap(),
+        "plugin-hook\nSessionStart\n"
+    );
+    assert_eq!(fs::read(home.join("input")).unwrap(), b"");
+    fire("PermissionRequest");
+    assert_eq!(
+        fs::read_to_string(home.join("args")).unwrap(),
+        "plugin-hook\nPermissionRequest\n"
+    );
+    assert_eq!(fs::read(home.join("input")).unwrap(), b"private fixture");
+}

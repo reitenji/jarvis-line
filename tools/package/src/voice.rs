@@ -170,8 +170,8 @@ fn extract_zip(data: &[u8], mut members: Members, dictionaries: Option<&Path>) -
     let mut seen = HashSet::new();
     for i in 0..archive.len() {
         let mut file = archive.by_index(i)?;
-        let name = file.name();
-        let dst = if let Some(i) = members.iter().position(|(n, _)| n == name) {
+        let name = file.name()?;
+        let dst = if let Some(i) = members.iter().position(|(n, _)| n == name.as_ref()) {
             members.swap_remove(i).1
         } else if let (Some(dir), Some(rel)) = (dictionaries, name.strip_prefix(DATA)) {
             if file.is_dir() {
