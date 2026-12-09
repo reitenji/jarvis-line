@@ -128,10 +128,12 @@ fn copy_crate(pkg: &toml::Value, cache: &Path, dest: &Path) -> Result<Value> {
         .as_ref()
         .and_then(|m| m.get("package"))
         .context("missing crate package manifest")?;
-    let declared = manifest
+    let required = manifest
         .get("license-file")
         .and_then(|s| s.as_str())
-        .map(Path::new);
+        .map(Path::new)
+        // This verified release points to AUTHORS for all three license notices.
+        .or_else(|| (tag == "r-efi-7.2.0").then(|| Path::new("AUTHORS")));
     let mut found = false;
     for entry in archive().entries()? {
         let mut entry = entry?;
@@ -149,7 +151,7 @@ fn copy_crate(pkg: &toml::Value, cache: &Path, dest: &Path) -> Result<Value> {
         if !(license
             || name.starts_with("COPYRIGHT")
             || name.starts_with("NOTICE")
-            || Some(rel) == declared)
+            || Some(rel) == required)
             || entry.header().entry_type().is_dir()
         {
             continue;
@@ -164,7 +166,7 @@ fn copy_crate(pkg: &toml::Value, cache: &Path, dest: &Path) -> Result<Value> {
             path.display()
         );
         let dst = dest.join(&tag).join(rel);
-        found |= declared.map_or(license, |p| p == rel);
+        found |= required.map_or(license, |p| p == rel);
         fs::create_dir_all(dst.parent().unwrap())?;
         io::copy(&mut entry, &mut fs::File::create_new(dst)?)?;
     }

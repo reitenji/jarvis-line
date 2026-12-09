@@ -2,8 +2,13 @@ use super::*;
 use flate2::{write::GzEncoder, Compression};
 use tempfile::tempdir;
 
-fn fixture(cache: &Path, entries: &[(&str, &[u8])]) -> Result<toml::Value> {
-    let tag = "example-1.0.0";
+fn fixture(
+    cache: &Path,
+    name: &str,
+    version: &str,
+    entries: &[(&str, &[u8])],
+) -> Result<toml::Value> {
+    let tag = format!("{name}-{version}");
     fs::create_dir_all(cache.join("registry"))?;
     let mut tar = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
     for (name, data) in entries {
@@ -16,8 +21,10 @@ fn fixture(cache: &Path, entries: &[(&str, &[u8])]) -> Result<toml::Value> {
     let sha = format!("{:x}", Sha256::digest(&data));
     fs::write(cache.join(format!("registry/{tag}.crate")), data)?;
     Ok(
-        format!("name = 'example'\nversion = '1.0.0'\nsource = '{REGISTRY}'\nchecksum = '{sha}'")
-            .parse()?,
+        format!(
+            "name = '{name}'\nversion = '{version}'\nsource = '{REGISTRY}'\nchecksum = '{sha}'"
+        )
+        .parse()?,
     )
 }
 
@@ -41,7 +48,7 @@ fn only_verified_upstream_and_declared_notices() -> Result<()> {
         ),
         ("src/lib.rs", b"private"),
     ]);
-    let mut pkg = fixture(&cache, &entries)?;
+    let mut pkg = fixture(&cache, "example", "1.0.0", &entries)?;
     let meta = copy_crate(&pkg, &cache, &out)?;
     assert_eq!(meta["checksum"], pkg["checksum"].as_str().unwrap());
     assert_eq!(meta["license-file"], "legal/terms");
@@ -66,6 +73,23 @@ fn only_verified_upstream_and_declared_notices() -> Result<()> {
 }
 
 #[test]
+fn r_efi_preserves_its_complete_authors_notice() -> Result<()> {
+    let tmp = tempdir()?;
+    let manifest = b"[package]\nlicense='MIT OR Apache-2.0 OR LGPL-2.1-or-later'";
+    let authors = b"LICENSE:\nAUTHORS-MIT:\nMIT text\nAUTHORS-ASL:\nApache notice\nAUTHORS-LGPL:\nLGPL notice\nCOPYRIGHT:\nattribution\n";
+    let pkg = fixture(
+        tmp.path(),
+        "r-efi",
+        "7.2.0",
+        &[("Cargo.toml", manifest), ("AUTHORS", authors)],
+    )?;
+    let out = tmp.path().join("out");
+    copy_crate(&pkg, tmp.path(), &out)?;
+    assert_eq!(fs::read(out.join("r-efi-7.2.0/AUTHORS"))?, authors);
+    Ok(())
+}
+
+#[test]
 fn missing_declared_or_upstream_license_fails() -> Result<()> {
     for manifest in [
         "[package]\nlicense-file='legal/absent'",
@@ -74,9 +98,12 @@ fn missing_declared_or_upstream_license_fails() -> Result<()> {
         let tmp = tempdir()?;
         let pkg = fixture(
             tmp.path(),
+            "example",
+            "1.0.0",
             &[
                 ("Cargo.toml", manifest.as_bytes()),
                 ("NOTICE", b"attribution"),
+                ("AUTHORS", b"contributors only"),
             ],
         )?;
         assert!(copy_crate(&pkg, tmp.path(), &tmp.path().join("out"))
