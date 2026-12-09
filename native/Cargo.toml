@@ -19,7 +19,7 @@ ort = { version = "=2.0.0-rc.12", default-features = false, features = ["load-dy
 libloading = "0.9"
 ndarray = "0.17"
 ndarray-npy = { version = "0.11", default-features = false }
-zip = { version = "4", default-features = false }
+zip = { version = "9", default-features = false }
 hound = "3.5"
 tempfile = { version = "3", default-features = false }
 sha2 = "0.10"
