@@ -175,6 +175,7 @@ fn config(p: &Paths, a: &[&str]) -> R<u8> {
             }
             let mut edits = json!({});
             edits[*key] = v;
+            crate::update_settings::validate_edit(&edits)?;
             p.save(&edits, None, false)?;
             println!("Set {key} = {}", edits[*key]);
             Ok(0)

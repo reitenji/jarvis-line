@@ -107,7 +107,6 @@ pub(super) fn configure(args: &[OsString]) -> Result<u8> {
             "--interval-hours",
             "--git-repo",
             "--git-ref",
-            "--index-url",
         ],
     )?;
     if !a.pos.is_empty() {
@@ -116,14 +115,13 @@ pub(super) fn configure(args: &[OsString]) -> Result<u8> {
     let mut edit = json!({});
     for (flag, v) in &a.opts {
         match *flag {
-            "--source" if matches!(*v, "pypi" | "git") => edit["update_source"] = json!(v),
+            "--source" if *v == "git" => edit["update_source"] = json!(v),
             "--enabled" if matches!(*v, "false" | "true") => {
                 edit["update_check_enabled"] = json!(*v == "true")
             }
             "--interval-hours" => edit["update_check_interval_hours"] = json!(a.int(flag, 0)?),
             "--git-ref" => edit["update_git_ref"] = json!(v),
             "--git-repo" => edit["update_git_repo"] = json!(v),
-            "--index-url" => edit["update_index_url"] = json!(v),
             _ => return Err(invalid("invalid update option")),
         }
     }
@@ -132,86 +130,45 @@ pub(super) fn configure(args: &[OsString]) -> Result<u8> {
     Ok(0)
 }
 pub(super) fn check(args: &[OsString]) -> Result<u8> {
-    let a = Args::parse(args, &[], &["--source", "--repo", "--index-url"])?;
-    if !a.pos.is_empty() || !matches!(a.opts.get("--source"), None | Some(&"pypi" | &"git")) {
+    let a = Args::parse(args, &[], &["--source", "--repo"])?;
+    if !a.pos.is_empty() || !matches!(a.opts.get("--source"), None | Some(&"git")) {
         return Err(invalid("invalid update arguments"));
     }
-    let cfg = crate::management::load_config().map_err(io::Error::other)?;
-    let get = |opt, key, def| {
-        a.opts
-            .get(opt)
-            .copied()
-            .or_else(|| cfg[key].as_str())
-            .unwrap_or(def)
-    };
-    let git = get("--source", "update_source", "pypi") == "git";
-    let latest = if git {
-        let repo = get("--repo", "update_git_repo", "");
-        repo.starts_with("https://")
-            .then(|| {
-                fetch(Command::new("/usr/bin/git").args([
-                    "ls-remote",
-                    "--tags",
-                    "--refs",
-                    "--",
-                    repo,
-                ]))
-            })
-            .flatten()
-            .and_then(|b| {
-                std::str::from_utf8(&b)
-                    .ok()?
-                    .lines()
-                    .filter_map(|s| {
-                        s.split_once("\trefs/tags/")
-                            .map(|(_, t)| t.strip_prefix('v').unwrap_or(t))
-                    })
-                    .filter_map(|t| Some((version(t)?, t)))
-                    .max()
-                    .map(|(_, s)| s.to_owned())
-            })
-    } else {
-        let url = get(
-            "--index-url",
-            "update_index_url",
-            "https://pypi.org/pypi/jarvis-line/json",
-        );
-        fetch(Command::new("/usr/bin/curl").args([
-            "-q",
-            "--globoff",
-            "--silent",
-            "--fail",
-            "--max-time",
-            "5",
-            "--max-filesize",
-            "1048576",
-            "--proto",
-            "=http,https",
-            "--",
-            url,
-        ]))
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|v| {
-            v["info"]["version"]
-                .as_str()
-                .filter(|s| version(s).is_some())
-                .map(str::to_owned)
+    let cfg = crate::management::stored_config().map_err(io::Error::other)?;
+    let repo = a
+        .opts
+        .get("--repo")
+        .copied()
+        .or_else(|| cfg["update_git_repo"].as_str())
+        .unwrap_or("https://github.com/reitenji/jarvis-line.git");
+    let latest = repo
+        .starts_with("https://")
+        .then(|| {
+            fetch(Command::new("/usr/bin/git").args(["ls-remote", "--tags", "--refs", "--", repo]))
         })
-    };
+        .flatten()
+        .and_then(|b| {
+            std::str::from_utf8(&b)
+                .ok()?
+                .lines()
+                .filter_map(|s| {
+                    s.split_once("\trefs/tags/")
+                        .map(|(_, t)| t.strip_prefix('v').unwrap_or(t))
+                })
+                .filter_map(|t| Some((version(t)?, t)))
+                .max()
+                .map(|(_, s)| s.to_owned())
+        });
     let Some(latest) = latest else {
-        println!(
-            "Could not check for updates.\nNext: {}",
-            if git {
-                "check your network, git authentication, or set \x60update_git_repo\x60 to a reachable repository."
-            } else {
-                "check your network or set \x60update_index_url\x60 to a reachable package index."
-            }
-        );
+        println!("Could not check for updates.\nNext: check your network, git authentication, or set `update_git_repo` to a reachable repository.");
         return Ok(1);
     };
     let current = env!("CARGO_PKG_VERSION");
-    crate::management::patch_config(&json!({"last_update_check_ts":files::now_ms()/1000}))
-        .map_err(io::Error::other)?;
+    // Checking a legacy source must not migrate or rewrite its settings file.
+    if cfg["update_source"] != "pypi" {
+        crate::management::patch_config(&json!({"last_update_check_ts":files::now_ms()/1000}))
+            .map_err(io::Error::other)?;
+    }
     println!("Current version: {current}\nLatest version: {latest}");
     if version(&latest) > version(current) {
         println!("Update available.\n{}", install_hint());

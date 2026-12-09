@@ -78,6 +78,7 @@ impl Paths {
         v.as_object_mut()
             .unwrap()
             .extend(raw.as_object().unwrap().clone());
+        crate::update_settings::effective(&mut v);
         Ok(v)
     }
     pub fn profile(&self, action: &str, name: Option<&str>) -> R<()> {

@@ -47,7 +47,7 @@ struct JarvisConfigDraft: Equatable {
     var command: String
     var updateCheckEnabled: Bool
     var updateCheckIntervalHours: Int
-    var updateSource: String
+    let updateSource = "git"
     var updateGitRepo: String
     var updateGitRef: String
 
@@ -211,7 +211,6 @@ struct JarvisConfigDraft: Equatable {
         command: "",
         updateCheckEnabled: true,
         updateCheckIntervalHours: 24,
-        updateSource: "git",
         updateGitRepo: "https://github.com/reitenji/jarvis-line.git",
         updateGitRef: "latest"
     )
@@ -254,7 +253,6 @@ struct JarvisConfigDraft: Equatable {
         }
         updateCheckEnabled = Self.bool(data["update_check_enabled"], defaults.updateCheckEnabled)
         updateCheckIntervalHours = Self.int(data["update_check_interval_hours"], defaults.updateCheckIntervalHours)
-        updateSource = Self.string(data["update_source"], defaults.updateSource)
         updateGitRepo = Self.string(data["update_git_repo"], defaults.updateGitRepo)
         updateGitRef = Self.string(data["update_git_ref"], defaults.updateGitRef)
     }
@@ -286,7 +284,6 @@ struct JarvisConfigDraft: Equatable {
         command: String,
         updateCheckEnabled: Bool,
         updateCheckIntervalHours: Int,
-        updateSource: String,
         updateGitRepo: String,
         updateGitRef: String
     ) {
@@ -316,7 +313,6 @@ struct JarvisConfigDraft: Equatable {
         self.command = command
         self.updateCheckEnabled = updateCheckEnabled
         self.updateCheckIntervalHours = updateCheckIntervalHours
-        self.updateSource = updateSource
         self.updateGitRepo = updateGitRepo
         self.updateGitRef = updateGitRef
     }
@@ -354,9 +350,9 @@ struct JarvisConfigDraft: Equatable {
         updated["command"] = command.trimmedNilOrValue
         updated["update_check_enabled"] = updateCheckEnabled
         updated["update_check_interval_hours"] = updateCheckIntervalHours
-        updated["update_source"] = "git"
-        updated["update_git_repo"] = "https://github.com/reitenji/jarvis-line.git"
-        updated["update_git_ref"] = "latest"
+        updated["update_source"] = data["update_source"] ?? updateSource
+        updated["update_git_repo"] = updateGitRepo
+        updated["update_git_ref"] = updateGitRef
         return updated
     }
 
@@ -557,7 +553,6 @@ struct JarvisConfigStore {
             "cleanup_interval_hours": 24,
             "update_check_enabled": true,
             "update_check_interval_hours": 24,
-            "update_index_url": "https://pypi.org/pypi/jarvis-line/json",
             "update_source": "git",
             "update_git_repo": "https://github.com/reitenji/jarvis-line.git",
             "update_git_ref": "latest",

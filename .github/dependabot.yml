@@ -1,20 +1,10 @@
 version: 2
 updates:
   - package-ecosystem: cargo
-    directory: "/native"
+    directories: ["/native", "/tools/checks", "/tools/package", "/tools/verify"]
     target-branch: develop
     schedule:
       interval: weekly
-
-  - package-ecosystem: pip
-    directory: "/"
-    target-branch: develop
-    schedule:
-      interval: weekly
-      day: monday
-      time: "04:30"
-      timezone: Europe/Istanbul
-    open-pull-requests-limit: 5
 
   - package-ecosystem: github-actions
     directory: "/"

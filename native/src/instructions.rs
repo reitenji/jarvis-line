@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 
-const STRICT: &str = include_str!("../../src/jarvis_line/templates/instructions-strict.txt");
-const MINIMAL: &str = include_str!("../../src/jarvis_line/templates/instructions-minimal.txt");
+const STRICT: &str = include_str!("../templates/instructions-strict.txt");
+const MINIMAL: &str = include_str!("../templates/instructions-minimal.txt");
 
 // Only renders: no config writes or edits to user files.
 pub fn snippet(args: &[OsString]) -> Option<String> {

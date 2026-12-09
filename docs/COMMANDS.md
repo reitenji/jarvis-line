@@ -1,8 +1,11 @@
 # Jarvis Line Command Reference
 
-This page shows practical usage and example output for each top-level `jarvis-line` command.
+Jump to [setup](#setup), [agent instructions](#instructions), [voice testing](#tts),
+[status](#status), [diagnosis](#doctor), or [support reports](#support-report).
+Outputs are examples; paths, voices and process IDs will vary.
 
-Exact paths, process IDs, versions, warnings, and audio behavior depend on your operating system, selected TTS backend, installed voices, queue state, and config. Treat these examples as shape-of-output references rather than exact snapshots.
+Using the Mac DMG? It doesn't add a terminal command to your path. In the
+examples, replace `jarvis-line` with `"/Applications/Jarvis Line.app/Contents/Resources/runtime/bin/jarvis-line"`.
 
 Examples showing settings under `~/.codex/hooks/` refer to Windows or legacy
 installs; Linux now uses the XDG config directory. See [Configuration](CONFIGURATION.md)
@@ -14,10 +17,7 @@ for each platform's active config and model paths.
 jarvis-line help
 ```
 
-```text
-usage: jarvis-line [-h] [--version] {help,setup,init,...} ...
-Voice notifications for AI coding agents, powered by hook-driven TTS.
-```
+Use `jarvis-line help COMMAND` for a command synopsis.
 
 ## `setup`
 
@@ -27,58 +27,21 @@ Recommended interactive setup:
 jarvis-line setup
 ```
 
-```text
-Jarvis line language
-  1. English
-  2. Turkish
-  ...
-Choose a number [1]:
+The native CLI prompts for language, voice, speech mode and agent. Selecting
+Codex offers hook installation. A missing managed English voice requires
+separate download and license consent. Review the settings and type `yes` at
+the final prompt to apply them. Setup prints agent instructions for you to
+review and paste; it does not edit Markdown.
 
-Voice backend
-  1. Kokoro local (recommended) - ready
-  2. System voice - say
-  ...
-
-Review setup:
-  Language: English
-  Voice backend: Kokoro local
-  Speech mode: commentary_and_final
-  Attention alerts: enabled
-  Agent: Codex
-  Instruction guidance: project AGENTS.md at /path/to/project
-  Instruction files are guidance only and will not be written.
-Apply this setup? [y/N]:
-
-Setup complete.
-Next: run `jarvis-line instructions print agents --language "English"`, review the output, and paste it into /path/to/project/AGENTS.md.
-```
-
-The wizard does not mutate config, install hooks, start runtime work, access the
-network, or play audio before the final confirmation. `Ctrl-C` or EOF before
-that confirmation prints `Setup cancelled. No changes were made.` Kokoro
-downloads and a voice test are separate explicit choices. The default agent is
-generic, and Codex hook installation appears only after Codex is selected.
-
-When unavailable English Kokoro is selected, setup prints the pinned upstream
-source, Apache-2.0 model license, and approximate 350 MB download size before
-asking for explicit acceptance. Declining leaves network work unapproved.
-
-For a non-interactive low-friction local default:
+For non-interactive local defaults:
 
 ```bash
 jarvis-line setup --default
 ```
 
-```text
-[OK] watcher script
-[OK] audio worker script
-Selected TTS: kokoro
-Next: run `jarvis-line tts test` to hear a sample.
-```
-
-The default path chooses ready Kokoro for English and ready system TTS for other
-languages. It stops without writing config when the compatible backend is not
-ready.
+On a fresh configuration this selects Kokoro when English is requested and the
+model is ready; otherwise it selects the system voice. It starts the runtime
+without downloading a voice.
 
 ### Machine Setup Interface
 
@@ -183,14 +146,8 @@ custom TTS separately with `jarvis-line tts use command --command ...`, then use
 jarvis-line init --codex --language "English"
 ```
 
-```text
-Config written: ~/.codex/hooks/jarvis_line_config.json
-Installed or refreshed Codex SessionStart and PermissionRequest hooks.
-Jarvis Line instructions were not written automatically.
-Next: choose agent and project/global scope, then run `jarvis-line instructions print agents --language "English"` and paste the output into the instruction file your agent reads.
-Jarvis Line init complete.
-Next: run `jarvis-line doctor` to verify the install, or start using Codex.
-```
+This configures the native runtime, installs the Codex hooks and prints
+instructions to review and paste. Run `jarvis-line doctor` to check it.
 
 ## `doctor`
 
@@ -308,30 +265,20 @@ Latest version: 0.1.0
 Jarvis Line is up to date.
 ```
 
-For GitHub tag-based installs, check tags from the configured git repository:
+On macOS and Linux you can explicitly check the repository's release tags:
 
 ```bash
 jarvis-line update check --source git --repo https://github.com/reitenji/jarvis-line.git
 ```
 
-```text
-Current version: 0.1.0
-Latest version: 0.1.0
-Jarvis Line is up to date.
-```
-
-To check and install the latest GitHub release tag in one step:
-
-```bash
-jarvis-line update apply
-```
-
-```text
-Current version: 0.1.0b1
-Latest version: 0.1.0
-Installing the Jarvis Line update with pip.
-Next: run `jarvis-line --version` and `jarvis-line doctor`.
-```
+On macOS and Linux, checks read version tags from the configured HTTPS Git
+repository. A stored `pypi` source now uses Git without rewriting the settings
+file or contacting the old package index. The repository and ref are preserved;
+as before, version checks compare tags rather than checking out the ref.
+Windows checks the latest GitHub release for the Windows archive.
+`update apply` and `update install` print manual update instructions and exit
+with status 1; neither installs software. Replace the app from the DMG on
+macOS, or stop the runtime and replace the complete archive on Windows/Linux.
 
 ## `start`
 
@@ -572,12 +519,11 @@ jarvis-line kokoro verify
 Kokoro: verified
 ```
 
-`download` writes only to Jarvis Line's managed model directory and activates
-those paths after both assets succeed. It preserves an existing mismatched
-managed file unless `--force` is supplied. `--force` still replaces it only
-after the new temporary file passes integrity verification. Custom models are
-supported through manual configuration but will not match the official manifest
-unless they are byte-for-byte the pinned release assets.
+`download` installs the model pair in the managed voice directory.
+Select the voice with `jarvis-line tts use kokoro`. The native CLI also
+recognizes `kokoro install-deps` for compatibility; it reports that the
+libraries are bundled and installs nothing. For custom model paths and
+official asset verification, see the [Kokoro recipe](recipes/kokoro.md).
 
 ## `support-report`
 
@@ -688,16 +634,5 @@ require this export.
 jarvis-line tts test --text "Jarvis line test is ready."
 ```
 
-```text
-stream://played
-*sound plays*
-```
-
-Some system TTS backends may simply play audio and exit without printing extra terminal output.
-
-Timing notes:
-
-- `jarvis-line tts test` measures the full command duration, including synthesis and playback.
-- In local macOS dogfood testing, a short Kokoro test line took about `8.24s` end to end.
-- The same short line with system TTS took about `3.94s` end to end.
-- For queued Jarvis lines, Kokoro typically started the first audible audio chunk in about `2.1s` to `3.2s`; the remaining time was the spoken line itself.
+This tests the selected voice on the actual output device; terminal output
+depends on the backend. Use `tts render` for a silent model check.

@@ -36,13 +36,13 @@ No license files are fetched when the app runs.
 ## Kokoro
 
 - [`kokoro-onnx`](https://github.com/thewh1teagle/kokoro-onnx) is the MIT
-  upstream reference, used as a package only by the legacy Python CLI.
+  upstream reference; it is not a runtime dependency.
   The native tokenizer uses the same [v1 vocabulary](https://github.com/thewh1teagle/kokoro-onnx/blob/3596b26764286a7de9d90c363e988d50578918e5/src/kokoro_onnx/config.json).
 - The pinned `kokoro-v1.0.onnx` and `voices-v1.0.bin` assets are obtained from
   the upstream [`model-files-v1.0` release](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0).
   The upstream project identifies the model as Apache-2.0 licensed.
-- Jarvis Line does not bundle those model assets in its Python package or macOS
-  app. The explicit download command shows the source and license, then verifies
+- Jarvis Line does not bundle those model assets in its app or CLI archives.
+  The download requires explicit license acceptance and verifies
   pinned file size and SHA-256 values before installation.
 
 ## Piper
@@ -50,15 +50,14 @@ No license files are fetched when the app runs.
 The optional English voice is downloaded from
 [vishalrao8/piper-jarvis-high](https://huggingface.co/vishalrao8/piper-jarvis-high).
 The author lists MIT and describes the model as an independent fan project.
-It is not an official character voice or an endorsement. The voice and the
-[GPL-licensed Python Piper runtime](https://pypi.org/project/piper-tts/) have separate licenses;
-neither is included in the base DMG. The native CLI runs the selected Piper
-ONNX model directly. Review the upstream terms before use.
+It is not an official character voice or an endorsement. The native CLI runs
+the selected ONNX model directly using the libraries listed above. Review
+the upstream model terms before downloading it.
 
 ## Other Optional Tools
 
-Key Kokoro playback dependencies, system speech tools, custom TTS providers,
-and development/test packages are listed in [docs/TTS.md](docs/TTS.md). Jarvis Line
+System speech tools and optional custom TTS providers are described in
+[docs/TTS.md](docs/TTS.md). Jarvis Line
 does not grant rights to third-party services, voices, models, or content; users
 must follow the license and usage terms of the components they choose.
 

@@ -1,151 +1,227 @@
 #![cfg(unix)]
+use serde_json::{json, Value};
+use std::{
+    fs::{self, File},
+    io::{self, Read},
+    os::unix::{
+        fs::{symlink, MetadataExt},
+        process::CommandExt,
+    },
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
-use std::{env, path::Path, process::Command};
+struct Queue {
+    home: tempfile::TempDir,
+    path: PathBuf,
+    lock: PathBuf,
+}
+impl Queue {
+    fn new() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".codex/hooks");
+        Self {
+            home,
+            path: dir.join("jarvis_line_audio_queue.json"),
+            lock: dir.join(".jarvis_line.lock"),
+        }
+    }
+    fn dir(&self) -> &Path {
+        self.path.parent().unwrap()
+    }
+    fn command(&self, op: &str) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_jarvis-line"));
+        c.env_clear()
+            .env("HOME", self.home.path())
+            .env("PATH", "")
+            .env("CODEX_HOME", self.home.path().join("decoy"))
+            .args(["queue", op]);
+        c
+    }
+    fn run(&self, op: &str) -> Output {
+        self.command(op).output().unwrap()
+    }
+    fn write(&self, value: Value) {
+        fs::create_dir_all(self.dir()).unwrap();
+        fs::write(&self.path, value.to_string()).unwrap();
+    }
+}
 
-// Exercise both implementations on one real queue; the staged native binary
-// has no sibling interpreter, so successful calls cannot be Python fallbacks.
-fn fixture(check: &str) {
-    let setup = r#"
-import contextlib, io, json, os, shutil, stat, subprocess, sys, tempfile, time
-from pathlib import Path
-tmp = tempfile.TemporaryDirectory()
-home = Path(tmp.name)
-os.environ.update(HOME=str(home), CODEX_HOME=str(home / 'decoy'))
-sys.path.insert(0, sys.argv[1])
-from jarvis_line import cli, audio_worker
-bin = Path(shutil.copy2(sys.argv[2], home / 'jarvis-line'))
-queue, lock = cli.QUEUE_PATH, cli.RUNTIME_LOCK_PATH
-def run(*args):
-    return subprocess.run([bin, 'queue', *args], capture_output=True, text=True, timeout=4)
-def output(command, stdout, stderr='', rc=0):
-    assert (command.returncode, command.stdout, command.stderr) == (rc, stdout, stderr), command
-"#;
-    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .join("src");
-    let out = Command::new("python3")
-        .args(["-I", "-B", "-c"])
-        .arg(format!("{setup}\n{check}"))
-        .arg(src)
-        .arg(env!("CARGO_BIN_EXE_jarvis-line"))
-        .env_clear()
-        .env("PATH", env::var_os("PATH").unwrap_or_default())
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
+fn output(o: Output, code: i32, stdout: &str, stderr: &str) {
+    assert_eq!(o.status.code(), Some(code), "{o:?}");
+    assert_eq!(String::from_utf8(o.stdout).unwrap(), stdout);
+    assert_eq!(String::from_utf8(o.stderr).unwrap(), stderr);
+}
+const CLEARED: &str = "Cleared Jarvis Line queue.\n";
+
+#[test]
+fn status_formats_jobs_without_creating_or_changing_state() {
+    let q = Queue::new();
+    let empty = "Jarvis Line queue\njobs: 0\n";
+    output(q.run("status"), 0, empty, "");
+    assert!(!q.home.path().join(".codex").exists());
+    let pair = "\u{fc}\u{1f305}";
+    q.write(
+        json!({"jobs":[{"phase":"final","message_id":"id 1","jarvis_line":pair.repeat(41)},
+        {"jarvis_line":null},{"phase":"attention","message_id":42,"jarvis_line":false}]}),
     );
+    let before = fs::read(&q.path).unwrap();
+    output(
+        q.run("status"),
+        0,
+        &format!(
+            "Jarvis Line queue\njobs: 3\n- final id 1 {}\n- None None \n- attention 42 \n",
+            pair.repeat(40)
+        ),
+        "",
+    );
+    assert_eq!(fs::read(&q.path).unwrap(), before);
+    assert!(!q.lock.exists());
+    fs::write(&q.path, b"{bad").unwrap();
+    output(q.run("status"), 0, empty, "");
+    assert!(!q.home.path().join("decoy").exists());
 }
 
 #[test]
-fn status_matches_python_and_never_creates_state() {
-    fixture(
-        r#"
-empty = 'Jarvis Line queue\njobs: 0\n'
-output(run('status'), empty)
-assert not (home / '.codex').exists()
-jobs = [{'phase': 'final', 'message_id': 'id 1', 'jarvis_line': 'ü🌅' * 41},
-        {'jarvis_line': None}, {'phase': 'attention', 'message_id': 42, 'jarvis_line': False}]
-cli.save_json(queue, {'jobs': jobs})
-before = queue.read_bytes()
-with contextlib.redirect_stdout(io.StringIO()) as expected:
-    cli.queue_status(None)
-output(run('status'), expected.getvalue())
-assert queue.read_bytes() == before and not lock.exists()
-queue.write_bytes(b'{bad')
-output(run('status'), empty)
-assert not Path(os.environ['CODEX_HOME']).exists()
-"#,
+fn clear_uses_a_stable_nonblocking_lock_and_atomically_replaces_the_queue() {
+    let q = Queue::new();
+    // Verify that private modes do not depend on a restrictive caller umask.
+    let mut c = q.command("clear");
+    unsafe {
+        c.pre_exec(|| {
+            libc::umask(0);
+            Ok(())
+        });
+    }
+    output(c.output().unwrap(), 0, CLEARED, "");
+    assert_eq!(q.lock.metadata().unwrap().mode() & 0o777, 0o600);
+    assert_eq!(q.path.metadata().unwrap().mode() & 0o777, 0o600);
+    q.write(json!({"jobs":[{"phase":"final"}],"obsolete_key":true,"watch_handoff":{"offset":123}}));
+    let lock = File::open(&q.lock).unwrap();
+    lock.try_lock().unwrap();
+    let mut old = File::open(&q.path).unwrap();
+    let original = fs::read(&q.path).unwrap();
+    output(
+        q.run("clear"),
+        1,
+        "",
+        "The runtime queue is busy; try again.\n",
     );
-}
-
-#[test]
-fn clear_shares_pythons_nonblocking_lock_and_atomically_replaces_the_queue() {
-    fixture(
-        r#"
-os.umask(0)
-output(run('clear'), 'Cleared Jarvis Line queue.\n')
-assert stat.S_IMODE(lock.stat().st_mode) == 0o600
-cli.save_json(queue, {'jobs': [{'phase': 'final'}], 'obsolete_key': True})
-lock_inode = lock.stat().st_ino
-with queue.open('rb') as old:
-    original = old.read()
-    with audio_worker.try_file_lock(lock) as acquired:
-        assert acquired
-        output(run('clear'), '', 'The runtime queue is busy; try again.\n', 1)
-        output(run('status'), 'Jarvis Line queue\njobs: 1\n- final None \n')
-        assert queue.read_bytes() == original
-    start = time.time_ns() // 10**6
-    output(run('clear'), 'Cleared Jarvis Line queue.\n')
-    cleared = cli.load_json(queue, None)
-    ts = cleared['updated_ts_ms']
-    assert start <= ts <= time.time_ns() // 10**6
-    assert queue.read_bytes() == (json.dumps({'jobs': [], 'updated_ts_ms': ts}, indent=2) + '\n').encode()
-    old.seek(0)
-    assert old.read() == original and os.fstat(old.fileno()).st_ino != queue.stat().st_ino
-assert stat.S_IMODE(queue.stat().st_mode) == 0o600
-assert lock.stat().st_ino == lock_inode
-assert set(queue.parent.iterdir()) == {lock, queue}
-audio_worker.update_json(queue, {}, lambda data: data['jobs'].append({'phase': 'again'}), lock)
-output(run('status'), 'Jarvis Line queue\njobs: 1\n- again None \n')
-"#,
+    output(
+        q.run("status"),
+        0,
+        "Jarvis Line queue\njobs: 1\n- final None \n",
+        "",
     );
+    assert_eq!(fs::read(&q.path).unwrap(), original);
+    lock.unlock().unwrap();
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+    };
+    let start = now();
+    output(q.run("clear"), 0, CLEARED, "");
+    let bytes = fs::read(&q.path).unwrap();
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    let ts = value["updated_ts_ms"].as_u64().unwrap();
+    assert!((start..=now()).contains(&ts));
+    let expected = json!({"jobs":[],"updated_ts_ms":ts,"watch_handoff":{"offset":123}});
+    assert_eq!(
+        bytes,
+        format!("{}\n", serde_json::to_string_pretty(&expected).unwrap()).as_bytes()
+    );
+    let mut retained = Vec::new();
+    old.read_to_end(&mut retained).unwrap();
+    assert_eq!(retained, original);
+    assert_ne!(
+        old.metadata().unwrap().ino(),
+        q.path.metadata().unwrap().ino()
+    );
+    assert_eq!(
+        lock.metadata().unwrap().ino(),
+        q.lock.metadata().unwrap().ino()
+    );
+    assert_eq!(fs::read_dir(q.dir()).unwrap().count(), 2);
 }
 
 #[test]
 fn refuses_redirected_queue_lock_and_directories() {
-    fixture(
-        r#"
-queue.parent.mkdir(parents=True)
-target = home / 'outside'
-target.write_text('{"jobs":[{"jarvis_line":"not for display"}]}')
-original = target.read_bytes()
-for path in (queue, lock):
-    path.symlink_to(target)
-    assert run('clear').returncode == 1 and path.is_symlink()
-    assert 'not for display' not in run('status').stdout
-    assert target.read_bytes() == original
-    path.unlink()
-    lock.unlink(missing_ok=True)
-os.link(target, queue)
-assert run('clear').returncode == 1 and queue.samefile(target)
-assert 'not for display' not in run('status').stdout
-queue.unlink()
-lock.unlink(missing_ok=True)
-os.mkfifo(queue)
-assert run('clear').returncode == 1 and run('status').returncode == 1
-queue.unlink()
-lock.unlink(missing_ok=True)
-queue.parent.rmdir()
-outside = home / 'outside-dir'
-outside.mkdir()
-for path in (queue.parent, home / '.codex'):
-    if path.exists(): path.rmdir()
-    path.symlink_to(outside, target_is_directory=True)
-    assert run('clear').returncode == 1 and not list(outside.iterdir())
-    path.unlink()
-"#,
+    let q = Queue::new();
+    fs::create_dir_all(q.dir()).unwrap();
+    let target = q.home.path().join("outside");
+    let original = br#"{"jobs":[{"jarvis_line":"not for display"}]}"#;
+    fs::write(&target, original).unwrap();
+    for path in [&q.path, &q.lock] {
+        symlink(&target, path).unwrap();
+        assert_eq!(q.run("clear").status.code(), Some(1));
+        assert!(path.is_symlink());
+        assert!(!String::from_utf8(q.run("status").stdout)
+            .unwrap()
+            .contains("not for display"));
+        assert_eq!(fs::read(&target).unwrap(), original);
+        fs::remove_file(path).unwrap();
+        if q.lock.exists() {
+            fs::remove_file(&q.lock).unwrap();
+        }
+    }
+    fs::hard_link(&target, &q.path).unwrap();
+    assert_eq!(q.run("clear").status.code(), Some(1));
+    assert_eq!(
+        q.path.metadata().unwrap().ino(),
+        target.metadata().unwrap().ino()
     );
+    assert!(!String::from_utf8(q.run("status").stdout)
+        .unwrap()
+        .contains("not for display"));
+    fs::remove_file(&q.path).unwrap();
+    assert!(Command::new("mkfifo")
+        .arg(&q.path)
+        .status()
+        .unwrap()
+        .success());
+    for op in ["status", "clear"] {
+        assert_eq!(q.run(op).status.code(), Some(1));
+    }
+    fs::remove_file(&q.path).unwrap();
+    fs::remove_file(&q.lock).unwrap();
+    let outside = q.home.path().join("outside-dir");
+    fs::create_dir(&outside).unwrap();
+    for path in [q.dir(), q.dir().parent().unwrap()] {
+        fs::remove_dir(path).unwrap();
+        symlink(&outside, path).unwrap();
+        assert_eq!(q.run("clear").status.code(), Some(1));
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+        fs::remove_file(path).unwrap();
+    }
 }
 
 #[test]
 fn failed_write_keeps_original_and_releases_lock() {
-    fixture(
-        r#"
-import resource, signal
-cli.save_json(queue, {'jobs': [{'phase': 'keep'}]})
-original = queue.read_bytes()
-def limit_child():
-    resource.setrlimit(resource.RLIMIT_FSIZE, (1, 1))
-    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
-p = subprocess.run([bin, 'queue', 'clear'], preexec_fn=limit_child,
-                   capture_output=True, text=True, timeout=4)
-assert p.returncode == 1 and not p.stdout and 'busy' not in p.stderr
-assert queue.read_bytes() == original and set(queue.parent.iterdir()) == {queue, lock}
-with audio_worker.try_file_lock(lock) as acquired: assert acquired
-"#,
-    );
+    let q = Queue::new();
+    q.write(json!({"jobs":[{"phase":"keep"}]}));
+    let original = fs::read(&q.path).unwrap();
+    let mut c = q.command("clear");
+    unsafe {
+        c.pre_exec(|| {
+            let limit = libc::rlimit {
+                rlim_cur: 1,
+                rlim_max: 1,
+            };
+            if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0
+                || libc::signal(libc::SIGXFSZ, libc::SIG_IGN) == libc::SIG_ERR
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let o = c.output().unwrap();
+    assert_eq!(o.status.code(), Some(1), "{o:?}");
+    assert!(o.stdout.is_empty() && !String::from_utf8_lossy(&o.stderr).contains("busy"));
+    assert_eq!(fs::read(&q.path).unwrap(), original);
+    assert_eq!(fs::read_dir(q.dir()).unwrap().count(), 2);
+    File::open(q.lock).unwrap().try_lock().unwrap();
 }
