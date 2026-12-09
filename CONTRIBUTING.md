@@ -20,51 +20,37 @@ cd jarvis-line
 git remote add upstream https://github.com/reitenji/jarvis-line.git
 git fetch upstream
 git switch -c feature/short-description upstream/develop
-python3 -m pip install -e ".[test]"
+cargo build --locked --manifest-path native/Cargo.toml
 ```
 
 Use `feature/*` for features and `fix/*` for bug fixes. Do not target `main` directly. Maintainers promote reviewed changes from `develop` to `main` for releases.
 
 ## Verification
 
-Run the checks that apply to your change:
+From the repository root, use stable Rust and Cargo to run the runtime and tooling tests:
 
 ```bash
-python3 -m compileall -q src/jarvis_line
-PYTHONPATH=src python3 tests/run_smoke.py
-python3 -m pytest -q
-python3 scripts/check_version_consistency.py
-python3 -m build --wheel --outdir build/clean-dist
-python3 scripts/verify_clean_install.py build/clean-dist
-PYTHONPATH=src python3 scripts/soak_runtime.py --mode quick --seed 1 --json
+cargo test --locked --manifest-path native/Cargo.toml
+cargo test --locked --manifest-path tools/package/Cargo.toml
+cargo test --locked --manifest-path tools/verify/Cargo.toml
+cargo test --locked --manifest-path tools/checks/Cargo.toml
 ```
 
-Quick soak is the pull-request gate for deterministic multi-session queue,
-expiry, recovery, locking, trace, privacy, and lifecycle invariants. Changes to
-the watcher, queue, worker, diagnostics, or recovery paths should also run the
-scheduled workload locally when practical:
+For queue or worker changes on macOS/Linux, run the longer native soak:
 
 ```bash
-PYTHONPATH=src python3 scripts/soak_runtime.py --mode extended --seed 1 --output soak-report.json
+cargo test --locked --manifest-path native/Cargo.toml --test worker_soak extended_multi_session -- --ignored --exact
 ```
 
-Both modes use a temporary isolated runtime and fake speech. They do not read
-the active user home, touch the live queue or processes, play audio, or make
-network requests. The JSON report contains aggregate evidence only.
-
-On macOS, changes that affect the native manager app also require:
+For changes to the macOS app or bundle, use Xcode and the native executable
+from the development setup above:
 
 ```bash
-swift test --package-path apps/macos/JarvisLine
+JARVIS_TEST_NATIVE_CLI="$PWD/native/target/debug/jarvis-line" swift test --package-path apps/macos/JarvisLine
 bash scripts/verify-macos-artifacts.sh
 ```
 
-The macOS bundle also builds the Rust crate in `native/`. Install stable Rust
-and Cargo on your build machine; app users do not need either. Test it with
-`cargo test --locked --manifest-path native/Cargo.toml`. See the
-[runtime notes](docs/RUST-RUNTIME.md) for the packaged voice checks. Python
-is used by developer test tools and the reference implementation, not by
-the native app, CLI archives or managed voices.
+See the [runtime notes](docs/RUST-RUNTIME.md) for native CLI integration and optional real-model checks.
 
 The Swift test target uses Apple's Swift Testing runtime. A Command Line Tools
 only installation may compile the app without exposing that test module. In
@@ -72,15 +58,7 @@ that environment, run `swift build --package-path apps/macos/JarvisLine`, note
 the limitation in the pull request, and let the full-Xcode macOS CI runner
 execute the test suite.
 
-For dependency or security-workflow changes, also validate the optional Kokoro
-dependency graph in a clean virtual environment:
-
-```bash
-python3 -m pip install -e ".[kokoro,security,test]"
-python3 -m pip_audit --local --skip-editable
-```
-
-CI repeats the Python checks on macOS, Linux, and Windows. Explain in the pull request when a platform-specific check cannot be run locally.
+Explain in the pull request which platform-specific checks you could not run.
 
 ## Bug Reports and Privacy
 

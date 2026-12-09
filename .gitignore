@@ -1,14 +1,7 @@
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
 .DS_Store
 dist/
 build/
-*.egg-info/
-.venv/
-venv/
 .build/
 /native/target/
+/tools/*/target/
 .superpowers/

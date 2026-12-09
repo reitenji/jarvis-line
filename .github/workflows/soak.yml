@@ -22,18 +22,13 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: Extended runtime soak
-        run: python scripts/soak_runtime.py --mode extended --seed 1 --output soak-report.json
-        env:
-          PYTHONPATH: src
-      - name: Upload privacy-safe soak report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: soak-report-${{ matrix.os }}
-          path: soak-report.json
-          if-no-files-found: warn
-          retention-days: 7
+      - name: Extended Unix worker soak
+        if: runner.os != 'Windows'
+        run: cargo test --locked --manifest-path native/Cargo.toml --test worker_soak extended_multi_session -- --ignored --exact
+      - name: Repeated Windows delivery and restart soak
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          for pass in {1..16}; do
+            cargo test --locked --manifest-path native/Cargo.toml --test windows_runtime
+          done

@@ -19,78 +19,37 @@ jobs:
       verify_models: true
 
   smoke:
+    # Keep the six existing branch-protection contexts until maintainers rename them.
+    name: smoke (${{ matrix.os }}, ${{ matrix.suite == 'runtime' && '3.10' || '3.12' }})
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        python-version: ["3.10", "3.12"]
+        suite: [runtime, tools]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: ${{ matrix.python-version }}
-      - name: Syntax check
-        run: python -m compileall -q src/jarvis_line
-      - name: Smoke tests
-        run: python tests/run_smoke.py
-        env:
-          PYTHONPATH: src
-      - name: Pytest
+      - if: matrix.suite == 'runtime'
+        run: cargo test --locked --manifest-path native/Cargo.toml
+      - if: matrix.suite == 'tools'
+        shell: bash
         run: |
-          python -m pip install -e ".[test]"
-          python -m pytest -q
-      - name: Quick runtime soak
-        if: matrix.python-version == '3.12'
-        run: python scripts/soak_runtime.py --mode quick --seed 1 --json
-        env:
-          PYTHONPATH: src
-      - name: Build wheel for isolated install check
-        if: matrix.python-version == '3.12'
-        run: |
-          python -m pip install --upgrade build
-          python -m build --wheel --outdir clean-dist
-      - name: Verify clean install and uninstall
-        if: matrix.python-version == '3.12'
-        run: python scripts/verify_clean_install.py clean-dist
-      - name: Unpack wheel for SBOM cataloging
-        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
-        run: |
-          mkdir -p build/sbom-wheel
-          python -m zipfile -e clean-dist/jarvis_line-*.whl build/sbom-wheel
-      - name: Generate SPDX SBOM smoke artifact
-        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
-        with:
-          path: ./build/sbom-wheel
-          format: spdx-json
-          output-file: ./clean-dist/jarvis-line-ci.spdx.json
-          syft-version: v1.42.3
-          upload-artifact: false
-          upload-release-assets: false
-      - name: Validate SPDX SBOM smoke artifact
-        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
-        run: python scripts/validate_sbom.py clean-dist/jarvis-line-ci.spdx.json
+          for tool in checks package verify; do
+            cargo test --locked --manifest-path "tools/$tool/Cargo.toml"
+          done
 
   macos-app:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: Verify version metadata
-        run: python scripts/check_version_consistency.py
-      - name: Test native runtime
-        run: |
-          cargo test --locked --manifest-path native/Cargo.toml
-          cargo build --locked --manifest-path native/Cargo.toml
-          python -m pip install -e ".[test]"
-          JARVIS_TEST_REQUIRE_NATIVE=1 python -m pytest -q tests/test_native_*.py
+      - name: Build native runtime for Swift integration
+        run: cargo build --locked --manifest-path native/Cargo.toml
       - name: Test Swift package
         run: JARVIS_TEST_NATIVE_CLI="$PWD/native/target/debug/jarvis-line" swift test --package-path apps/macos/JarvisLine
       - name: Verify app and DMG artifacts
         run: bash scripts/verify-macos-artifacts.sh
+      - name: Verify both official voice models with the packaged runtime
+        run: cargo run --locked --manifest-path tools/verify/Cargo.toml -- macos-voice-install "apps/macos/JarvisLine/dist/Jarvis Line.app" --accept-licenses
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: jarvis-line-macos-smoke

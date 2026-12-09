@@ -90,8 +90,8 @@ On success, stdout contains only a normalized receipt, for example
 `{"ok":true,"version":1,"phase":"final","attention_type":null}`, and the exit
 code is `0`. On invalid input, stderr contains a JSON error and the exit code
 is `2`. Neither output includes the source, session ID, spoken line, or text.
-Supply an integer `version` and string fields; the diagnostic does not perform
-Python-specific coercions. A valid receipt is not a delivery confirmation.
+Supply an integer `version` and string fields. A valid receipt is not a
+delivery confirmation.
 
 ## Adapter Contract
 

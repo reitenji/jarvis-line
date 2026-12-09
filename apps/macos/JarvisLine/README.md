@@ -18,8 +18,8 @@ For the quickest start, choose **System voice**: it uses the installed Mac
 voice without downloading a model. To use another language, choose the same
 language in setup and a matching voice in **System Settings > Accessibility >
 Read & Speak**. For a local English model, choose **Piper** or **Kokoro**, then
-review and approve the download. Kokoro model assets total about 354 MB, plus
-the audio dependencies. You can start with the system voice and add a model
+review and approve the download. Kokoro model assets total about 354 MB; the
+inference libraries ship with the app. You can start with the system voice and add a model
 later. Existing custom Piper wrappers remain supported. See [TTS options](../../../docs/TTS.md).
 
 Open it any time from **Settings > General > Open Setup Assistant**. If setup
@@ -105,10 +105,8 @@ is ad-hoc signed but not notarized, so macOS may show a Gatekeeper warning
 outside development machines.
 
 Packaging builds for the host Mac's architecture. The app contains the Rust
-CLI and verified native ONNX Runtime and eSpeak NG libraries. Python is used
-only on the build machine to collect license notices and drive tests. No
-interpreter, site-packages or virtual environment is installed for the app or
-its built-in voices.
+CLI and verified native ONNX Runtime and eSpeak NG libraries. See the
+[contributor guide](../../../CONTRIBUTING.md#verification) for build checks.
 
 When installing a newer build, drag `Jarvis Line.app` onto the Applications
 shortcut and choose Replace if Finder asks. The app uses a stable bundle
