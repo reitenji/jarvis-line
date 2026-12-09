@@ -1,0 +1,42 @@
+name: Native CLI archives
+
+on:
+  workflow_call:
+    inputs:
+      verify_models:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  archive:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            archive: JarvisLine-linux-x86_64.tar.gz
+          - os: ubuntu-24.04-arm
+            archive: JarvisLine-linux-aarch64.tar.gz
+          - os: windows-2022
+            archive: JarvisLine-windows-x86_64.zip
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: cargo test --locked --manifest-path native/Cargo.toml
+      - run: python scripts/package-native-cli.py
+      - if: ${{ !inputs.verify_models }}
+        run: python scripts/verify-portable-cli.py dist/${{ matrix.archive }}
+      - if: inputs.verify_models
+        run: python scripts/verify-portable-cli.py dist/${{ matrix.archive }} --verify-models
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.archive }}
+          path: dist/${{ matrix.archive }}
+          if-no-files-found: error

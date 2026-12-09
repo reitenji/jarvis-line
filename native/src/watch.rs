@@ -1,0 +1,820 @@
+//! Native Codex supervisor. A live PID alone never authorizes a state mutation.
+mod attention;
+mod events;
+mod store;
+use crate::worker::trace_event;
+use events::{action, permission, Action};
+use jarvis_line_native::{discovery, tail::Tail};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsString;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::time::{Duration, Instant};
+use store::{invalid, nonce, now, Store, QUEUE, STATE};
+
+const WATCH: &str = "__watcher__";
+const AUDIO: &str = "__audio_worker__";
+const WINDOW: i64 = 8 * 3600 * 1000;
+
+pub(crate) fn digest(parts: &[&str], chars: usize) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(parts.join("\0").as_bytes()))[..chars.min(64)].into()
+}
+
+fn live(record: &Value) -> bool {
+    let Some(pid) = record["pid"]
+        .as_i64()
+        .and_then(|p| i32::try_from(p).ok())
+        .filter(|p| *p > 0)
+    else {
+        return false;
+    };
+    #[cfg(target_os = "linux")]
+    if std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+        s.rsplit_once(')')
+            .is_some_and(|(_, rest)| rest.starts_with(" Z") || rest.starts_with(" X"))
+    }) {
+        return false;
+    }
+    unsafe {
+        libc::kill(pid, 0) == 0 || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    }
+}
+fn stopped(s: &Value) -> bool {
+    !matches!(
+        s["__runtime__"]["stopped"],
+        Value::Null | Value::Bool(false)
+    )
+}
+fn owned(s: &Value, id: &str) -> bool {
+    s[WATCH]["pid"] == std::process::id()
+        && s[WATCH]["instance"] == id
+        && matches!(s[WATCH]["mode"].as_str(), Some("supervisor" | "file"))
+}
+fn spawn(store: &Store, s: &mut Value, bin: &Path, key: &str) -> io::Result<()> {
+    if stopped(s) {
+        return Ok(());
+    }
+    let (cmd, mode, ttl) = if key == WATCH {
+        ("watch-sessions", "supervisor", 30_000)
+    } else {
+        ("audio-worker", "audio", 120_000)
+    };
+    if live(&s[key]) {
+        if s[key]["mode"] == mode
+            && s[key]["instance"].is_string()
+            && s[key]["retiring"] != true
+            && s[key]["heartbeat_ts_ms"]
+                .as_i64()
+                .is_some_and(|t| (0..=ttl).contains(&now().saturating_sub(t)))
+        {
+            return Ok(());
+        }
+        if s[key]["instance"].is_string() {
+            s[key]["retiring"] = true.into();
+            store.save(STATE, s)?;
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "previous owner still running",
+        ));
+    }
+    let id = nonce()?;
+    let mut command = Command::new(bin.join("jarvis-line"));
+    command
+        .arg(cmd)
+        .env("JARVIS_LINE_INSTANCE", &id)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() < 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
+    let child = command.spawn()?;
+    let t = now();
+    s[key] =
+        json!({"pid":child.id(),"instance":id,"mode":mode,"started_ts":t/1000,"heartbeat_ts_ms":t});
+    store.save(STATE, s)
+}
+fn candidates(store: &Store, s: &Value, only: Option<&str>) -> Vec<PathBuf> {
+    scan_candidates(store, s, only, &mut |_, _| {})
+}
+fn scan_candidates(
+    store: &Store,
+    s: &Value,
+    only: Option<&str>,
+    directory: &mut impl FnMut(&Path, &std::fs::Metadata),
+) -> Vec<PathBuf> {
+    let root = store.home.join(".codex/sessions");
+    let Ok(base) = root.canonicalize() else {
+        return vec![];
+    };
+    let mut ids: Vec<String> = match only {
+        Some(id) => vec![id.into()],
+        None => s["__runtime__"]["active_thread_ids"]
+            .as_object()
+            .into_iter()
+            .flat_map(|o| o.keys().cloned())
+            .collect(),
+    };
+    if only.is_none() {
+        if let Ok(id) = std::env::var("CODEX_THREAD_ID") {
+            ids.push(id)
+        }
+    }
+    for id in &mut ids {
+        id.retain(|c| c.is_ascii_alphanumeric() || c == '-');
+    }
+    let ids: Vec<_> = ids
+        .iter()
+        .map(String::as_str)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut paths = HashMap::new();
+    discovery::walk_observed(
+        &root,
+        &ids,
+        if only.is_some() {
+            f64::INFINITY
+        } else {
+            (now() - WINDOW) as f64 / 1000.0
+        },
+        &mut 100_000,
+        32,
+        directory,
+        &mut |p, m, a| {
+            if let Ok(real) = p.canonicalize() {
+                if real.starts_with(&base) {
+                    let rank = paths.entry(real).or_insert((false, m));
+                    rank.0 |= a;
+                }
+            }
+            true
+        },
+    );
+    let mut paths: Vec<_> = paths.into_iter().collect();
+    paths.sort_by(|a, b| {
+        b.1 .0
+            .cmp(&a.1 .0)
+            .then_with(|| b.1 .1.total_cmp(&a.1 .1))
+            .then(a.0.cmp(&b.0))
+    });
+    paths.into_iter().map(|(p, _)| p).collect()
+}
+
+type Revision = (u64, u64, i64, i64);
+fn revision(m: &std::fs::Metadata) -> Revision {
+    (m.dev(), m.ino(), m.mtime(), m.mtime_nsec())
+}
+#[derive(Default)]
+struct Catalog {
+    dirs: Vec<(PathBuf, Revision)>,
+    paths: Vec<PathBuf>,
+    active: Value,
+    scanned: Option<Instant>,
+}
+impl Catalog {
+    fn current(&mut self, store: &Store, state: &Value) -> &[PathBuf] {
+        let active = &state["__runtime__"]["active_thread_ids"];
+        // Appending to a cold file need not touch its parent directory. A periodic
+        // sweep catches that case and reconciles any directories beyond the probe budget.
+        if self
+            .scanned
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
+            || self.active != *active
+            || self.dirs.is_empty()
+            || self
+                .dirs
+                .iter()
+                .any(|(p, r)| p.symlink_metadata().map(|m| revision(&m)).ok() != Some(*r))
+        {
+            self.dirs.clear();
+            self.paths = scan_candidates(store, state, None, &mut |p, m| {
+                if self.dirs.len() < 4096 {
+                    self.dirs.push((p.into(), revision(m)))
+                }
+            });
+            self.active = active.clone();
+            self.scanned = Some(Instant::now());
+        }
+        &self.paths
+    }
+}
+fn session_key(p: &Path) -> String {
+    let name = p.file_name().unwrap_or_default().as_encoded_bytes();
+    for w in name.windows(36).rev() {
+        if w.iter().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                *b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        }) {
+            return format!("codex:{}", String::from_utf8_lossy(w).to_ascii_lowercase());
+        }
+    }
+    p.to_string_lossy().into_owned()
+}
+fn read_file(p: &Path) -> io::Result<File> {
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(p)?;
+    if !f.metadata()?.is_file() {
+        return Err(invalid());
+    }
+    Ok(f)
+}
+fn recent(f: &File, limit: usize) -> io::Result<(u64, Vec<u8>)> {
+    recent_to(f, f.metadata()?.len(), limit)
+}
+fn recent_to(f: &File, end: u64, limit: usize) -> io::Result<(u64, Vec<u8>)> {
+    let start = end.saturating_sub(limit as u64);
+    let mut buf = vec![0; (end - start) as usize];
+    f.read_exact_at(&mut buf, start)?;
+    Ok((start, buf))
+}
+struct Session {
+    tail: Tail,
+    key: String,
+    mark: String,
+    dev: u64,
+    ino: u64,
+    dirty: bool,
+}
+impl Session {
+    fn open(
+        path: &Path,
+        s: &mut Value,
+        cfg: &Value,
+        read_existing: bool,
+        single: bool,
+    ) -> io::Result<(Self, Option<Action>)> {
+        let f = read_file(path)?;
+        let m = f.metadata()?;
+        let key = session_key(path);
+        let mark = digest(&[&path.to_string_lossy()], 32);
+        let old = &s["__watch_offsets__"][&mark];
+        let mut recover = None;
+        let offset = if old["dev"] == m.dev()
+            && old["ino"] == m.ino()
+            && old["offset"].as_u64().is_some_and(|v| v <= m.len())
+        {
+            old["offset"].as_u64().unwrap()
+        } else if read_existing {
+            0
+        } else if single {
+            m.len()
+        } else {
+            let end = old["cold_end"]
+                .as_u64()
+                .filter(|v| old["dev"] == m.dev() && old["ino"] == m.ino() && *v <= m.len())
+                .unwrap_or(m.len());
+            let (start, buf) = recent_to(&f, end, 256 * 1024)?;
+            let complete = buf
+                .iter()
+                .rposition(|b| *b == b'\n')
+                .map_or(if start == 0 { 0 } else { buf.len() }, |i| i + 1);
+            let first = if start == 0 {
+                0
+            } else {
+                buf.iter()
+                    .position(|b| *b == b'\n')
+                    .map_or(complete, |i| i + 1)
+            };
+            for line in buf[first..complete].split(|b| *b == b'\n').rev() {
+                let Ok(event) = serde_json::from_slice::<Value>(line) else {
+                    continue;
+                };
+                if !event.is_object() {
+                    continue;
+                }
+                if !events::fresh(&event, now() - 300_000) {
+                    break;
+                }
+                if let Some(a @ Action::Speak { kind: None, .. }) = action(&event, cfg) {
+                    recover = Some(a);
+                    break;
+                }
+                // The legacy recovery considers only the last eligible payload,
+                // even when it is an unmarked reply, a user message, or a tool result.
+                if (event["type"] == "response_item"
+                    && event["payload"].as_object().is_some_and(|p| !p.is_empty()))
+                    || event["payload"]["type"] == "agent_message"
+                    || [&event["message"], &event["item"]]
+                        .iter()
+                        .any(|p| p["role"] == "assistant" || p["type"] == "message")
+                {
+                    break;
+                }
+            }
+            start + complete as u64
+        };
+        let session = Self {
+            tail: Tail::from_offset(f, offset),
+            key,
+            mark,
+            dev: m.dev(),
+            ino: m.ino(),
+            dirty: false,
+        };
+        session.checkpoint(s);
+        Ok((session, recover))
+    }
+    fn checkpoint(&self, s: &mut Value) {
+        // A restart re-reads only the incomplete suffix, never a delivered record.
+        let pos = self.tail.offset() - self.tail.pending() as u64;
+        s["__watch_offsets__"][&self.mark] =
+            json!({"dev":self.dev,"ino":self.ino,"offset":pos,"updated_ts_ms":now()});
+    }
+}
+fn active(s: &Value, id: &str) -> bool {
+    owned(s, id) && !stopped(s) && s[WATCH]["retiring"] != true
+}
+fn supervise(
+    store: &Store,
+    bin: &Path,
+    id: &str,
+    file: Option<&Path>,
+    read_existing: bool,
+) -> io::Result<()> {
+    // The launcher publishes our PID/nonce before releasing this lock.
+    let mut outstanding = HashMap::<String, i64>::new();
+    {
+        let _lock = store.lock()?;
+        let mut state = store.state()?;
+        if !active(&state, id) {
+            return Ok(());
+        }
+        store.scrub_legacy()?;
+        events::recover_handoff(store, &mut state)?;
+        if let Some(inputs) = state["__watch_inputs__"].as_object() {
+            outstanding.extend(
+                inputs
+                    .iter()
+                    .filter_map(|(k, t)| Some((k.clone(), t.as_i64()?)))
+                    .filter(|(_, t)| *t >= now() - 30_000),
+            );
+        }
+        // Adopt an unclaimed input prompt from an older producer after an upgrade.
+        if let Some(jobs) = store.load(QUEUE)?["jobs"].as_array() {
+            for j in jobs
+                .iter()
+                .filter(|j| j["attention_type"] == "input_required")
+            {
+                if let (Some(k), Some(t), Some(ts)) = (
+                    j["session_key"].as_str(),
+                    j["correlation_token"].as_str(),
+                    j["enqueued_ts_ms"].as_i64(),
+                ) {
+                    if ts >= now() - 30_000 {
+                        outstanding.insert(digest(&[k, "input_required", t], 24), ts);
+                    }
+                }
+            }
+        }
+    }
+    let mut handles = BTreeMap::<PathBuf, Session>::new();
+    let mut refresh = None;
+    let mut catalog = Catalog::default();
+    let mut heartbeat = None;
+    let mut cfg = store.config()?;
+    loop {
+        let mut busy = false;
+        if refresh.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(2)) {
+            let snap = store.state()?;
+            if !active(&snap, id) {
+                break;
+            }
+            cfg = store.config()?;
+            let paths = match file {
+                Some(p) => vec![p.canonicalize()?],
+                None => catalog.current(store, &snap).to_vec(),
+            };
+            let keys: std::collections::HashSet<_> = paths.iter().collect();
+            handles.retain(|p, h| {
+                keys.contains(p)
+                    && p.metadata().is_ok_and(|m| {
+                        m.dev() == h.dev && m.ino() == h.ino && m.len() >= h.tail.offset()
+                    })
+            });
+            for p in paths {
+                if handles.contains_key(&p) {
+                    continue;
+                }
+                let _lock = store.lock()?;
+                let mut s = store.state()?;
+                if !active(&s, id) {
+                    break;
+                }
+                let (h, recover) =
+                    match Session::open(&p, &mut s, &cfg, read_existing, file.is_some()) {
+                        Ok(v) => v,
+                        Err(e) if file.is_some() => return Err(e),
+                        Err(_) => continue,
+                    };
+                if let Some(a) = recover {
+                    // Freeze the cold scan boundary, not its completed offset. If publication
+                    // fails, retry the same bounded freshness check even after another append.
+                    s["__watch_offsets__"][&h.mark] = json!({"dev":h.dev,"ino":h.ino,"cold_end":h.tail.offset(),"updated_ts_ms":now()});
+                    store.save(STATE, &s)?;
+                    h.checkpoint(&mut s);
+                    events::admit_record(store, bin, &mut s, &h.key, a, &cfg, &h.mark)?;
+                } else {
+                    store.save(STATE, &s)?;
+                }
+                store.log("watch-add", &h.key);
+                handles.insert(p, h);
+            }
+            refresh = Some(Instant::now());
+        }
+        if heartbeat.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(1)) {
+            while unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) } > 0 {}
+            let _lock = store.lock()?;
+            let mut s = store.state()?;
+            if !active(&s, id) {
+                break;
+            }
+            s[WATCH]["heartbeat_ts_ms"] = now().into();
+            outstanding.retain(|_, ts| *ts >= now() - 30_000);
+            for h in handles.values_mut().filter(|h| h.dirty) {
+                h.checkpoint(&mut s);
+                h.dirty = false;
+            }
+            if let Some(offsets) = s["__watch_offsets__"].as_object_mut() {
+                let attached: std::collections::HashSet<_> =
+                    handles.values().map(|h| h.mark.as_str()).collect();
+                offsets.retain(|k, v| {
+                    attached.contains(k.as_str())
+                        || v["updated_ts_ms"].as_i64().unwrap_or(0) >= now() - WINDOW
+                });
+            }
+            store.save(STATE, &s)?;
+            if cfg["speech_enabled"] != false
+                && store.load(QUEUE)?["jobs"]
+                    .as_array()
+                    .is_some_and(|j| !j.is_empty())
+            {
+                let _ = spawn(store, &mut s, bin, AUDIO);
+            }
+            heartbeat = Some(Instant::now());
+        }
+        let mut broken = Vec::new();
+        for (p, h) in &mut handles {
+            let mut a = None;
+            match h.tail.poll(|line| {
+                if let Ok(v) = serde_json::from_slice(line) {
+                    a = action(&v, &cfg)
+                }
+            }) {
+                Err(_) => {
+                    broken.push(p.clone());
+                    continue;
+                }
+                Ok(false) => continue,
+                Ok(true) => busy = true,
+            }
+            h.dirty = true;
+            let Some(a) = a else { continue };
+            // Most tool outputs are not replies to an input prompt. They are no-ops.
+            if let Action::Cancel(token) = &a {
+                if outstanding
+                    .remove(&digest(&[&h.key, "input_required", token], 24))
+                    .is_none()
+                {
+                    continue;
+                }
+            }
+            let input = match &a {
+                Action::Speak {
+                    kind: Some("input_required"),
+                    token: Some(t),
+                    ..
+                } => Some(digest(&[&h.key, "input_required", t], 24)),
+                _ => None,
+            };
+            let _lock = store.lock()?;
+            let mut s = store.state()?;
+            if !active(&s, id) {
+                return Ok(());
+            }
+            h.checkpoint(&mut s);
+            h.dirty = false;
+            if events::admit_record(store, bin, &mut s, &h.key, a, &cfg, &h.mark)? {
+                if let Some(input) = input {
+                    outstanding.insert(input, now());
+                }
+            }
+        }
+        for p in broken {
+            handles.remove(&p);
+        }
+        if !busy {
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    }
+    Ok(())
+}
+fn stop(store: &Store) -> io::Result<()> {
+    let _lock = store.lock()?;
+    let mut s = store.state()?;
+    s["__runtime__"]["stopped"] = true.into();
+    s["__runtime__"]["updated_ts_ms"] = now().into();
+    for k in [WATCH, AUDIO] {
+        if !live(&s[k]) {
+            s.as_object_mut().unwrap().remove(k);
+        } else if s[k]["instance"].is_string() {
+            s[k]["retiring"] = true.into();
+        }
+    }
+    store.save(STATE, &s)
+}
+fn launch(store: &Store, bin: &Path, explicit: bool) -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        let lock = store.lock()?;
+        let mut s = store.state()?;
+        if stopped(&s) {
+            if !explicit {
+                return Ok(());
+            }
+            if [WATCH, AUDIO].iter().any(|k| live(&s[*k])) {
+                if Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "previous runtime still active",
+                    ));
+                }
+                drop(lock);
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+            s["__runtime__"]["stopped"] = false.into();
+        }
+        if let Ok(t) = std::env::var("CODEX_THREAD_ID") {
+            if events::safe_id(&t) {
+                let ids = &mut s["__runtime__"]["active_thread_ids"];
+                if !ids.is_object() {
+                    *ids = json!({});
+                }
+                ids.as_object_mut()
+                    .unwrap()
+                    .retain(|_, v| v.as_i64().unwrap_or(0) >= now() - WINDOW);
+                ids[&t] = now().into();
+            }
+        }
+        store.save(STATE, &s)?;
+        drop(lock);
+        if candidates(store, &s, None).is_empty() {
+            store.log("launch-skip", "");
+            return Ok(());
+        }
+        let _lock = store.lock()?;
+        let mut s = store.state()?;
+        return spawn(store, &mut s, bin, WATCH);
+    }
+}
+pub fn run(args: &[OsString], bin_dir: &Path) -> Option<ExitCode> {
+    let words: Vec<_> = args.iter().map(|a| a.to_str().unwrap_or("")).collect();
+    let mode = match words.as_slice() {
+        ["start"] | ["start", "--test"] => "start",
+        ["stop"] => "stop",
+        ["restart"] | ["restart", "--test"] => "restart",
+        ["watcher", "--launch"] | ["session-start"] => "launch",
+        ["watch-sessions"]
+        | ["watch-sessions", "--read-existing"]
+        | ["watcher", "--watch-sessions"]
+        | ["watcher", "--watch-sessions", "--read-existing"]
+        | ["watcher", "--watch-file", _]
+        | ["watcher", "--watch-file", _, "--read-existing"] => "supervise",
+        ["permission-request"] => "permission",
+        ["emit", ..] => "emit",
+        ["watcher", "--notify"] | ["notify"] | ["notify", _] | ["watcher", "--notify", _] => {
+            "notify"
+        }
+        _ => return None,
+    };
+    let res = (|| -> io::Result<()> {
+        let store = Store::open()?;
+        match mode {
+            "emit" => events::emit(&store, bin_dir, &words[1..]),
+            "start" | "restart" => {
+                if mode == "restart" {
+                    stop(&store)?;
+                }
+                launch(&store, bin_dir, true)?;
+                if words.get(1) == Some(&"--test")
+                    && !Command::new(bin_dir.join("jarvis-line"))
+                        .args(["tts", "test", "--text", "Jarvis line setup is ready."])
+                        .status()?
+                        .success()
+                {
+                    return Err(io::Error::other("voice test failed"));
+                }
+                Ok(())
+            }
+            "stop" => stop(&store),
+            "launch" => launch(&store, bin_dir, false),
+            "supervise" => {
+                let file = if words.get(1) == Some(&"--watch-file") {
+                    Some(Path::new(&args[2]))
+                } else {
+                    None
+                };
+                let id = if let Some(id) = std::env::var_os("JARVIS_LINE_INSTANCE") {
+                    id.into_string().map_err(|_| invalid())?
+                } else {
+                    let _lock = store.lock()?;
+                    let mut s = store.state()?;
+                    if stopped(&s) || live(&s[WATCH]) {
+                        return Ok(());
+                    }
+                    let id = nonce()?;
+                    let ts = now();
+                    s[WATCH] = json!({"pid":std::process::id(),"mode":if file.is_some(){"file"}else{"supervisor"},"instance":id,"started_ts":ts/1000,"heartbeat_ts_ms":ts});
+                    store.save(STATE, &s)?;
+                    id
+                };
+                if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(invalid());
+                }
+                let result = supervise(
+                    &store,
+                    bin_dir,
+                    &id,
+                    file,
+                    words.last() == Some(&"--read-existing"),
+                );
+                let _lock = store.lock()?;
+                let mut s = store.state()?;
+                if owned(&s, &id) {
+                    s.as_object_mut().unwrap().remove(WATCH);
+                    store.save(STATE, &s)?;
+                }
+                result
+            }
+            _ => {
+                let limit = if mode == "permission" {
+                    65536
+                } else {
+                    1024 * 1024
+                };
+                let mut bytes = Vec::new();
+                if let ["watcher", "--notify", v] | ["notify", v] = words.as_slice() {
+                    if v.len() > limit {
+                        return Ok(());
+                    }
+                    bytes.extend_from_slice(v.as_bytes())
+                } else {
+                    io::stdin()
+                        .lock()
+                        .take(limit as u64 + 1)
+                        .read_to_end(&mut bytes)?;
+                }
+                if bytes.len() > limit {
+                    return Ok(());
+                }
+                let Ok(payload) = serde_json::from_slice(&bytes) else {
+                    return Ok(());
+                };
+                if mode == "permission" {
+                    permission(&store, bin_dir, &payload)
+                } else {
+                    events::notify(&store, bin_dir, &payload)
+                }
+            }
+        }
+    })();
+    Some(match res {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("watch runtime: {}", e.kind());
+            if e.kind() == io::ErrorKind::InvalidInput {
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn interrupted_queue_publication_resumes_at_the_same_record_once() {
+        use std::fs;
+        let home = tempfile::tempdir().unwrap();
+        let st = Store {
+            home: home.path().into(),
+            hooks: home.path().join("hooks"),
+        };
+        fs::create_dir(&st.hooks).unwrap();
+        let path = home.path().join("message.jsonl");
+        fs::write(&path, b"").unwrap();
+        let mut original = json!({});
+        let cfg = json!({"speak_mode":"both","dedupe_window_seconds":0});
+        let (mut h, _) = Session::open(&path, &mut original, &cfg, true, true).unwrap();
+        st.save(STATE, &original).unwrap();
+        fs::write(&path,br#"{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","text":"Jarvis line: Once."}}
+"#).unwrap();
+        let retry = |h: &mut Session| {
+            let mut a = None;
+            h.tail
+                .poll(|line| a = action(&serde_json::from_slice(line).unwrap(), &cfg))
+                .unwrap();
+            let mut next = original.clone();
+            h.checkpoint(&mut next);
+            events::admit_record(
+                &st,
+                home.path(),
+                &mut next,
+                &h.key,
+                a.unwrap(),
+                &cfg,
+                &h.mark,
+            )
+        };
+        // A failed queue publication must not commit the offset or the debounce.
+        fs::create_dir(st.hooks.join(QUEUE)).unwrap();
+        assert!(retry(&mut h).is_err());
+        assert_eq!(st.state().unwrap(), original);
+        fs::remove_dir(st.hooks.join(QUEUE)).unwrap();
+        // Reject just the atomic state rename, after the queue rename has succeeded.
+        let state = st.hooks.join(STATE);
+        let old = st.hooks.join("previous");
+        fs::rename(&state, &old).unwrap();
+        fs::create_dir(&state).unwrap();
+        let (mut h, _) = Session::open(&path, &mut original.clone(), &cfg, true, true).unwrap();
+        assert!(retry(&mut h).is_err());
+        fs::remove_dir(&state).unwrap();
+        fs::rename(old, state).unwrap();
+        let mut queue = st.load(QUEUE).unwrap();
+        let receipt = queue["watch_handoff"].clone();
+        assert_eq!(queue["jobs"].as_array().unwrap().len(), 1);
+        assert_eq!(queue["jobs"][0]["message_id"], receipt["message_id"]);
+        assert!(!receipt.to_string().contains("Once."));
+        // A consumer can drain before the new supervisor obtains the lock.
+        queue["jobs"] = json!([]);
+        st.save(QUEUE, &queue).unwrap();
+        // Even a direct admission retry with debounce off must not publish it again.
+        let (mut replay, _) =
+            Session::open(&path, &mut original.clone(), &cfg, true, true).unwrap();
+        assert!(!retry(&mut replay).unwrap());
+        assert_eq!(st.load(QUEUE).unwrap(), queue);
+        st.save(STATE, &original).unwrap();
+        let mut recovered = st.state().unwrap();
+        for _ in 0..2 {
+            events::recover_handoff(&st, &mut recovered).unwrap();
+        }
+        assert_eq!(
+            recovered["__watch_offsets__"][&h.mark]["offset"],
+            fs::metadata(&path).unwrap().len()
+        );
+        assert_eq!(recovered[&h.key]["last_ts_ms"], receipt["ts"]);
+        let (mut resumed, _) = Session::open(&path, &mut recovered, &cfg, true, true).unwrap();
+        assert!(!resumed
+            .tail
+            .poll(|_| panic!("published action replayed"))
+            .unwrap());
+        assert_eq!(st.load(QUEUE).unwrap(), queue);
+    }
+    #[test]
+    fn discovery_reuses_unchanged_directories_but_not_a_changed_catalog() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store {
+            home: home.path().into(),
+            hooks: home.path().join(".codex/hooks"),
+        };
+        let day = home.path().join(".codex/sessions/2026/12/08");
+        std::fs::create_dir_all(&day).unwrap();
+        let a = day.join("a.jsonl");
+        std::fs::write(&a, b"").unwrap();
+        let mut c = Catalog::default();
+        assert_eq!(c.current(&store, &Value::Null).len(), 1);
+        let first = c.scanned;
+        std::fs::write(&a, b"ordinary append\n").unwrap();
+        assert_eq!(c.current(&store, &Value::Null).len(), 1);
+        assert_eq!(c.scanned, first);
+        std::fs::write(day.join("b.jsonl"), b"").unwrap();
+        assert_eq!(c.current(&store, &Value::Null).len(), 2);
+        let second = c.scanned;
+        assert_ne!(first, second);
+        c.current(
+            &store,
+            &json!({"__runtime__":{"active_thread_ids":{"other":1}}}),
+        );
+        assert_ne!(c.scanned, second);
+    }
+}

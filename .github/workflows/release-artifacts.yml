@@ -1,0 +1,106 @@
+name: Release Artifacts
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Verify tag, version, and main ancestry
+        shell: bash
+        run: |
+          python scripts/check_version_consistency.py
+          test "${GITHUB_REF_NAME#v}" = "$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
+            echo "Release tag must point to a commit contained in main." >&2
+            exit 1
+          }
+
+  portable:
+    needs: verify
+    uses: ./.github/workflows/native-cli.yml
+    with:
+      verify_models: true
+
+  native-sbom:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Stage native dependency metadata
+        run: |
+          mkdir -p dist build/native-catalog
+          cp native/Cargo.toml native/Cargo.lock build/native-catalog/
+      - name: Generate SPDX catalog for the native crate and locked Rust dependencies
+        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          path: ./build/native-catalog
+          format: spdx-json
+          output-file: ./dist/jarvis-line.spdx.json
+          syft-version: v1.42.3
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Validate release SBOM package catalog
+        run: python scripts/validate_sbom.py dist/jarvis-line.spdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-rust-sbom
+          path: dist/*
+          if-no-files-found: error
+
+  macos:
+    needs: verify
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Test native runtime
+        run: cargo test --locked --manifest-path native/Cargo.toml
+      - name: Test Swift package
+        run: JARVIS_TEST_NATIVE_CLI="$PWD/native/target/debug/jarvis-line" swift test --package-path apps/macos/JarvisLine
+      - name: Build and verify macOS artifacts
+        run: bash scripts/verify-macos-artifacts.sh
+      - name: Install and render both voices from a clean home
+        run: python3 -IB scripts/verify-macos-voice-install.py "apps/macos/JarvisLine/dist/Jarvis Line.app" --accept-licenses
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-artifacts
+          path: |
+            apps/macos/JarvisLine/dist/JarvisLine-macOS.dmg
+            apps/macos/JarvisLine/dist/JarvisLine-macOS.dmg.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: [native-sbom, portable, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release-artifacts
+          merge-multiple: true
+      - name: Create combined checksums
+        working-directory: release-artifacts
+        run: sha256sum -- * | grep -v 'SHA256SUMS' > SHA256SUMS
+      - name: Create or update GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes --title "$GITHUB_REF_NAME"
+          gh release upload "$GITHUB_REF_NAME" release-artifacts/* --repo "$GITHUB_REPOSITORY" --clobber

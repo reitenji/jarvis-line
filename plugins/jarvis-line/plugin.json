@@ -1,0 +1,19 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "jarvis-line",
+  "version": "0.1.0",
+  "description": "Connect local Codex sessions to your installed Jarvis Line speech runtime.",
+  "author": { "name": "Jarvis Line contributors" },
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "hooks": "./hooks/hooks.json",
+      "onboardingSkill": "./skills/setup/SKILL.md",
+      "interface": {
+        "displayName": "Jarvis Line",
+        "shortDescription": "Spoken status lines and permission notices from your existing local runtime.",
+        "category": "Productivity"
+      }
+    }
+  }
+}

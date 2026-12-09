@@ -1,0 +1,62 @@
+{
+  "ort_version": "1.23.2",
+  "espeak_source": {
+    "repo": "espeak-ng/espeak-ng",
+    "revision": "4870adfa25b1a32b4361592f1be8a40337c58d6c",
+    "sha256": "cd83f84c4e495f281ac14e919aecf2834306ec1ea1b498de8ef6000f3a0f90de"
+  },
+  "loader_source": {
+    "repo": "thewh1teagle/espeakng-loader",
+    "revision": "146599e29be31bf17d99f0bcb7dbb2f92aef3d95",
+    "sha256": "d6496114cd0608988f5291f54d2d15b50cb37b7f007af00bb62cf93be1b3ceca"
+  },
+  "sonic_source": {
+    "repo": "waywardgeek/sonic",
+    "revision": "fbf75c3d6d846bad3bb3d456cbc5d07d9fd8c104",
+    "sha256": "715827b5a39b79e56e44397d7b845910df996d4cca74777b3b61629b1ddc98c1"
+  },
+  "vc_redist": {
+    "url": "https://download.visualstudio.microsoft.com/download/pr/45d3b8dd-bced-4b37-9974-142f748d710c/4aaf54db0bfc9435f7c3660e1a00237a4b556042bfeea64bde44c2e0194e6ee5/Microsoft.VC.14.44.17.14.CRT.Redist.X64.base.vsix",
+    "sha256": "4aaf54db0bfc9435f7c3660e1a00237a4b556042bfeea64bde44c2e0194e6ee5",
+    "prefix": "Contents/VC/Redist/MSVC/14.44.35112/x64/Microsoft.VC143.CRT/"
+  },
+  "targets": {
+    "linux-x86_64": {
+      "ort": "onnxruntime-linux-x64-1.23.2.tgz",
+      "ort_sha256": "1fa4dcaef22f6f7d5cd81b28c2800414350c10116f5fdd46a2160082551c5f9b",
+      "wheel": "https://files.pythonhosted.org/packages/de/1e/25ec5ab07528c0fbb215a61800a38eca05c8a99445515a02d7fa5debcb32/espeakng_loader-0.2.4-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "wheel_sha256": "08721baf27d13d461f6be6eed9a65277e70d68234ff484fd8b9897b222cdcb6d",
+      "libraries": {
+        "lib/libonnxruntime.so": "13ab8084954fa4a47c777880180b90810d6020f021441395712b48a75b74c68b",
+        "lib/libonnxruntime_providers_shared.so": "086ec1d5388f64153d9c63470d126693db9a182c8ce236d3a1119068471b8a0d",
+        "lib/libespeak-ng.so": "56a26f2f5274fa480f8b942a156e23452fa2958935c5bd042ea0a8d4761130ba"
+      }
+    },
+    "linux-aarch64": {
+      "ort": "onnxruntime-linux-aarch64-1.23.2.tgz",
+      "ort_sha256": "7c63c73560ed76b1fac6cff8204ffe34fe180e70d6582b5332ec094810241e5c",
+      "wheel": "https://files.pythonhosted.org/packages/d9/ad/1b768d8daffc2996e07bbcb6f534d8de3202cd75fce1f1c45eced1ce6465/espeakng_loader-0.2.4-py3-none-manylinux_2_28_aarch64.whl",
+      "wheel_sha256": "d1e798141b46a050cdb75fcf3c17db969bb2c40394f3f4a48910655d547508b9",
+      "libraries": {
+        "lib/libonnxruntime.so": "648ffa64fbe027ae27139109410900cf776a030dec2dbbac51053318cc44c286",
+        "lib/libonnxruntime_providers_shared.so": "3b6be288fbfb7dff8770d08a23defdde18e8f7e0f5a2b344a0e5e238c999ea88",
+        "lib/libespeak-ng.so": "d47114dc673d7bdce3131060132ec6a6a7cf77852a22101ef529aaa42a5b6733"
+      }
+    },
+    "windows-x86_64": {
+      "ort": "onnxruntime-win-x64-1.23.2.zip",
+      "ort_sha256": "0b38df9af21834e41e73d602d90db5cb06dbd1ca618948b8f1d66d607ac9f3cd",
+      "wheel": "https://files.pythonhosted.org/packages/9d/ed/a3d872fbad4f3a3f3db0e8c31768ab14e77cd77306de16b8b20b1e1df7ea/espeakng_loader-0.2.4-py3-none-win_amd64.whl",
+      "wheel_sha256": "41f1e08ac9deda2efd1ea9de0b81dab9f5ae3c4b24284f76533d0a7b1dd7abd7",
+      "libraries": {
+        "lib/onnxruntime.dll": "dec964ab1ee36cc9b0ae247d13b376627992fc57dec0454354017ab8fd84f1ea",
+        "lib/onnxruntime_providers_shared.dll": "a2b3a50956aa75a9879c8472bc7df4f7a8072bcd2db19a1b7d988e7688f293ef",
+        "lib/libespeak-ng.dll": "646d387acbc7ac2aa45e3625aa00a6835ae5d446ff8b0748298c3900b4dde258",
+        "lib/msvcp140.dll": "0f885b509a685d2bbfa652fed26b5fb31d88fbdab0a978c641d1c7b8aa460aa9",
+        "lib/msvcp140_1.dll": "bfad5aef4c63a669e3c140655cdfdf395b6c979b400a447bd5dcb65ed8826c3d",
+        "lib/vcruntime140.dll": "d5e4d9a3e835fa679450145d6a7d94e36573a509317111904d9b3712c30d9066",
+        "lib/vcruntime140_1.dll": "1f2d41c4aa5db0bc33ebf7b66d72943a817d7ce6cbe880502a9403823633093f"
+      }
+    }
+  }
+}

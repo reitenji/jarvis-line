@@ -1,0 +1,710 @@
+use super::*;
+use jobs::field;
+use std::ffi::OsString;
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
+
+pub(super) enum Error {
+    Before(&'static str),
+    After(&'static str),
+    Skip(&'static str),
+}
+impl Error {
+    pub(super) fn reason(&self) -> &'static str {
+        match self {
+            Self::Before(s) | Self::After(s) | Self::Skip(s) => s,
+        }
+    }
+}
+pub(super) type Result<T> = std::result::Result<T, Error>;
+pub(super) type Guard<'a> = dyn Fn() -> Result<()> + 'a;
+
+fn output(dir: &Path, suffix: &str) -> Result<tempfile::NamedTempFile> {
+    if suffix.len() > 16
+        || !suffix.starts_with('.')
+        || !suffix[1..].bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return Err(Error::Before("invalid_output_suffix"));
+    }
+    fs::create_dir_all(dir).map_err(|_| Error::Before("temp_dir"))?;
+    tempfile::Builder::new()
+        .prefix("jarvis_")
+        .suffix(suffix)
+        .tempfile_in(dir)
+        .map_err(|_| Error::Before("temp_file"))
+}
+fn number(cfg: &Value, key: &str, default: f64) -> Result<f64> {
+    if cfg.get(key).is_none() || cfg[key].is_null() {
+        return Ok(default);
+    }
+    cfg[key]
+        .as_f64()
+        .or_else(|| cfg[key].as_str()?.trim().parse().ok())
+        .filter(|v| v.is_finite())
+        .ok_or(Error::Before("invalid_number"))
+}
+
+// Never retry or switch providers after an audible process successfully spawned.
+fn child(
+    mut cmd: Command,
+    input: Option<&[u8]>,
+    timeout: Duration,
+    audible: bool,
+    guard: &Guard,
+) -> Result<std::process::ExitStatus> {
+    use std::os::fd::{AsRawFd, OwnedFd};
+    use std::os::unix::net::UnixStream;
+    let mut writer = None;
+    let stdin = if input.is_some() {
+        let (rx, tx) = UnixStream::pair().map_err(|_| Error::Before("stdin_failed"))?;
+        tx.set_nonblocking(true)
+            .map_err(|_| Error::Before("stdin_failed"))?;
+        writer = Some(tx);
+        Stdio::from(OwnedFd::from(rx))
+    } else {
+        Stdio::null()
+    };
+    guard()?;
+    let mut proc = cmd
+        .process_group(0)
+        .env_remove("JARVIS_LINE_INSTANCE")
+        .stdin(stdin)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| Error::Before("spawn_failed"))?;
+    let failure = |s| {
+        if audible {
+            Error::After(s)
+        } else {
+            Error::Before(s)
+        }
+    };
+    let deadline = Instant::now() + timeout;
+    let mut next_check = Instant::now() + Duration::from_millis(100);
+    let mut remaining = input.unwrap_or(&[]);
+    let interrupted = loop {
+        if let Some(w) = writer.as_mut() {
+            match w.write(remaining) {
+                Ok(n) => remaining = &remaining[n..],
+                Err(e) if matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) => {}
+                // A device refusal can close stdin early. Its eventual exit status is authoritative.
+                Err(_) => writer = None,
+            }
+            if remaining.is_empty() {
+                writer = None;
+            } // EOF is part of the helper protocol.
+        }
+        match proc.try_wait() {
+            Ok(Some(status)) if status.success() && !remaining.is_empty() => {
+                return Err(failure("incomplete_input"))
+            }
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => {}
+            Err(_) => break failure("wait_failed"),
+        }
+        if Instant::now() >= deadline {
+            break failure("command_timeout");
+        }
+        if Instant::now() >= next_check {
+            if let Err(e) = guard() {
+                break e;
+            }
+            next_check = Instant::now() + Duration::from_millis(100);
+        }
+        if let Some(w) = writer.as_ref() {
+            let mut fd = libc::pollfd {
+                fd: w.as_raw_fd(),
+                events: libc::POLLOUT,
+                revents: 0,
+            };
+            // SAFETY: fd is the live socket; one pollfd is supplied.
+            unsafe {
+                libc::poll(&mut fd, 1, 10);
+            }
+        } else {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    // SAFETY: the child leads this process group and has not been reaped.
+    unsafe {
+        libc::kill(-(proc.id() as i32), libc::SIGKILL);
+    }
+    let _ = proc.kill();
+    let _ = proc.wait();
+    Err(interrupted)
+}
+
+fn command(
+    cmd: Command,
+    input: Option<&str>,
+    timeout: Duration,
+    audible: bool,
+    guard: &Guard,
+) -> Result<()> {
+    let status = child(cmd, input.map(str::as_bytes), timeout, audible, guard)?;
+    if status.success() {
+        Ok(())
+    } else if audible {
+        Err(Error::After("command_failed"))
+    } else {
+        Err(Error::Before("command_failed"))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_player(stream: bool) -> Command {
+    let pulse = Path::new("/usr/bin/paplay").is_file();
+    let mut cmd = Command::new(if pulse {
+        "/usr/bin/paplay"
+    } else {
+        "/usr/bin/aplay"
+    });
+    if stream {
+        if pulse {
+            cmd.arg("--file-format=wav");
+        } else {
+            cmd.args(["-q", "-t", "wav"]);
+        }
+    }
+    cmd
+}
+fn stream_player(_bin: &Path) -> Command {
+    #[cfg(target_os = "linux")]
+    return linux_player(true);
+    #[cfg(not(target_os = "linux"))]
+    Command::new(_bin.join("jarvis-play"))
+}
+
+fn wav_output(
+    player: Command,
+    bytes: &[u8],
+    live: bool,
+    allow_file_fallback: bool,
+    guard: &Guard,
+    file: impl FnOnce(&[u8]) -> Result<()>,
+) -> Result<()> {
+    if !(44..=16 * 1024 * 1024).contains(&bytes.len())
+        || &bytes[..4] != b"RIFF"
+        || &bytes[8..12] != b"WAVE"
+    {
+        return Err(Error::Before("invalid_wav"));
+    }
+    guard()?;
+    if live {
+        match child(player, Some(bytes), Duration::from_secs(65), true, guard) {
+            Ok(s) if s.success() => return Ok(()),
+            Err(Error::Before("spawn_failed")) if allow_file_fallback => {}
+            Err(e) => return Err(e),
+            // Only the bundled macOS helper guarantees exit 2 happened before playback.
+            #[cfg(target_os = "macos")]
+            Ok(s) if s.code() == Some(2) && allow_file_fallback => {}
+            #[cfg(target_os = "macos")]
+            Ok(s) if s.code() == Some(2) => return Err(Error::Before("audio_device_unavailable")),
+            _ => return Err(Error::After("live_playback_failed")),
+        }
+    }
+    guard()?;
+    file(bytes)
+}
+
+fn wav_file(bytes: &[u8], dir: &Path, keep: bool, guard: &Guard) -> Result<()> {
+    let mut wav = output(dir, ".wav")?;
+    wav.write_all(bytes)
+        .map_err(|_| Error::Before("wav_write"))?;
+    player(wav.path(), guard)?;
+    if keep {
+        wav.keep().map_err(|_| Error::After("retain_failed"))?;
+    }
+    Ok(())
+}
+fn player(path: &Path, guard: &Guard) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    let mut cmd = Command::new("/usr/bin/afplay");
+    #[cfg(target_os = "linux")]
+    let mut cmd = linux_player(false);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let mut cmd = Command::new(if Path::new("/usr/bin/paplay").is_file() {
+        "/usr/bin/paplay"
+    } else {
+        "/usr/bin/aplay"
+    });
+    cmd.arg(path);
+    command(cmd, None, Duration::from_secs(60), true, guard)
+}
+
+pub(super) fn chime(bin: &Path, cfg: &Value, guard: &Guard) -> Result<()> {
+    let volume = number(cfg, "final_chime_volume", 1.0)
+        .unwrap_or(1.0)
+        .clamp(0.0, 1.0);
+    if volume == 0.0 {
+        return Ok(());
+    }
+    let mut bytes = vec![0; 44 + 24000 * 360 / 1000 * 2];
+    // SAFETY: the renderer receives an exclusively writable WAV buffer of the given capacity.
+    let n = unsafe {
+        jarvis_line_native::chime::jarvis_line_chime_wav(volume, bytes.as_mut_ptr(), bytes.len())
+    };
+    if n == 0 {
+        return Err(Error::Before("chime_render"));
+    }
+    wav_output(
+        stream_player(bin),
+        &bytes[..n],
+        !cfg!(target_os = "linux"),
+        true,
+        guard,
+        |wav| wav_file(wav, &env::temp_dir(), false, guard),
+    )
+}
+
+fn custom_args(value: &Value, text: &str, path: &Path) -> Result<Vec<OsString>> {
+    let parts: Vec<String> = match value {
+        Value::Array(parts) => parts
+            .iter()
+            .map(|p| {
+                p.as_str()
+                    .map(str::to_owned)
+                    .ok_or(Error::Before("invalid_command"))
+            })
+            .collect::<Result<_>>()?,
+        Value::String(s) => shlex::split(s).ok_or(Error::Before("invalid_command"))?,
+        Value::Null => vec![],
+        _ => return Err(Error::Before("invalid_command")),
+    };
+    let json = serde_json::to_string(text).map_err(|_| Error::Before("invalid_text"))?;
+    Ok(parts
+        .into_iter()
+        .map(|p| {
+            // Substitute only template bytes, never reinterpret placeholders inside spoken text.
+            let mut out = OsString::new();
+            let mut rest = p.as_str();
+            while let Some(i) = rest.find('{') {
+                out.push(&rest[..i]);
+                rest = &rest[i..];
+                if let Some(s) = rest.strip_prefix("{text_json}") {
+                    out.push(&json);
+                    rest = s
+                } else if let Some(s) = rest.strip_prefix("{text}") {
+                    out.push(text);
+                    rest = s
+                } else if let Some(s) = rest.strip_prefix("{output}") {
+                    out.push(path);
+                    rest = s
+                } else {
+                    out.push("{");
+                    rest = &rest[1..];
+                }
+            }
+            out.push(rest);
+            out
+        })
+        .collect())
+}
+
+fn custom(cfg: &Value, text: &str, dir: &Path, guard: &Guard) -> Result<()> {
+    let file_mode = field(cfg, "command_mode")
+        .trim()
+        .eq_ignore_ascii_case("file");
+    let timeout = number(cfg, "command_timeout_seconds", 60.0)?;
+    if !(0.0..=3600.0).contains(&timeout) || timeout == 0.0 {
+        return Err(Error::Before("invalid_timeout"));
+    }
+    let timeout = Duration::from_secs_f64(timeout);
+    let retries = number(cfg, "command_retries", 0.0)?.clamp(0.0, 16.0) as usize;
+    for attempt in 0..=retries {
+        let generated = if file_mode {
+            Some(output(
+                dir,
+                cfg["command_output_suffix"].as_str().unwrap_or(".wav"),
+            )?)
+        } else {
+            None
+        };
+        let path = generated
+            .as_ref()
+            .map(|o| o.path())
+            .unwrap_or(Path::new(""));
+        let run = |key: &str, audible: bool| -> Result<()> {
+            let args = custom_args(&cfg[key], text, path)?;
+            let Some(exe) = args.first() else {
+                return if key == "player" {
+                    Ok(())
+                } else {
+                    Err(Error::Before("missing_command"))
+                };
+            };
+            let mut cmd = Command::new(exe);
+            cmd.args(&args[1..]);
+            if let Some(cwd) = cfg["command_cwd"].as_str().filter(|s| !s.is_empty()) {
+                cmd.current_dir(cwd);
+            }
+            if let Some(vars) = cfg["command_env"].as_object() {
+                for (k, v) in vars {
+                    cmd.env(
+                        k,
+                        v.as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| v.to_string()),
+                    );
+                }
+            }
+            command(cmd, None, timeout, audible, guard)
+        };
+        let result = run("command", !file_mode).and_then(|_| {
+            if file_mode {
+                run("player", true)
+            } else {
+                Ok(())
+            }
+        });
+        match result {
+            Ok(()) => {
+                if let Some(o) = generated.filter(|_| cfg["delete_after_play"] == false) {
+                    o.keep().map_err(|_| Error::After("retain_failed"))?;
+                }
+                return Ok(());
+            }
+            Err(Error::Before(_)) if attempt < retries => {
+                std::thread::sleep(Duration::from_millis(250));
+                guard()?;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
+pub(super) fn warm(cfg: &Value) -> Result<()> {
+    let text = cfg["warm_tts_text"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("Ready.");
+    // The voice module retains one ORT session when warm_tts is on; never play or persist warm PCM.
+    let mut selected = cfg.clone();
+    selected["tts"] = "kokoro".into();
+    jarvis_line_native::voices::synthesize_wav(&selected, text)
+        .map(drop)
+        .map_err(|_| Error::Before("warm_failed"))
+}
+
+fn live_mode(backend: &str, cfg: &Value) -> bool {
+    let mode = field(cfg, "playback_mode").trim();
+    if backend == "piper" {
+        !mode.eq_ignore_ascii_case("tempfile")
+    } else {
+        mode.eq_ignore_ascii_case("stream")
+    }
+}
+
+pub(super) fn speak(bin: &Path, home: &Path, cfg: &Value, text: &str, guard: &Guard) -> Result<()> {
+    if text.trim().is_empty() || text.len() > 16 * 1024 || text.contains('\0') {
+        return Err(Error::Skip("invalid_text"));
+    }
+    let dir = cfg["temp_dir"]
+        .as_str()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".jarvis-line/tts/generated"));
+    let backend = cfg["tts"]
+        .as_str()
+        .unwrap_or("kokoro")
+        .trim()
+        .to_ascii_lowercase();
+    let run = |backend: &str| {
+        guard()?;
+        match backend {
+            "command" => custom(cfg, text, &dir, guard),
+            "macos" | "system" => {
+                #[cfg(target_os = "linux")]
+                {
+                    if backend != "system" {
+                        return Err(Error::Before("unsupported_platform"));
+                    }
+                    let rate = if cfg["system_rate"].is_null() {
+                        String::new()
+                    } else {
+                        (number(cfg, "system_rate", 0.)? as i32).to_string()
+                    };
+                    let cmd =
+                        crate::system_speech::platform_command(field(cfg, "system_voice"), &rate)
+                            .map_err(|_| Error::Before("system_speech_unavailable"))?;
+                    command(cmd, Some(text), Duration::from_secs(60), true, guard)
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    let voice = if backend == "macos" {
+                        cfg["macos_voice"]
+                            .as_str()
+                            .filter(|v| !v.is_empty())
+                            .unwrap_or("Daniel")
+                    } else {
+                        field(cfg, "system_voice")
+                    };
+                    let rate = if backend == "macos" {
+                        number(cfg, "macos_rate", 185.0)?.to_string()
+                    } else if cfg["system_rate"].is_null() {
+                        String::new()
+                    } else {
+                        (number(cfg, "system_rate", 0.0)? as i32).to_string()
+                    };
+                    let mut cmd = Command::new(bin.join("jarvis-line"));
+                    cmd.args(["native-speech-test", "--stdin", voice, &rate]);
+                    command(cmd, Some(text), Duration::from_secs(65), true, guard)
+                }
+                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                {
+                    let _ = bin;
+                    Err(Error::Before("unsupported_platform"))
+                }
+            }
+            "piper" | "kokoro" => {
+                let volume = number(cfg, "volume", 0.7)?;
+                if !(0.0..=1.0).contains(&volume) || volume == 0.0 {
+                    return Err(Error::Skip("volume"));
+                }
+                let mut selected = cfg.clone();
+                selected["tts"] = backend.into();
+                if live_mode(backend, cfg) {
+                    let bytes = jarvis_line_native::voices::synthesize_wav(&selected, text)
+                        .map_err(|_| Error::Before("synthesis_failed"))?;
+                    let fallback = cfg["fallback_playback_mode"]
+                        .as_str()
+                        .unwrap_or(if cfg!(target_os = "linux") {
+                            ""
+                        } else {
+                            "tempfile"
+                        })
+                        .trim()
+                        .eq_ignore_ascii_case("tempfile");
+                    return wav_output(stream_player(bin), &bytes, true, fallback, guard, |wav| {
+                        wav_file(wav, &dir, cfg["delete_after_play"] == false, guard)
+                    });
+                }
+                let out = output(&dir, ".wav")?;
+                jarvis_line_native::voices::synthesize(&selected, text, out.path())
+                    .map_err(|_| Error::Before("synthesis_failed"))?;
+                player(out.path(), guard)?;
+                if cfg["delete_after_play"] == false {
+                    out.keep().map_err(|_| Error::After("retain_failed"))?;
+                }
+                Ok(())
+            }
+            _ => Err(Error::Before("unknown_provider")),
+        }
+    };
+    let result = run(&backend);
+    let fallback = field(cfg, "fallback_tts").trim().to_ascii_lowercase();
+    if matches!(result, Err(Error::Before(_))) && !fallback.is_empty() && fallback != backend {
+        run(&fallback)
+    } else {
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn wave() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let format = hound::WavSpec {
+            channels: 1,
+            sample_rate: 24000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = hound::WavWriter::new(io::Cursor::new(&mut bytes), format).unwrap();
+        for _ in 0..128_000 {
+            w.write_sample(0i16).unwrap();
+        }
+        w.finalize().unwrap();
+        bytes
+    }
+    fn helper(bin: &Path, body: &str) {
+        let exe = bin.join("jarvis-play");
+        fs::write(
+            &exe,
+            format!("#!/bin/sh\n[ \"$#\" = 0 ] || exit 9\n{body}\n"),
+        )
+        .unwrap();
+        fs::set_permissions(exe, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    #[test]
+    fn live_helper_only_replays_cached_wav_after_explicit_preplay_refusal() {
+        let bin = tempfile::tempdir().unwrap();
+        let wav = wave();
+        for (status, allowed, success, file_expected) in [
+            (0, true, true, false),
+            (
+                2,
+                true,
+                cfg!(target_os = "macos"),
+                cfg!(target_os = "macos"),
+            ),
+            (2, false, false, false),
+            (3, true, false, false),
+            (7, true, false, false),
+        ] {
+            helper(
+                bin.path(),
+                &format!("/bin/cat > \"$0.received\"; exit {status}"),
+            );
+            let file = bin.path().join("fallback.wav");
+            let result = wav_output(
+                Command::new(bin.path().join("jarvis-play")),
+                &wav,
+                true,
+                allowed,
+                &|| Ok(()),
+                |same| {
+                    fs::write(&file, same).unwrap();
+                    Ok(())
+                },
+            );
+            assert_eq!(result.is_ok(), success);
+            assert_eq!(
+                fs::read(bin.path().join("jarvis-play.received")).unwrap(),
+                wav
+            );
+            assert_eq!(file.exists(), file_expected);
+            if file_expected {
+                assert_eq!(fs::read(&file).unwrap(), wav);
+                fs::remove_file(file).unwrap();
+            }
+            if status == 3 {
+                assert!(matches!(result, Err(Error::After(_))));
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_stream_accepts_the_wave_on_stdin_and_never_retries_a_started_player() {
+        let bin = tempfile::tempdir().unwrap();
+        let wav = wave();
+        let player = stream_player(bin.path());
+        if player.get_program() == "/usr/bin/paplay" {
+            assert_eq!(player.get_args().collect::<Vec<_>>(), ["--file-format=wav"]);
+        } else {
+            assert_eq!(player.get_program(), "/usr/bin/aplay");
+            assert_eq!(player.get_args().collect::<Vec<_>>(), ["-q", "-t", "wav"]);
+        }
+        for fallback in [false, true] {
+            let used = Cell::new(false);
+            let result = wav_output(
+                Command::new(bin.path().join("missing")),
+                &wav,
+                true,
+                fallback,
+                &|| Ok(()),
+                |_| {
+                    used.set(true);
+                    Ok(())
+                },
+            );
+            assert_eq!((result.is_ok(), used.get()), (fallback, fallback));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a configured headless playback sink"]
+    fn installed_linux_player_streams_the_wave_from_stdin() {
+        assert!(wav_output(
+            stream_player(Path::new("/no-bundle-helper")),
+            &wave(),
+            true,
+            false,
+            &|| Ok(()),
+            |_| panic!("unexpected tempfile")
+        )
+        .is_ok());
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires alsa-utils and ALSA null/file plugins"]
+    fn real_aplay_accepts_memory_wave_without_a_temp_wav() {
+        let home = tempfile::tempdir().unwrap();
+        let raw = home.path().join("capture.raw");
+        fs::write(home.path().join(".asoundrc"),format!("pcm.!default {{ type file slave.pcm \"null\" file \"{}\" format \"raw\" truncate false }}",raw.display())).unwrap();
+        let mut wav = wave();
+        for sample in wav[44..].chunks_exact_mut(2) {
+            sample.copy_from_slice(&4321i16.to_le_bytes());
+        }
+        let mut player = Command::new("/usr/bin/aplay");
+        player.args(["-q", "-t", "wav"]).env("HOME", home.path());
+        assert!(
+            wav_output(player, &wav, true, false, &|| Ok(()), |_| panic!(
+                "unexpected tempfile"
+            ))
+            .is_ok()
+        );
+        assert!(fs::read(raw).unwrap().starts_with(&wav[44..]));
+    }
+    #[test]
+    fn stalled_and_cancelled_helpers_do_not_replay_or_hang() {
+        let bin = tempfile::tempdir().unwrap();
+        helper(bin.path(), "exec /bin/sleep 10");
+        let wav = wave();
+        let timeout = child(
+            Command::new(bin.path().join("jarvis-play")),
+            Some(&wav),
+            Duration::from_millis(80),
+            true,
+            &|| Ok(()),
+        );
+        assert!(matches!(timeout, Err(Error::After("command_timeout"))));
+        let started = Instant::now();
+        let file = Cell::new(false);
+        let cancel = || {
+            if started.elapsed() > Duration::from_millis(50) {
+                Err(Error::Skip("cancelled"))
+            } else {
+                Ok(())
+            }
+        };
+        assert!(matches!(
+            wav_output(
+                Command::new(bin.path().join("jarvis-play")),
+                &wav,
+                true,
+                true,
+                &cancel,
+                |_| {
+                    file.set(true);
+                    Ok(())
+                }
+            ),
+            Err(Error::Skip("cancelled"))
+        ));
+        assert!(!file.get() && started.elapsed() < Duration::from_secs(2));
+    }
+    #[test]
+    fn explicit_tempfile_and_kokoro_default_do_not_start_live_helper() {
+        let cfg = serde_json::json!({});
+        assert!(live_mode("piper", &cfg));
+        assert!(!live_mode("kokoro", &cfg));
+        assert!(!live_mode(
+            "piper",
+            &serde_json::json!({"playback_mode":"tempfile"})
+        ));
+        assert!(live_mode(
+            "kokoro",
+            &serde_json::json!({"playback_mode":"stream"})
+        ));
+        let bin = tempfile::tempdir().unwrap();
+        let bytes = wave();
+        assert!(wav_output(
+            stream_player(bin.path()),
+            &bytes,
+            false,
+            false,
+            &|| Ok(()),
+            |same| {
+                assert_eq!(same, bytes);
+                Ok(())
+            }
+        )
+        .is_ok());
+    }
+}

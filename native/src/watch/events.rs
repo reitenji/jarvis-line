@@ -1,0 +1,940 @@
+use super::store::{invalid, LATEST};
+use super::{
+    candidates, digest, live, now, read_file, recent, session_key, spawn, stopped, Store, AUDIO,
+    QUEUE, STATE, WINDOW,
+};
+use jarvis_line_native::queue::{jarvis_queue_v1, Job};
+use serde_json::{json, Value};
+use std::{io, path::Path};
+
+pub(super) enum Action {
+    Speak {
+        phase: String,
+        line: String,
+        kind: Option<&'static str>,
+        token: Option<String>,
+    },
+    Cancel(String),
+    Reviewer(String),
+}
+fn text<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or("")
+}
+pub(super) fn safe_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+pub(super) fn norm(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+fn trim(s: &str, cfg: &Value) -> String {
+    let line = norm(s);
+    let max = cfg["max_spoken_chars"].as_u64().unwrap_or(240);
+    if max > 0 && line.chars().count() as u64 > max {
+        format!(
+            "{}…",
+            line.chars()
+                .take(max as usize - 1)
+                .collect::<String>()
+                .trim_end()
+        )
+    } else {
+        line
+    }
+}
+fn reviewer(s: &str) -> bool {
+    matches!(s, "user" | "auto_review" | "guardian_subagent")
+}
+fn token(v: &Value) -> Option<String> {
+    let s: String = norm(v.as_str()?).chars().take(1024).collect();
+    (!s.is_empty()).then(|| digest(&[&s], 20))
+}
+fn priority(phase: &str) -> u8 {
+    match phase {
+        "attention" => 2,
+        "final" | "final_answer" | "final_response" | "final-response" => 1,
+        _ => 0,
+    }
+}
+fn collect(v: &Value, parts: &mut Vec<String>) {
+    match v {
+        Value::String(s) => parts.push(s.clone()),
+        Value::Array(a) => a.iter().for_each(|v| collect(v, parts)),
+        Value::Object(_) => {
+            collect(&v["text"], parts);
+            if v["type"].is_null()
+                || matches!(text(v, "type"), "input_text" | "output_text" | "text")
+            {
+                collect(&v["content"], parts);
+                collect(&v["value"], parts)
+            }
+        }
+        _ => (),
+    }
+}
+fn marked(body: &str, cfg: &Value) -> Option<String> {
+    let prefixes: Vec<&str> = match &cfg["line_prefixes"] {
+        Value::Array(a) if !a.is_empty() => a.iter().filter_map(Value::as_str).collect(),
+        Value::String(s) if !s.is_empty() => s.split(',').map(str::trim).collect(),
+        _ => vec!["Jarvis line:"],
+    };
+    for prefix in prefixes.into_iter().rev().filter(|s| !s.is_empty()) {
+        for line in body.trim().lines().rev() {
+            if line
+                .get(..prefix.len())
+                .is_some_and(|v| v.eq_ignore_ascii_case(prefix))
+            {
+                let s = line[prefix.len()..].trim();
+                if !s.is_empty() {
+                    return Some(trim(s, cfg));
+                }
+            }
+        }
+    }
+    None
+}
+fn select(body: &str, cfg: &Value) -> Option<String> {
+    if let Some(line) = marked(body, cfg) {
+        return Some(line);
+    }
+    if cfg["speak_without_prefix"] != true {
+        return None;
+    }
+    let visible = body.split("```").step_by(2).collect::<Vec<_>>().join(" ");
+    let mut spoken = String::new();
+    for line in visible.lines().map(str::trim) {
+        if line.is_empty()
+            || ["::", "{", "}", "[", "]"]
+                .iter()
+                .any(|p| line.starts_with(p))
+        {
+            continue;
+        }
+        let line = line.trim_start_matches(['-', '*', '•']).trim();
+        if line.to_ascii_lowercase().starts_with("skills used:")
+            || line.to_ascii_lowercase().starts_with("jarvis line:")
+        {
+            continue;
+        }
+        for word in line
+            .split_whitespace()
+            .filter(|s| !s.starts_with("https://") && !s.starts_with("http://"))
+        {
+            if !spoken.is_empty() {
+                spoken.push(' ')
+            }
+            spoken.push_str(&word.replace('`', ""));
+            if word.ends_with(['!', '?', '.']) {
+                return Some(trim(&spoken, cfg));
+            }
+        }
+        if spoken.chars().count() >= 80 {
+            break;
+        }
+    }
+    (!spoken.is_empty()).then(|| trim(&spoken, cfg))
+}
+fn spoken(phase: &str, line: String) -> Action {
+    Action::Speak {
+        phase: phase.into(),
+        line,
+        kind: None,
+        token: None,
+    }
+}
+fn assistant(v: &Value, cfg: &Value) -> Option<Action> {
+    let p = &v["payload"];
+    let (m, phase) = if v["type"] == "response_item" {
+        (p, text(p, "phase"))
+    } else if p["type"] == "agent_message" {
+        (
+            p,
+            p["phase"]
+                .as_str()
+                .or(v["phase"].as_str())
+                .unwrap_or("commentary"),
+        )
+    } else if p["type"] == "task_complete" {
+        return Some(spoken(
+            "final_answer",
+            marked(text(p, "last_agent_message"), cfg)?,
+        ));
+    } else {
+        let m = [&v["message"], &v["item"]]
+            .into_iter()
+            .find(|m| m["role"] == "assistant" || m["type"] == "message")?;
+        (m, text(m, "phase"))
+    };
+    if !m.is_object()
+        || (!m["role"].is_null() && m["role"] != "assistant")
+        || !matches!(text(m, "type"), "" | "agent_message" | "message")
+    {
+        return None;
+    }
+    let mut body = Vec::new();
+    for k in ["content", "text", "message", "output_text"] {
+        collect(&m[k], &mut body)
+    }
+    Some(spoken(
+        if phase.is_empty() { "final" } else { phase },
+        select(&body.join("\n"), cfg)?,
+    ))
+}
+pub(super) fn action(v: &Value, cfg: &Value) -> Option<Action> {
+    let p = &v["payload"];
+    if v["type"] == "turn_context" {
+        let r = text(p, "approvals_reviewer");
+        return reviewer(r).then(|| Action::Reviewer(r.into()));
+    }
+    if v["type"] == "response_item" {
+        if matches!(
+            text(p, "type"),
+            "function_call_output" | "custom_tool_call_output"
+        ) {
+            return token(&p["call_id"]).map(Action::Cancel);
+        }
+        if p["type"] == "function_call" && p["name"] == "request_user_input" {
+            let args = text(p, "arguments");
+            if args.len() > 32768 {
+                return None;
+            }
+            let a: Value = serde_json::from_str(args).ok()?;
+            let q = a["questions"].get(0)?;
+            if a["autoResolutionMs"].as_f64().is_some_and(|n| n > 0.0)
+                || (text(q, "question").trim().is_empty() && text(q, "header").trim().is_empty())
+            {
+                return None;
+            }
+            return Some(Action::Speak {
+                phase: "attention".into(),
+                line: super::attention::input(cfg, q),
+                kind: Some("input_required"),
+                token: token(&p["call_id"]),
+            });
+        }
+    }
+    assistant(v, cfg)
+}
+#[cfg(unix)]
+pub(super) fn fresh(event: &Value, cutoff: i64) -> bool {
+    let Some(s) = event["timestamp"].as_str() else {
+        return false;
+    };
+    // Codex emits RFC3339. Never recover an undated or malformed historical line.
+    if !s.is_ascii() || s.len() < 20 {
+        return false;
+    }
+    let Ok(base) = std::ffi::CString::new(&s[..19]) else {
+        return false;
+    };
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let end = unsafe { libc::strptime(base.as_ptr(), c"%Y-%m-%dT%H:%M:%S".as_ptr(), &mut tm) };
+    if end.is_null() || unsafe { *end } != 0 {
+        return false;
+    }
+    let rest = &s[19..];
+    let tail = rest
+        .trim_start_matches('.')
+        .trim_start_matches(|c: char| c.is_ascii_digit());
+    let offset = if matches!(tail, "Z" | "+00:00") {
+        0
+    } else {
+        if tail.len() != 6
+            || !matches!(tail.as_bytes()[0], b'+' | b'-')
+            || tail.as_bytes()[3] != b':'
+        {
+            return false;
+        }
+        let (Ok(h), Ok(m)) = (tail[1..3].parse::<i64>(), tail[4..6].parse::<i64>()) else {
+            return false;
+        };
+        if h > 23 || m > 59 {
+            return false;
+        }
+        (h * 3600 + m * 60) * if tail.starts_with('-') { -1 } else { 1 }
+    };
+    let sec = unsafe { libc::timegm(&mut tm) } as i64;
+    (sec - offset) * 1000 >= cutoff
+}
+fn quiet(cfg: &Value) -> bool {
+    let t = (now() / 1000) as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    #[cfg(unix)]
+    let failed = unsafe { libc::localtime_r(&t, &mut tm) }.is_null();
+    #[cfg(windows)]
+    let failed = unsafe { libc::localtime_s(&mut tm, &t) } != 0;
+    if failed {
+        return true;
+    }
+    let day = (tm.tm_wday + 6) % 7;
+    let names = [
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+    ];
+    let hit =
+        |v: &str| v.trim().eq_ignore_ascii_case(names[day as usize]) || v.trim() == day.to_string();
+    if cfg["quiet_days"].as_array().is_some_and(|a| {
+        a.iter()
+            .any(|v| v.as_str().is_some_and(hit) || v.as_i64() == Some(day.into()))
+    }) || text(cfg, "quiet_days").split(',').any(hit)
+    {
+        return true;
+    }
+    let minute = |s: &str| -> Option<i32> {
+        let (h, m) = s.trim().split_once(':')?;
+        Some(h.parse::<i32>().ok()? * 60 + m.parse::<i32>().ok()?)
+    };
+    let Some((a, b)) = text(cfg, "quiet_hours")
+        .split_once('-')
+        .and_then(|(a, b)| Some((minute(a)?, minute(b)?)))
+    else {
+        return false;
+    };
+    let n = tm.tm_hour * 60 + tm.tm_min;
+    if a <= b {
+        a <= n && n < b
+    } else {
+        n >= a || n < b
+    }
+}
+fn prune(v: &mut Value, field: Option<&str>, cut: i64, max: usize) {
+    if let Some(o) = v.as_object_mut() {
+        let ts = |v: &Value| field.map_or(v, |k| &v[k]).as_i64().unwrap_or(0);
+        o.retain(|_, v| ts(v) >= cut);
+        if o.len() > max {
+            let mut ranks: Vec<_> = o.iter().map(|(k, v)| (ts(v), k.clone())).collect();
+            ranks.sort();
+            for (_, k) in &ranks[..ranks.len() - max] {
+                o.remove(k);
+            }
+        }
+    }
+}
+fn scheduled(jobs: &mut Vec<Value>, job: Value, limit: usize, ts: i64) -> io::Result<()> {
+    if jobs.len() >= 4096 || jobs.iter().any(|j| !j.is_object()) {
+        return Err(invalid());
+    }
+    jobs.push(job);
+    let new = jobs.last().unwrap();
+    let rows: Vec<_> = jobs
+        .iter()
+        .map(|j| Job {
+            enqueued: j["enqueued_ts_ms"].as_i64().unwrap_or(0),
+            expires: j["expires_ts_ms"].as_i64().unwrap_or(0),
+            priority: priority(text(j, "phase")),
+            same_session: (j["session_key"] == new["session_key"]) as u8,
+            same_message: (j["message_id"] == new["message_id"]) as u8,
+            same_attention: (j["attention_type"] == new["attention_type"]) as u8,
+        })
+        .collect();
+    let mut keep = vec![0; rows.len()];
+    let mut selected = 0;
+    let n = unsafe {
+        jarvis_queue_v1(
+            rows.as_ptr(),
+            rows.len(),
+            0,
+            ts,
+            1,
+            ts - 90_000,
+            limit,
+            keep.as_mut_ptr(),
+            &mut selected,
+        )
+    };
+    if n < 0 {
+        return Err(invalid());
+    }
+    *jobs = keep[..n as usize].iter().map(|&i| jobs[i].take()).collect();
+    Ok(())
+}
+// Published in the same atomic replacement as the job. The worker may drain the
+// queue before the watcher restarts, so the receipt must live outside "jobs".
+pub(super) fn recover_handoff(store: &Store, s: &mut Value) -> io::Result<()> {
+    let q = store.load(QUEUE)?;
+    if apply_handoff(&q, s)? {
+        store.save(STATE, s)?;
+    }
+    Ok(())
+}
+fn apply_handoff(q: &Value, s: &mut Value) -> io::Result<bool> {
+    let r = &q["watch_handoff"];
+    if r.is_null() || s["__watch_applied__"] == r["id"] {
+        return Ok(false);
+    }
+    let mark = r["mark"]
+        .as_str()
+        .filter(|v| v.len() == 32 && v.bytes().all(|c| c.is_ascii_hexdigit()))
+        .ok_or_else(invalid)?;
+    let key = r["session_key"]
+        .as_str()
+        .filter(|v| !v.is_empty() && !v.starts_with("__"))
+        .ok_or_else(invalid)?;
+    let pos = &r["position"];
+    let ts = r["ts"].as_i64().ok_or_else(invalid)?;
+    if !["dev", "ino", "offset"].iter().all(|k| pos[*k].is_u64()) || !r["id"].is_string() {
+        return Err(invalid());
+    }
+    s["__watch_applied__"] = r["id"].clone();
+    let old = &s["__watch_offsets__"][mark];
+    if old["dev"] == pos["dev"]
+        && old["ino"] == pos["ino"]
+        && old["offset"].as_u64() > pos["offset"].as_u64()
+    {
+        return Ok(true);
+    }
+    s["__watch_offsets__"][mark] = pos.clone();
+    // A notify or hook may already have recorded a newer message while we were down.
+    if !r["last_phase"].is_null() && s[key]["last_ts_ms"].as_i64().is_none_or(|t| t < ts) {
+        s[key] = json!({"last_line_hash":r["last_line_hash"],"last_phase":r["last_phase"],"last_ts_ms":ts});
+    }
+    if let Some(input) = r["input"].as_str() {
+        if r["cancel"] == true {
+            if let Some(inputs) = s["__watch_inputs__"].as_object_mut() {
+                if inputs
+                    .get(input)
+                    .and_then(Value::as_i64)
+                    .is_some_and(|t| t <= ts)
+                {
+                    inputs.remove(input);
+                }
+            }
+        } else if ts >= now() - 30_000
+            && q["attention_cancellations"][input]
+                .as_i64()
+                .is_none_or(|t| t < ts)
+        {
+            let inputs = &mut s["__watch_inputs__"];
+            if !inputs.is_object() {
+                *inputs = json!({});
+            }
+            prune(inputs, None, now() - 30_000, 63);
+            inputs[input] = ts.into();
+        }
+    }
+    Ok(true)
+}
+
+fn already_published(q: &Value, s: &Value, mark: Option<&str>, id: &str) -> bool {
+    mark.is_some_and(|m| {
+        let r = &q["watch_handoff"];
+        let pos = &s["__watch_offsets__"][m];
+        r["mark"] == m
+            && r["message_id"] == id
+            && ["dev", "ino", "offset"]
+                .iter()
+                .all(|k| r["position"][*k] == pos[*k])
+    })
+}
+
+fn receipt(
+    q: &mut Value,
+    s: &mut Value,
+    mark: Option<&str>,
+    key: &str,
+    id: &str,
+    input: Option<&str>,
+    cancel: bool,
+) {
+    let Some(mark) = mark else { return };
+    let pos = &s["__watch_offsets__"][mark];
+    let tag = digest(
+        &[
+            mark,
+            &pos["dev"].to_string(),
+            &pos["ino"].to_string(),
+            &pos["offset"].to_string(),
+            id,
+        ],
+        32,
+    );
+    let mut r = json!({"id":tag,"message_id":id,"mark":mark,"position":pos,"ts":q["updated_ts_ms"],"session_key":key,"input":input,"cancel":cancel});
+    if !cancel {
+        r["last_phase"] = s[key]["last_phase"].clone();
+        r["last_line_hash"] = digest(&[text(&s[key], "last_text")], 32).into();
+    }
+    q["watch_handoff"] = r;
+    s["__watch_applied__"] = tag.into();
+}
+
+pub(super) fn admit_record(
+    store: &Store,
+    bin: &Path,
+    s: &mut Value,
+    key: &str,
+    a: Action,
+    cfg: &Value,
+    mark: &str,
+) -> io::Result<bool> {
+    finish(store, bin, s, key, a, cfg, Some(mark))
+}
+
+pub(super) fn admit(
+    store: &Store,
+    bin: &Path,
+    s: &mut Value,
+    key: &str,
+    a: Action,
+    cfg: &Value,
+) -> io::Result<bool> {
+    finish(store, bin, s, key, a, cfg, None)
+}
+fn finish(
+    store: &Store,
+    bin: &Path,
+    s: &mut Value,
+    key: &str,
+    a: Action,
+    cfg: &Value,
+    mark: Option<&str>,
+) -> io::Result<bool> {
+    if stopped(s) {
+        return Ok(false);
+    }
+    let updates_state = !matches!(a, Action::Speak { .. });
+    let queued = publish(store, s, key, a, cfg, mark)?;
+    if mark.is_some() || queued || updates_state {
+        store.save(STATE, s)?;
+    }
+    if queued {
+        match spawn(store, s, bin, AUDIO) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => (),
+            r => r?,
+        }
+    }
+    Ok(queued)
+}
+fn publish(
+    store: &Store,
+    s: &mut Value,
+    key: &str,
+    a: Action,
+    cfg: &Value,
+    mark: Option<&str>,
+) -> io::Result<bool> {
+    let ts = now();
+    let (phase, line, kind, token) = match a {
+        Action::Reviewer(r) => {
+            let c = &mut s["__approval_contexts__"];
+            c[key] = json!({"approvals_reviewer":r,"updated_ts_ms":ts});
+            prune(c, Some("updated_ts_ms"), ts - WINDOW, 64);
+            return Ok(false);
+        }
+        Action::Cancel(token) => {
+            let mut q = store.load(QUEUE)?;
+            let hash = digest(&[key, "input_required", &token], 24);
+            if already_published(&q, s, mark, &hash) {
+                apply_handoff(&q, s)?;
+                return Ok(false);
+            }
+            if let Some(jobs) = q["jobs"].as_array_mut() {
+                jobs.retain(|j| {
+                    !(j["session_key"] == key
+                        && j["attention_type"] == "input_required"
+                        && j["correlation_token"] == token)
+                })
+            }
+            let c = &mut q["attention_cancellations"];
+            if !c.is_object() {
+                *c = json!({})
+            }
+            prune(c, None, ts - 90_000, 63);
+            c[&hash] = ts.into();
+            if let Some(inputs) = s["__watch_inputs__"].as_object_mut() {
+                inputs.remove(&hash);
+            }
+            q["updated_ts_ms"] = ts.into();
+            super::trace_event(
+                &store.hooks,
+                "cancelled",
+                Some(
+                    &json!({"session_key":key,"phase":"attention","attention_type":"input_required"}),
+                ),
+                json!({}),
+            );
+            receipt(&mut q, s, mark, key, &hash, Some(&hash), true);
+            return store.save(QUEUE, &q).map(|_| false);
+        }
+        Action::Speak {
+            phase,
+            line,
+            kind,
+            token,
+        } => (phase, line, kind, token),
+    };
+    let line = trim(&line, cfg);
+    if line.is_empty() {
+        return Ok(false);
+    }
+    if kind.is_none() {
+        let mut cache = store.load(LATEST)?;
+        if !cache["sessions"].is_object() {
+            cache["sessions"] = json!({})
+        }
+        let sessions = cache["sessions"].as_object_mut().unwrap();
+        sessions.retain(|_, v| v["latest"]["updated_ts_ms"].as_i64().unwrap_or(0) >= ts - WINDOW);
+        let slot = sessions.entry(key).or_insert_with(|| json!({}));
+        if !slot.is_object() {
+            *slot = json!({})
+        }
+        let entry = json!({"session_key":key,"phase":phase,"jarvis_line":line,"updated_ts_ms":ts,"message_id":digest(&[key,&phase,"",&line],20)});
+        slot["latest"] = entry.clone();
+        if priority(&phase) == 1 {
+            slot["latest_final"] = entry
+        }
+        cache["updated_ts_ms"] = ts.into();
+        store.save(LATEST, &cache)?;
+    }
+    let mode = text(cfg, "speak_mode").trim().to_ascii_lowercase();
+    let trace_job = json!({"session_key":key,"phase":if matches!(phase.as_str(),"commentary"|"final"|"final_answer"|"attention"){&phase}else{"unknown"},"attention_type":kind});
+    if cfg["speech_enabled"] == false
+        || quiet(cfg)
+        || matches!(mode.as_str(), "off" | "silent" | "disabled")
+        || if kind.is_some() {
+            cfg["attention_enabled"] != true
+        } else {
+            match mode.as_str() {
+                "both" | "all" | "commentary_and_final" => false,
+                "commentary" | "commentary_only" => phase != "commentary",
+                _ => priority(&phase) != 1,
+            }
+        }
+    {
+        super::trace_event(
+            &store.hooks,
+            "skipped",
+            Some(&trace_job),
+            json!({"reason":"runtime_policy"}),
+        );
+        return Ok(false);
+    }
+    let template = cfg["message_template"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .unwrap_or("{line}");
+    let line = trim(&template.replace("{line}", &line), cfg);
+    let identity = kind.map_or_else(|| phase.clone(), |k| format!("attention:{k}"));
+    let prev = &s[key];
+    let debounce = cfg["dedupe_window_seconds"]
+        .as_f64()
+        .unwrap_or(if phase == "commentary" { 20.0 } else { 2.0 })
+        * 1000.0;
+    if (prev["last_text"] == line
+        || prev["last_line_hash"]
+            .as_str()
+            .is_some_and(|h| h == digest(&[&line], 32)))
+        && (prev["last_phase"] == identity
+            || priority(&phase) == 1 && priority(text(prev, "last_phase")) == 1)
+        && (priority(&phase) == 1
+            || ts.saturating_sub(prev["last_ts_ms"].as_i64().unwrap_or(0)) < debounce as i64)
+    {
+        super::trace_event(
+            &store.hooks,
+            "skipped",
+            Some(&trace_job),
+            json!({"reason":"debounced"}),
+        );
+        return Ok(false);
+    }
+    let mut q = store.load(QUEUE)?;
+    let id = digest(&[key, &phase, kind.unwrap_or(""), &line], 20);
+    if already_published(&q, s, mark, &id) {
+        apply_handoff(&q, s)?;
+        return Ok(false);
+    }
+    let mut job = json!({"message_id":id,"session_key":key,"phase":phase,"jarvis_line":line,"enqueued_ts_ms":ts});
+    if let Some(k) = kind {
+        if let ("input_required", Some(token)) = (k, token.as_deref()) {
+            let inputs = &mut s["__watch_inputs__"];
+            if !inputs.is_object() {
+                *inputs = json!({})
+            }
+            prune(inputs, None, ts - 30_000, 63);
+            inputs[digest(&[key, k, token], 24)] = ts.into();
+        }
+        job["attention_type"] = k.into();
+        job["correlation_token"] = json!(token);
+        job["expires_ts_ms"] = (ts + 30_000).into();
+    }
+    if q["jobs"].is_null() {
+        q["jobs"] = json!([]);
+    }
+    scheduled(
+        q["jobs"].as_array_mut().ok_or_else(invalid)?,
+        job,
+        cfg["max_queue_size"]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .unwrap_or(8) as usize,
+        ts,
+    )?;
+    q["updated_ts_ms"] = ts.into();
+    s.as_object_mut()
+        .unwrap()
+        .retain(|k, v| k.starts_with("__") || v["last_ts_ms"].as_i64().unwrap_or(0) >= ts - WINDOW);
+    s[key] = json!({"last_text":line,"last_phase":identity,"last_ts_ms":ts});
+    let input = token
+        .as_deref()
+        .filter(|_| kind == Some("input_required"))
+        .map(|t| digest(&[key, "input_required", t], 24));
+    receipt(&mut q, s, mark, key, &id, input.as_deref(), false);
+    store.save(QUEUE, &q)?;
+    store.log("queued-audio", key);
+    super::trace_event(
+        &store.hooks,
+        "queued",
+        Some(&trace_job),
+        json!({"message_id":id}),
+    );
+    Ok(true)
+}
+pub(super) fn permission(store: &Store, bin: &Path, p: &Value) -> io::Result<()> {
+    let id = text(p, "session_id");
+    if p["hook_event_name"] != "PermissionRequest" || !safe_id(id) {
+        return Ok(());
+    }
+    let cfg = store.config()?;
+    if cfg["attention_enabled"] != true || cfg["speech_enabled"] == false {
+        return Ok(());
+    }
+    let key = format!("codex:{id}");
+    let s = store.state()?;
+    let cached = &s["__approval_contexts__"][&key];
+    let mut r = [
+        &p["approval_context"]["approvals_reviewer"],
+        &p["approval_context"]["approvalsReviewer"],
+        &p["approvals_reviewer"],
+        &p["approvalsReviewer"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    .map(|v| v.trim().to_lowercase())
+    .find(|v| reviewer(v));
+    if r.is_none() && cached["updated_ts_ms"].as_i64().unwrap_or(0) >= now() - WINDOW {
+        r = cached["approvals_reviewer"]
+            .as_str()
+            .filter(|v| reviewer(v))
+            .map(str::to_owned)
+    }
+    if r.is_none() {
+        'files: for path in candidates(store, &s, Some(id)).into_iter().take(2) {
+            if let Ok((start, buf)) = read_file(&path).and_then(|f| recent(&f, 2 * 1024 * 1024)) {
+                for raw in buf
+                    .split(|b| *b == b'\n')
+                    .skip(usize::from(start != 0))
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                {
+                    if let Ok(v) = serde_json::from_slice::<Value>(raw) {
+                        if v["type"] == "turn_context" {
+                            r = v["payload"]["approvals_reviewer"]
+                                .as_str()
+                                .map(str::to_owned);
+                            break 'files;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if matches!(r.as_deref(), Some("auto_review" | "guardian_subagent")) {
+        return Ok(());
+    }
+    let _lock = store.lock()?;
+    let mut s = store.state()?;
+    admit(
+        store,
+        bin,
+        &mut s,
+        &key,
+        Action::Speak {
+            phase: "attention".into(),
+            line: super::attention::permission(&cfg, p),
+            kind: Some("permission_request"),
+            token: None,
+        },
+        &cfg,
+    )
+    .map(|_| ())
+}
+
+pub(super) fn emit(store: &Store, bin: &Path, args: &[&str]) -> io::Result<()> {
+    use std::io::Read;
+    let bad = || io::Error::new(io::ErrorKind::InvalidInput, "invalid event");
+    let bytes = if args == ["--stdin"] {
+        let mut bytes = Vec::new();
+        io::stdin().lock().take(65537).read_to_end(&mut bytes)?;
+        bytes
+    } else {
+        let mut p = json!({"version":1});
+        let mut i = args.iter();
+        while let Some(arg) = i.next() {
+            let (arg, value) = if let Some(pair) = arg.split_once('=') {
+                pair
+            } else {
+                (*arg, *i.next().ok_or_else(bad)?)
+            };
+            let k = match arg {
+                "--source" => "source",
+                "--session" => "session_id",
+                "--phase" => "phase",
+                "--line" => "line",
+                "--attention-type" => "attention_type",
+                "--text" => "text",
+                _ => return Err(bad()),
+            };
+            p[k] = value.into();
+        }
+        serde_json::to_vec(&p)?
+    };
+    let mut out = vec![0; 65536];
+    let n = unsafe {
+        jarvis_line_native::event::jarvis_event_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            out.as_mut_ptr(),
+            out.len(),
+        )
+    };
+    if n <= 0 {
+        return Err(bad());
+    }
+    let v: Value = serde_json::from_slice(&out[..n as usize])?;
+    let source = v["source"].as_str().ok_or_else(bad)?;
+    let key = format!("{source}:{}", text(&v, "session_id"));
+    let a = Action::Speak {
+        phase: text(&v, "phase").into(),
+        line: text(&v, "line").into(),
+        kind: match text(&v, "attention_type") {
+            "input_required" => Some("input_required"),
+            "permission_request" => Some("permission_request"),
+            _ => None,
+        },
+        token: None,
+    };
+    let cfg = store.config()?;
+    let _lock = store.lock()?;
+    let mut s = store.state()?;
+    let queued = admit(store, bin, &mut s, &key, a, &cfg)?;
+    if queued {
+        println!("Queued Jarvis Line event for {source}.")
+    } else {
+        println!("Accepted Jarvis Line event for {source}; runtime policy skipped playback.")
+    }
+    Ok(())
+}
+pub(super) fn notify(store: &Store, bin: &Path, v: &Value) -> io::Result<()> {
+    let kind = ["hook_event_name", "event", "type"]
+        .iter()
+        .find_map(|k| v[*k].as_str())
+        .unwrap_or("")
+        .to_lowercase()
+        .replace('_', "-");
+    if !matches!(
+        kind.as_str(),
+        "agent-turn-complete" | "assistant-turn-complete" | "turn-complete"
+    ) && v["notification_type"] != "turn_complete"
+    {
+        return Ok(());
+    }
+    let explicit = ["thread-id", "thread_id", "session_id", "sessionId"]
+        .iter()
+        .find_map(|k| v[*k].as_str());
+    let env = std::env::var("CODEX_THREAD_ID").ok();
+    let id = explicit
+        .or(env.as_deref())
+        .filter(|s| s.len() == 36 && session_key(Path::new(s)).starts_with("codex:"))
+        .map(|s| format!("codex:{}", s.to_ascii_lowercase()));
+    let keys = [
+        "session_file",
+        "session_path",
+        "sessionFile",
+        "sessionPath",
+        "transcript_path",
+        "transcriptPath",
+        "conversation_file",
+        "conversationFile",
+    ];
+    let nested = v
+        .get("session")
+        .or(v.get("conversation"))
+        .unwrap_or(&Value::Null);
+    let path = keys
+        .iter()
+        .filter_map(|k| v[*k].as_str())
+        .chain(
+            keys.iter()
+                .chain(["path", "file"].iter())
+                .filter_map(|k| nested[*k].as_str()),
+        )
+        .map(Path::new)
+        .find(|p| p.is_absolute() && p.extension().is_some_and(|v| v == "jsonl"))
+        .map(session_key);
+    if explicit.is_some()
+        && path
+            .as_ref()
+            .is_some_and(|k| k.starts_with("codex:") && id.as_ref().is_some_and(|i| i != k))
+    {
+        return Ok(());
+    }
+    let Some(key) = path.or(id) else {
+        return Ok(());
+    };
+    let cfg = store.config()?;
+    let mut parts = Vec::new();
+    for k in [
+        "last-assistant-message",
+        "last_agent_message",
+        "agent_message",
+        "message",
+        "content",
+        "text",
+    ] {
+        collect(&v[k], &mut parts)
+    }
+    let body = parts.join("\n");
+    let phase = v["phase"]
+        .as_str()
+        .or(v["message_phase"].as_str())
+        .unwrap_or("final_answer");
+    let a = if !body.trim().is_empty() {
+        if priority(phase) != 1 {
+            return Ok(());
+        }
+        marked(&body, &cfg).map(|line| spoken(phase, line))
+    } else {
+        let start = now();
+        loop {
+            let latest = store.load(LATEST)?;
+            let entry = &latest["sessions"][&key]["latest_final"];
+            if entry["session_key"] == key
+                && priority(text(entry, "phase")) == 1
+                && entry["updated_ts_ms"].as_i64().unwrap_or(0) >= start - 30_000
+            {
+                break Some(spoken(
+                    text(entry, "phase"),
+                    text(entry, "jarvis_line").into(),
+                ));
+            }
+            if now() - start >= 2500 {
+                break None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    };
+    if let Some(a) = a {
+        let _lock = store.lock()?;
+        let mut s = store.state()?;
+        admit(store, bin, &mut s, &key, a, &cfg)?;
+        if !live(&s[super::WATCH]) {
+            drop(_lock);
+            super::launch(store, bin, false)?;
+        }
+    }
+    Ok(())
+}

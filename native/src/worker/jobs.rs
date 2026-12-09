@@ -1,0 +1,222 @@
+use super::*;
+use jarvis_line_native::queue::{jarvis_queue_v1, Job};
+use std::collections::{HashSet, VecDeque};
+
+const STALE_MS: i64 = 90_000;
+pub(super) type Recent = VecDeque<(i64, String, String)>;
+
+pub(super) fn field<'a>(v: &'a Value, key: &str) -> &'a str {
+    v[key].as_str().unwrap_or("")
+}
+
+pub(super) fn priority(phase: &str) -> u8 {
+    match phase.trim().to_ascii_lowercase().as_str() {
+        "attention" => 2,
+        "final" | "final_answer" | "final_response" | "final-response" => 1,
+        _ => 0,
+    }
+}
+
+pub(super) fn timestamp(v: &Value) -> io::Result<i64> {
+    if v.is_null() {
+        return Ok(0);
+    }
+    v.as_i64()
+        .or_else(|| v.as_str()?.trim().parse().ok())
+        .ok_or_else(|| invalid("invalid job time"))
+}
+
+// Admission replaces duplicate ids on enqueue. Also fence repeated adapter publications
+// while this process is draining; no persisted completion ledger or second queue.
+pub(super) fn claim(
+    path: &Path,
+    temp: &Path,
+    recent: &mut Recent,
+    now: i64,
+) -> io::Result<Option<Value>> {
+    let Some(mut queue) = read_json(path)? else {
+        return Ok(None);
+    };
+    if !queue.is_object() {
+        return Err(invalid("invalid queue"));
+    }
+    let last = field(&queue, "last_session_key").to_owned();
+    if queue["jobs"].is_null() {
+        return Ok(None);
+    }
+    let jobs = queue["jobs"]
+        .as_array_mut()
+        .ok_or_else(|| invalid("invalid jobs"))?;
+    if jobs.is_empty() {
+        return Ok(None);
+    }
+    recent.retain(|(ts, _, _)| *ts >= now - STALE_MS);
+    let mut seen: HashSet<(String, String)> = recent
+        .iter()
+        .map(|(_, s, id)| (s.clone(), id.clone()))
+        .collect();
+    let mut rows = Vec::new();
+    let mut valid = Vec::new();
+    for job in std::mem::take(jobs).into_iter().rev() {
+        if !job.is_object() {
+            return Err(invalid("invalid queued job"));
+        }
+        let enqueued = timestamp(&job["enqueued_ts_ms"])?;
+        let expires = timestamp(&job["expires_ts_ms"])?;
+        if enqueued < now - STALE_MS || (expires != 0 && expires <= now) {
+            continue;
+        }
+        let session = field(&job, "session_key");
+        let id = field(&job, "message_id");
+        if !id.is_empty() && !seen.insert((session.into(), id.into())) {
+            continue;
+        }
+        rows.push(Job {
+            enqueued,
+            expires,
+            priority: priority(field(&job, "phase")),
+            same_session: (session == last) as u8,
+            same_message: 0,
+            same_attention: 0,
+        });
+        valid.push(job);
+    }
+    rows.reverse();
+    valid.reverse();
+    let winner = if rows.is_empty() {
+        None
+    } else {
+        // Each ABI call is bounded. Reduce winners of chunks with the very same ordering.
+        fn best(rows: &[Job], now: i64) -> io::Result<usize> {
+            let mut keep = vec![0usize; rows.len()];
+            let mut winner = usize::MAX;
+            // SAFETY: buffers are disjoint and sized for every input row.
+            let n = unsafe {
+                jarvis_queue_v1(
+                    rows.as_ptr(),
+                    rows.len(),
+                    1,
+                    now,
+                    1,
+                    0,
+                    0,
+                    keep.as_mut_ptr(),
+                    &mut winner,
+                )
+            };
+            if n < 0 || winner >= rows.len() {
+                return Err(invalid("queue scheduler rejected job"));
+            }
+            Ok(winner)
+        }
+        let mut indices: Vec<usize> = (0..rows.len()).collect();
+        while indices.len() > 1 {
+            indices = indices
+                .chunks(4096)
+                .map(|chunk| {
+                    let batch: Vec<_> = chunk.iter().map(|&i| rows[i]).collect();
+                    Ok(chunk[best(&batch, now)?])
+                })
+                .collect::<io::Result<_>>()?;
+        }
+        Some(valid.remove(indices[0]))
+    };
+    queue["jobs"] = Value::Array(valid);
+    if let Some(job) = winner.as_ref() {
+        queue["last_session_key"] = field(job, "session_key").into();
+    }
+    queue["updated_ts_ms"] = now.into();
+    save(&queue, path, temp)?;
+    if let Some(job) = winner.as_ref() {
+        let id = field(job, "message_id");
+        if !id.is_empty() {
+            if recent.len() >= 4096 {
+                recent.pop_front();
+            }
+            recent.push_back((now, field(job, "session_key").into(), id.into()));
+        }
+    }
+    Ok(winner)
+}
+
+pub(super) fn cancelled(queue: &Value, job: &Value, now: i64) -> bool {
+    if priority(field(job, "phase")) != 2 {
+        return false;
+    }
+    let parts =
+        ["session_key", "attention_type", "correlation_token"].map(|k| field(job, k).trim());
+    if parts.contains(&"") {
+        return false;
+    }
+    let key = super::digest(&parts, 24);
+    timestamp(&queue["attention_cancellations"][key]).is_ok_and(|ts| ts >= now - STALE_MS)
+}
+
+pub(super) fn policy(cfg: &Value, phase: &str) -> Result<(), &'static str> {
+    if cfg["speech_enabled"] == false {
+        return Err("speech_disabled");
+    }
+    let p = priority(phase);
+    if p == 2 && cfg["attention_enabled"] != true {
+        return Err("attention_disabled");
+    }
+    let mode = field(cfg, "speak_mode").trim().to_ascii_lowercase();
+    let allowed = match mode.as_str() {
+        "off" | "silent" | "disabled" => false,
+        _ if p == 2 => true,
+        "both" | "commentary_and_final" | "all" => true,
+        "commentary_only" | "commentary" => p != 1,
+        _ => p == 1,
+    };
+    if !allowed {
+        return Err("speak_mode");
+    }
+    // SAFETY: localtime_r writes the caller's tm; read only on success.
+    let tm = unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm = std::mem::MaybeUninit::<libc::tm>::uninit();
+        #[cfg(unix)]
+        let failed = libc::localtime_r(&t, tm.as_mut_ptr()).is_null();
+        #[cfg(windows)]
+        let failed = libc::localtime_s(tm.as_mut_ptr(), &t) != 0;
+        if failed {
+            return Err("local_time_unavailable");
+        }
+        tm.assume_init()
+    };
+    let day = (tm.tm_wday + 6) % 7;
+    let named = [
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+    ][day as usize];
+    let quiet = |s: &str| s.trim().eq_ignore_ascii_case(named) || s.trim() == day.to_string();
+    if cfg["quiet_days"].as_array().is_some_and(|a| {
+        a.iter()
+            .any(|x| x.as_i64() == Some(day as i64) || x.as_str().is_some_and(quiet))
+    }) || field(cfg, "quiet_days").split(',').any(quiet)
+    {
+        return Err("quiet_day");
+    }
+    fn minutes(s: &str) -> Option<i64> {
+        let (h, m) = s.trim().split_once(':')?;
+        h.trim()
+            .parse::<i64>()
+            .ok()?
+            .checked_mul(60)?
+            .checked_add(m.trim().parse().ok()?)
+    }
+    if let Some((a, b)) = field(cfg, "quiet_hours").split_once('-') {
+        if let (Some(a), Some(b)) = (minutes(a), minutes(b)) {
+            let now = i64::from(tm.tm_hour * 60 + tm.tm_min);
+            if (a <= b && (a..b).contains(&now)) || (a > b && (now >= a || now < b)) {
+                return Err("quiet_hours");
+            }
+        }
+    }
+    Ok(())
+}

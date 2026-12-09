@@ -1,0 +1,10 @@
+{
+  "name": "jarvis-line",
+  "interface": { "displayName": "Jarvis Line" },
+  "plugins": [{
+    "name": "jarvis-line",
+    "source": { "source": "local", "path": "./plugins/jarvis-line" },
+    "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+    "category": "Productivity"
+  }]
+}

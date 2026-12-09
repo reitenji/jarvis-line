@@ -1,0 +1,211 @@
+use super::{append, chunks, lock_directory, synthesize, synthesize_in, write_wav, MODEL, VOCAB};
+use serde_json::json;
+
+#[test]
+fn failed_synthesis_preserves_existing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("output.wav");
+    std::fs::write(&path, b"previous").unwrap();
+    assert!(synthesize(&json!({"tts":"system"}), "Ready.", &path).is_err());
+    assert_eq!(std::fs::read(path).unwrap(), b"previous");
+}
+
+#[test]
+fn audio_cap_includes_sentence_pause_and_never_partially_appends() {
+    let mut pcm = vec![0; 8_000 * 60 - 1];
+    assert!(append(&mut pcm, &[0.1], 8_000, 1.0, true).is_err());
+    assert_eq!(pcm.len(), 8_000 * 60 - 1);
+    append(&mut pcm, &[0.1], 8_000, 1.0, false).unwrap();
+    assert!(append(&mut pcm, &[0.1], 8_000, 1.0, false).is_err());
+}
+
+#[test]
+fn reported_espeak_directory_may_have_a_trailing_separator_but_not_a_different_path() {
+    assert!(super::phonemes::same_data_path(
+        c"/runtime/share/espeak-ng-data",
+        c"/runtime/share/espeak-ng-data/"
+    ));
+    assert!(!super::phonemes::same_data_path(
+        c"/runtime/share/espeak-ng-data",
+        c"/tmp/espeak-ng-data/"
+    ));
+    assert!(!super::phonemes::same_data_path(
+        c"/runtime/share/espeak-ng-data",
+        c"/runtime/share/espeak-ng-data/../elsewhere/"
+    ));
+}
+
+#[test]
+fn model_path_overrides_never_use_the_working_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(super::configured(tmp.path(), &json!("relative.onnx")).is_err());
+    assert!(super::configured(tmp.path(), &json!("~/../other/model.onnx")).is_err());
+    assert_eq!(
+        super::configured(tmp.path(), &json!("~/models/a.onnx")).unwrap(),
+        Some(tmp.path().join("models/a.onnx"))
+    );
+}
+
+#[test]
+fn invalid_output_tensors_leave_pcm_untouched() {
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let mut pcm = vec![9];
+        assert!(append(&mut pcm, &[0.25, bad], 22050, 0.7, true).is_err());
+        assert_eq!(pcm, [9]);
+    }
+}
+
+#[test]
+fn invalid_style_is_rejected_before_mixing_even_at_zero_weight() {
+    let mut mixed = ndarray::Array3::zeros((510, 1, 256));
+    let mut style = mixed.clone();
+    style[[509, 0, 201]] = f32::INFINITY;
+    assert!(super::add_style(&mut mixed, style.view(), 0.).is_err());
+    assert!(mixed.iter().all(|&n| n == 0.));
+}
+
+#[cfg(unix)]
+#[test]
+fn library_paths_cannot_escape_the_runtime() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("runtime");
+    std::fs::create_dir_all(root.join("lib")).unwrap();
+    let external = tmp.path().join("outside");
+    std::fs::write(&external, b"inert fixture").unwrap();
+    std::os::unix::fs::symlink(external, root.join("lib/speech")).unwrap();
+    assert!(super::runtime::asset(&root, "lib/speech").is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn managed_directory_walk_rejects_redirected_ancestors() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("outside/Piper")).unwrap();
+    std::fs::create_dir(tmp.path().join("jarvis-line")).unwrap();
+    std::os::unix::fs::symlink(
+        tmp.path().join("outside"),
+        tmp.path().join("jarvis-line/Voices"),
+    )
+    .unwrap();
+    assert!(super::lock_below_base(std::fs::File::open(tmp.path()).unwrap(), "Piper").is_err());
+}
+
+#[test]
+fn vocabulary_and_style_context_match_v1() {
+    let vocab: std::collections::HashMap<char, i64> = serde_json::from_str(VOCAB).unwrap();
+    assert_eq!(vocab.get(&'ᵻ'), Some(&177));
+    assert_eq!(vocab.get(&'\''), None);
+    let long = "ɪ".repeat(1023);
+    let parts = chunks(&long);
+    assert_eq!(
+        parts.iter().map(|s| s.chars().count()).collect::<Vec<_>>(),
+        [510, 510, 3]
+    );
+    assert_eq!(parts.concat(), long);
+}
+
+#[test]
+fn managed_voice_cannot_be_removed_during_render() {
+    let home = tempfile::tempdir().unwrap();
+    let voice = home.path().join("Voices/Piper");
+    std::fs::create_dir_all(voice.join("models")).unwrap();
+    let guard = lock_directory(&voice).unwrap();
+    #[cfg(unix)]
+    {
+        use rustix::fs::{flock, FlockOperation::NonBlockingLockExclusive};
+        let writer = std::fs::File::open(&voice).unwrap();
+        assert_eq!(
+            flock(&writer, NonBlockingLockExclusive),
+            Err(rustix::io::Errno::WOULDBLOCK)
+        );
+        drop(guard);
+        flock(&writer, NonBlockingLockExclusive).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let moved = home.path().join("old");
+        assert!(std::fs::rename(&voice, &moved).is_err());
+        drop(guard);
+        std::fs::rename(voice, moved).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires staged native libraries, local verified models and a new output directory"]
+fn real_models_render_with_tempo_and_volume() {
+    use std::path::PathBuf;
+    let out = PathBuf::from(std::env::var_os("VOICE_TEST_OUTPUT").unwrap());
+    let runtime = PathBuf::from(std::env::var_os("VOICE_TEST_RUNTIME").unwrap());
+    std::fs::create_dir(&out).unwrap();
+    let kokoro = PathBuf::from(std::env::var_os("VOICE_TEST_KOKORO_DIR").unwrap());
+    let piper = PathBuf::from(std::env::var_os("VOICE_TEST_PIPER_MODEL").unwrap());
+    for (name, rate, base) in [
+        (
+            "kokoro",
+            24000,
+            json!({"tts":"kokoro","model_path":kokoro.join("kokoro-v1.0.onnx"),
+            "voices_path":kokoro.join("voices-v1.0.bin")}),
+        ),
+        (
+            "piper",
+            22050,
+            json!({"tts":"piper","piper_model_path":piper}),
+        ),
+    ] {
+        let mut results = Vec::new();
+        for (label, volume) in [
+            ("normal", 0.8),
+            ("warm", 0.8),
+            ("fast", 0.8),
+            ("quiet", 0.2),
+        ] {
+            let mut cfg = base.clone();
+            if label == "fast" {
+                cfg["speed"] = json!(1.5);
+                cfg["piper_length_scale"] = json!(0.8);
+            }
+            let keep = name == "kokoro" || label != "quiet";
+            cfg["warm_tts"] = json!(keep);
+            cfg["volume"] = json!(volume);
+            let wav = out.join(format!("{name}-{label}.wav"));
+            let started = std::time::Instant::now();
+            let bytes =
+                synthesize_in(&runtime, &cfg, "The native voice check is complete.").unwrap();
+            let elapsed = started.elapsed();
+            let cached = MODEL.lock().unwrap();
+            let expected = if name == "kokoro" {
+                kokoro.join("kokoro-v1.0.onnx")
+            } else {
+                piper.clone()
+            };
+            assert_eq!(
+                cached.as_ref().map(|(key, _)| key.0.clone()),
+                keep.then(|| expected.canonicalize().unwrap())
+            );
+            drop(cached);
+            write_wav(&wav, &bytes).unwrap();
+            assert_eq!(std::fs::read(&wav).unwrap(), bytes);
+            let mut audio = hound::WavReader::new(std::io::Cursor::new(bytes)).unwrap();
+            assert_eq!(
+                (
+                    audio.spec().sample_rate,
+                    audio.spec().channels,
+                    audio.spec().bits_per_sample
+                ),
+                (rate, 1, 16)
+            );
+            let samples: Vec<_> = audio.samples::<i16>().collect::<Result<_, _>>().unwrap();
+            let rms = (samples.iter().map(|&s| (s as f64).powi(2)).sum::<f64>()
+                / samples.len() as f64)
+                .sqrt();
+            assert!(samples.len() > rate as usize / 4 && rms > 20.);
+            eprintln!(
+                "{name} {label}: {} frames at {rate} Hz; RMS {rms:.1}; render {elapsed:.2?}",
+                samples.len()
+            );
+            results.push((samples.len(), rms));
+        }
+        assert!(results[2].0 < results[0].0);
+        assert!((0.18..0.32).contains(&(results[3].1 / results[0].1)));
+    }
+}

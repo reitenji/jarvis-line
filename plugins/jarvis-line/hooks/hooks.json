@@ -1,0 +1,20 @@
+{
+  "hooks": {
+    "SessionStart": [{
+      "hooks": [{
+        "type": "command",
+        "command": "/bin/sh \"${PLUGIN_ROOT}/hooks/dispatch.sh\" SessionStart",
+        "commandWindows": "exit 0",
+        "timeout": 30
+      }]
+    }],
+    "PermissionRequest": [{
+      "hooks": [{
+        "type": "command",
+        "command": "/bin/sh \"${PLUGIN_ROOT}/hooks/dispatch.sh\" PermissionRequest",
+        "commandWindows": "exit 0",
+        "timeout": 5
+      }]
+    }]
+  }
+}

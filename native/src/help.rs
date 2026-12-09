@@ -1,0 +1,43 @@
+use std::ffi::OsString;
+use std::process::ExitCode;
+
+const COMMANDS: &[(&str, &str)] = &[
+    ("setup", "inspect --json [--language NAME] | apply --stdin --json [--managed] | --default"),
+    ("init", "[--codex] [--language NAME] [--test]"),
+    ("voice", "list --json | uninstall VOICE --yes --json | uninstall-app --yes [--keep-voices] --json"),
+    ("install", "codex"), ("uninstall", "codex"), ("start", "[--test]"), ("stop", ""), ("restart", "[--test]"),
+    ("status", ""), ("queue", "status | clear"), ("doctor", "[--fix]"),
+    ("config", "get | set | patch | schema | contract | defaults | profile | prefix"),
+    ("tts", "use PRESET | test [--text TEXT] | render --output NEW.wav [--text TEXT] | capabilities [PRESET]"),
+    ("piper", "install | status | verify"), ("kokoro", "status | verify | download | configure | install-deps"),
+    ("instructions", "print | doctor | install [TARGET] [--language NAME] [--style minimal|strict]"),
+    ("emit", "--stdin | --line TEXT"), ("logs", "tail"), ("trace", "[--limit N] [--json]"),
+    ("diagnostics", "snapshot | recover"), ("cleanup", "status | run"),
+    ("support-report", "[--output PATH]"), ("migrate-config", "[--remove-legacy]"),
+    ("update", "check | apply | install | configure"),
+];
+
+pub fn show(args: &[OsString]) -> Option<ExitCode> {
+    let first = args.first()?.to_str()?;
+    let name = if matches!(first, "-h" | "--help" | "help") {
+        args.get(1).and_then(|s| s.to_str())
+    } else if args.last().is_some_and(|v| v == "--help" || v == "-h") {
+        Some(first)
+    } else {
+        return None;
+    };
+    match name {
+        Some(name) => {
+            let (_, usage) = COMMANDS.iter().find(|(cmd, _)| *cmd == name)?;
+            println!("Usage: jarvis-line {name} {usage}");
+        }
+        None => {
+            println!("Voice notifications for AI coding agents.\n\nUsage: jarvis-line COMMAND [OPTIONS]\n");
+            for (cmd, usage) in COMMANDS {
+                println!("  {cmd:<15} {usage}");
+            }
+            println!("\nQuick start: jarvis-line init --codex --language \"English\"");
+        }
+    }
+    Some(ExitCode::SUCCESS)
+}

@@ -1,0 +1,131 @@
+#![cfg(target_os = "macos")]
+use serde_json::{json, Value};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Output, Stdio},
+};
+use tempfile::tempdir;
+
+fn run(h: &Path, args: &[&str], input: &[u8]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_jarvis-line"))
+        .args(args)
+        .env_clear()
+        .env("HOME", h)
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(h)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    child.wait_with_output().unwrap()
+}
+fn value(o: Output, code: i32) -> Value {
+    assert_eq!(o.status.code(), Some(code), "{o:?}");
+    serde_json::from_slice(&o.stdout).unwrap()
+}
+#[test]
+fn gui_plan_keeps_custom_settings_and_never_writes_agent_instructions() {
+    let dir = tempdir().unwrap();
+    let h = dir.path();
+    let support = h.join("Library/Application Support/Jarvis Line");
+    fs::create_dir_all(&support).unwrap();
+    let config = support.join("config.json");
+    let original =
+        br#"{"tts":"system","system_voice":"Daniel","custom_other":{"secret":"fixture"}}"#;
+    fs::write(&config, original).unwrap();
+    let inspect = value(
+        run(
+            h,
+            &["setup", "inspect", "--json", "--language", "Turkish"],
+            b"",
+        ),
+        0,
+    );
+    assert_eq!(inspect["language"], "Turkish");
+    assert_eq!(inspect["needs_setup"], false);
+    assert_eq!(inspect["current"]["tts"], "system");
+    let plan = json!({"version":1,"tts":"system","speak_mode":"off","language":"German","agent_target":"claude","instruction_scope":"project","start_runtime":false,"attention_enabled":true});
+    let out = value(
+        run(
+            h,
+            &["setup", "apply", "--stdin", "--json", "--managed"],
+            &serde_json::to_vec(&plan).unwrap(),
+        ),
+        0,
+    );
+    assert_eq!(out["ok"], true);
+    assert_eq!(out["instruction"]["filename"], "CLAUDE.md");
+    assert!(out["instruction"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("written in German."));
+    assert!(!h.join("CLAUDE.md").exists());
+    assert!(!h.join(".codex").exists());
+    assert_eq!(
+        fs::read(support.join("config.json.setup.bak")).unwrap(),
+        original
+    );
+    let cfg: Value = serde_json::from_slice(&fs::read(config).unwrap()).unwrap();
+    assert_eq!(cfg["speech_enabled"], false);
+    assert_eq!(cfg["system_voice"], "Daniel");
+    assert_eq!(cfg["custom_other"]["secret"], "fixture");
+    assert_eq!(
+        out["steps"].as_array().unwrap().last().unwrap()["status"],
+        "healthy-for-requested-scope"
+    );
+    let doctor = value(run(h, &["doctor", "--json"], b""), 0);
+    assert_eq!(doctor["selected_tts"], "system");
+    assert_eq!(doctor["audio_worker"]["idle_ok"], true);
+    let done = run(h, &["config", "set", "attention_enabled", "false"], b"");
+    assert!(done.status.success());
+    assert_eq!(done.stdout, b"Set attention_enabled = False\n");
+    assert_eq!(
+        value(run(h, &["config", "get", "attention_enabled"], b""), 0),
+        false
+    );
+    assert!(String::from_utf8(run(h, &["status"], b"").stdout)
+        .unwrap()
+        .contains("speak_mode: off"));
+}
+#[test]
+fn invalid_reviewed_plans_and_unsigned_uninstall_have_no_side_effects() {
+    let dir = tempdir().unwrap();
+    let h = dir.path();
+    let base = json!({"version":1,"language":"English","tts":"piper","agent_target":"codex","instruction_scope":"global","speak_mode":"final_only","install_piper":true});
+    for bytes in [
+        serde_json::to_vec(&base).unwrap(),
+        vec![b' '; 65537],
+        b"not JSON".to_vec(),
+        vec![0xff],
+    ] {
+        let err = value(
+            run(
+                h,
+                &["setup", "apply", "--stdin", "--json", "--managed"],
+                &bytes,
+            ),
+            2,
+        );
+        assert_eq!(err["version"], 1);
+        assert_eq!(err["ok"], false);
+        assert!(err["error"].is_string());
+    }
+    assert_eq!(fs::read_dir(h).unwrap().count(), 0);
+    let hooks = h.join(".codex");
+    fs::create_dir(&hooks).unwrap();
+    let original = b"{\"hooks\":{},\"user\":true}";
+    fs::write(hooks.join("hooks.json"), original).unwrap();
+    for args in [
+        &["voice", "uninstall-app", "--json"][..],
+        &["voice", "uninstall-app", "--yes", "--json"],
+    ] {
+        let denied = value(run(h, args, b""), 1);
+        assert_eq!(denied["ok"], false);
+        assert!(!denied["detail"].as_str().unwrap().is_empty());
+    }
+    assert_eq!(fs::read(hooks.join("hooks.json")).unwrap(), original);
+}

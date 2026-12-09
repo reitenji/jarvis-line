@@ -1,0 +1,364 @@
+use super::{
+    fs::{Dir, R},
+    hooks, storage,
+};
+use serde_json::{json, Value};
+use std::{
+    ffi::OsString,
+    path::Path,
+    process::{Command, ExitCode},
+};
+pub(super) const STATE: &str = ".jarvis_line_state.json";
+const QUEUE: &str = "jarvis_line_audio_queue.json";
+const CACHE: &str = "jarvis_line_latest_messages.json";
+pub(super) fn file(h: &Path, n: &str) -> R<Option<Vec<u8>>> {
+    let Some((dir, _)) = Dir::home(h)?.walk(&storage::HOOKS, false)? else {
+        return Ok(None);
+    };
+    Ok(dir.read(n)?.map(|v| v.0))
+}
+pub(super) fn state(h: &Path) -> R<Value> {
+    file(h, STATE)?
+        .map(|v| storage::object(&v))
+        .unwrap_or_else(|| Ok(json!({})))
+}
+pub(super) fn child(bin: &Path, args: &[&str], timeout: u64) -> R<()> {
+    let mut c = Command::new(bin.join("jarvis-line"));
+    c.args(args);
+    hooks::success(c, timeout)
+}
+pub(super) fn watch(bin: &Path, mode: &str) -> R<()> {
+    if crate::watch::run(&[OsString::from(mode)], bin) == Some(ExitCode::SUCCESS) {
+        Ok(())
+    } else {
+        Err(format!("Watcher {mode} failed"))
+    }
+}
+pub(super) fn live(pid: &Value) -> bool {
+    let Some(n) = pid
+        .as_i64()
+        .and_then(|v| i32::try_from(v).ok())
+        .filter(|&p| p > 0)
+    else {
+        return false;
+    };
+    if unsafe { libc::kill(n, 0) } != 0 {
+        return false;
+    }
+    Command::new("/bin/ps")
+        .args(["-o", "stat=", "-p", &n.to_string()])
+        .output()
+        .ok()
+        .is_some_and(|o| {
+            o.status.success()
+                && !String::from_utf8_lossy(&o.stdout)
+                    .trim_start()
+                    .starts_with('Z')
+        })
+}
+pub(super) fn backend(c: &Value) -> &str {
+    c["tts"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("kokoro")
+}
+pub(super) fn truth(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+        Value::Number(n) => n.as_f64() != Some(0.),
+    }
+}
+pub(super) fn py(v: &Value) -> String {
+    match v {
+        Value::Null => "None".into(),
+        Value::Bool(true) => "True".into(),
+        Value::Bool(false) => "False".into(),
+        Value::String(s) => s.clone(),
+        _ => v.to_string(),
+    }
+}
+pub(super) fn ready(id: &str, c: &Value) -> (bool, String) {
+    match id {
+        "kokoro" | "piper" => match crate::voice_setup::ready(id, c) {
+            Ok(()) => (true, "ready".into()),
+            Err(e) => (false, e),
+        },
+        #[cfg(target_os = "linux")]
+        "system" if cfg!(target_os = "linux") => match crate::system_speech::linux_engine() {
+            Ok(path) => (true, path.into()),
+            Err(reason) => (false, reason.into()),
+        },
+        "macos" | "system" => {
+            if cfg!(target_os = "macos") && Path::new("/usr/bin/say").is_file() {
+                (true, "say".into())
+            } else {
+                (false, "macOS say missing".into())
+            }
+        }
+        "command" => (
+            truth(&c["command"]),
+            "Uses the existing reviewed custom command.".into(),
+        ),
+        _ => (false, "unknown tts backend".into()),
+    }
+}
+fn warnings(h: &Path, c: &Value) -> R<Vec<String>> {
+    let data = storage::catalog(h)?;
+    let id = backend(c);
+    let caps = &data["contract"]["backends"][id];
+    if caps.is_null() {
+        return Ok(vec!["unknown tts backend".into()]);
+    }
+    let mut out = vec![];
+    for k in caps["ignores"].as_array().unwrap() {
+        let k = k.as_str().unwrap();
+        if c.get(k).is_some() {
+            out.push(format!("{k} is ignored by {id}"))
+        }
+    }
+    let lang = c["lang"].as_str().unwrap_or("");
+    if id == "kokoro"
+        && !lang.is_empty()
+        && !["en-us", "en-gb", "fr-fr", "it", "ja", "cmn"].contains(&lang)
+    {
+        out.push("kokoro lang is not in supported language list".into())
+    }
+    let line = c["line_language"]
+        .as_str()
+        .unwrap_or("English")
+        .trim()
+        .to_lowercase();
+    let en = matches!(line.as_str(), "en" | "english" | "");
+    if !en && id == "piper" {
+        out.push("the verified Piper voice supports English only".into())
+    }
+    if matches!(line.as_str(), "turkish" | "tr") && id == "kokoro" {
+        out.push("line_language is Turkish but kokoro does not support Turkish; use command/Edge/OpenAI/custom TTS".into())
+    }
+    if en && id == "kokoro" && !matches!(lang, "en-us" | "en-gb") {
+        out.push("line_language is English but kokoro lang is not en-us/en-gb".into())
+    }
+    Ok(out)
+}
+pub(super) fn snapshot(h: &Path, bin: &Path) -> R<Value> {
+    let (cfg, source) = storage::read(h, false)?;
+    let mut cfg = cfg;
+    crate::legacy_voice::apply(h, &mut cfg);
+    let state = state(h)?;
+    let watcher = &state["__watcher__"]["pid"];
+    let audio = &state["__audio_worker__"]["pid"];
+    let queue = file(h, QUEUE)?;
+    let jobs = queue
+        .as_deref()
+        .and_then(|b| serde_json::from_slice::<Value>(b).ok())
+        .and_then(|v| v["jobs"].as_array().map(Vec::len))
+        .unwrap_or(0);
+    let running = live(audio);
+    let idle =
+        !running && jobs == 0 && cfg["audio_worker_idle_exit_seconds"].as_f64().unwrap_or(0.) > 0.;
+    let (kokoro, k) = ready("kokoro", &cfg);
+    let (piper, p) = ready("piper", &cfg);
+    let (system, s) = ready("system", &cfg);
+    let warnings = warnings(h, &cfg)?;
+    let cli = bin.join("jarvis-line");
+    Ok(
+        json!({"config":source.is_some(),"hooks_json":h.join(".codex/hooks.json").exists(),"codex_hook_installed":hooks::installed(h,bin)?,
+        "watcher_script":cli.is_file(),"audio_worker_script":cli.is_file(),"kokoro":{"ok":kokoro,"detail":k},"piper":{"ok":piper,"detail":p},
+        "system_tts":{"ok":system,"detail":s},"macos_say":{"ok":system && !cfg!(target_os="linux")},"command_tts":{"ok":truth(&cfg["command"]) && warnings.is_empty()},
+        "watcher":{"ok":live(watcher),"pid":watcher},"audio_worker":{"ok":running||idle,"running":running,"idle_ok":idle,"pid":audio},
+        "queue":queue.is_some(),"queue_jobs":jobs,"latest_cache":h.join(".codex/hooks").join(CACHE).is_file(),"selected_tts":backend(&cfg),"warnings":warnings}),
+    )
+}
+pub(super) fn runtime(h: &Path, bin: &Path, mode: &str, test: bool) -> R<i32> {
+    if mode != "start" {
+        watch(bin, "stop")?;
+        println!("Stop requested. New launches are disabled.");
+        let s = state(h)?;
+        let mut pending = vec![];
+        for (key, label) in [
+            ("__watcher__", "watcher"),
+            ("__audio_worker__", "audio_worker"),
+        ] {
+            let r = &s[key];
+            if r.is_object() {
+                pending.push(format!(
+                    "{label} ({}, pid={})",
+                    if r["instance"].is_string() {
+                        "pending"
+                    } else {
+                        "unverified legacy"
+                    },
+                    py(&r["pid"])
+                ))
+            }
+        }
+        if !pending.is_empty() {
+            println!("Awaiting shutdown: {}\nA job already claimed may still play. Hung or pre-upgrade processes are not force-stopped.",pending.join(", "))
+        }
+        println!("Next: run `jarvis-line start` to start it again.");
+    }
+    if mode != "stop" {
+        let ok = watch(bin, "start");
+        println!(
+            "Selected TTS: {}\nConfig written: {}\nWatcher launch: {}",
+            backend(&super::load_config()?),
+            storage::support(h).join("config.json").display(),
+            if ok.is_ok() { "OK" } else { "FAILED (1)" }
+        );
+        ok?;
+        if test {
+            child(
+                bin,
+                &["tts", "test", "--text", "Jarvis line setup is ready."],
+                90,
+            )?
+        }
+    }
+    Ok(0)
+}
+pub(super) fn status(h: &Path) -> R<i32> {
+    let (mut c, _) = storage::read(h, false)?;
+    crate::legacy_voice::apply(h, &mut c);
+    let s = state(h)?;
+    let w = &s["__watcher__"]["pid"];
+    let a = &s["__audio_worker__"]["pid"];
+    let rss = if live(a) {
+        Command::new("/bin/ps")
+            .args(["-o", "rss=", "-p", &py(a)])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .map(|v| format!("{:.1}", v / 1024.))
+    } else {
+        None
+    };
+    let q = file(h, QUEUE)?.and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    let jobs = q
+        .as_ref()
+        .and_then(|v| v["jobs"].as_array())
+        .map_or(0, Vec::len);
+    let cache = match file(h, CACHE)? {
+        Some(b) if b.len() > 16 * 1024 * 1024 => "n/a".into(),
+        other => other
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|v| v["sessions"].as_object().map(|o| o.len()))
+            .unwrap_or(0)
+            .to_string(),
+    };
+    println!("Jarvis Line status\ntts: {}\nwatcher: {} {}\naudio_worker: {} {}\naudio_worker_rss_mb: {}\naudio_worker_idle_exit_seconds: {}\naudio_worker_max_rss_mb: {}\nqueue_jobs: {jobs}\ncached_sessions: {cache}\nspeak_mode: {}",backend(&c),if live(w){"running"}else{"stopped"},py(w),if live(a){"running"}else{"stopped"},py(a),rss.as_deref().unwrap_or("n/a"),py(c.get("audio_worker_idle_exit_seconds").unwrap_or(&json!(60))),py(c.get("audio_worker_max_rss_mb").unwrap_or(&json!(512))),c["speak_mode"].as_str().unwrap_or("final_only"));
+    Ok(0)
+}
+pub(super) fn doctor(h: &Path, bin: &Path, as_json: bool, fix: bool) -> R<i32> {
+    let mut v = snapshot(h, bin)?;
+    if as_json {
+        super::show(&v);
+        return Ok(0);
+    }
+    fn check(ok: bool, label: &str, detail: &str) {
+        println!(
+            "[{}] {label}{}{}",
+            if ok { "OK" } else { "WARN" },
+            if detail.is_empty() { "" } else { " - " },
+            detail
+        )
+    }
+    println!("Jarvis Line doctor");
+    for (field, label, path) in [
+        (
+            "config",
+            "config",
+            storage::read(h, false)?
+                .1
+                .unwrap_or_else(|| storage::support(h).join("config.json")),
+        ),
+        (
+            "hooks_json",
+            "Codex hooks.json",
+            h.join(".codex/hooks.json"),
+        ),
+    ] {
+        check(v[field] == true, label, &path.to_string_lossy())
+    }
+    check(
+        v["codex_hook_installed"] == true,
+        "Jarvis Line Codex hook",
+        "",
+    );
+    for (field, label) in [
+        ("watcher_script", "watcher script"),
+        ("audio_worker_script", "audio worker script"),
+    ] {
+        check(
+            v[field] == true,
+            label,
+            &bin.join("jarvis-line").to_string_lossy(),
+        )
+    }
+    for (field, label) in [
+        ("kokoro", "kokoro"),
+        ("piper", "piper"),
+        ("system_tts", "system TTS fallback"),
+        ("macos_say", "macOS say fallback"),
+    ] {
+        check(
+            v[field]["ok"] == true,
+            label,
+            v[field]["detail"].as_str().unwrap_or(""),
+        )
+    }
+    if fix
+        && (v["watcher"]["ok"] != true
+            || v["audio_worker"]["running"] != true && v["queue_jobs"] != 0)
+    {
+        watch(bin, "session-start")?;
+        v = snapshot(h, bin)?
+    }
+    check(
+        v["watcher"]["ok"] == true,
+        "watcher process",
+        &format!("pid={}", py(&v["watcher"]["pid"])),
+    );
+    check(
+        v["audio_worker"]["ok"] == true,
+        "audio worker process",
+        &format!(
+            "{}pid={} queue_jobs={}",
+            if v["audio_worker"]["idle_ok"] == true {
+                "idle/stopped "
+            } else {
+                ""
+            },
+            py(&v["audio_worker"]["pid"]),
+            v["queue_jobs"]
+        ),
+    );
+    for (field, label, name) in [
+        ("queue", "audio queue", QUEUE),
+        ("latest_cache", "latest message cache", CACHE),
+    ] {
+        check(
+            v[field] == true,
+            label,
+            &h.join(".codex/hooks").join(name).to_string_lossy(),
+        )
+    }
+    println!("Selected TTS: {}", py(&v["selected_tts"]));
+    let warnings = v["warnings"].as_array().unwrap();
+    if !warnings.is_empty() {
+        println!("Config warnings:");
+        for w in warnings {
+            println!("- {}", py(w))
+        }
+        println!("Next: fix warnings with `jarvis-line config set ...` or switch TTS presets.")
+    } else if v["watcher"]["ok"] != true || v["audio_worker"]["ok"] != true {
+        println!("Next: run `jarvis-line doctor --fix` to restart the runtime.")
+    } else {
+        println!("Next: Jarvis Line is healthy. Use `jarvis-line tts test` to test speech.")
+    }
+    Ok(0)
+}
