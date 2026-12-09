@@ -270,11 +270,7 @@ Older prototypes used:
 ~/.codex/hooks/kokoro_tts_config.json
 ```
 
-On Windows and Linux Jarvis Line now uses:
-
-```text
-~/.codex/hooks/jarvis_line_config.json
-```
+Migration writes to the platform's active settings location listed above.
 
 Migrate:
 

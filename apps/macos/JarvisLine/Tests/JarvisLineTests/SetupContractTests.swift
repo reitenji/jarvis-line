@@ -47,7 +47,7 @@ struct SetupContractTests {
         #expect(!SetupFirstRunPolicy.shouldOffer(configExists: true, wasOffered: false))
     }
 
-    @Test func inspectionAcceptsCurrentPythonContractShape() throws {
+    @Test func inspectionAcceptsSetupContractShape() throws {
         let inspection = try SetupInspection.decode(#"""
         {
           "version": 1,
@@ -321,24 +321,25 @@ struct SetupContractTests {
 
     @Test func cliTimeoutTerminatesTheIsolatedDescendantProcessGroup() async {
         let marker = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let child = "import pathlib,time;time.sleep(1);pathlib.Path(r'\(marker.path)').touch()"
-        let parent = "import os,subprocess,sys,time;os.setsid() if os.getpgrp() != os.getpid() else None;subprocess.Popen([sys.executable,'-c',\"\(child)\"]);time.sleep(5)"
+        defer { try? FileManager.default.removeItem(at: marker) }
+        let parent = #"(printf started > "$1"; sleep 1; printf survived > "$1") & wait"#
         let runner = JarvisLineCLI(
-            executable: "/usr/bin/python3",
-            timeoutSeconds: 0.1,
+            executable: "/bin/sh",
+            timeoutSeconds: 0.5,
             isolateProcessGroup: true
         )
 
         do {
-            _ = try await runner.run(["-c", parent])
-        } catch is SetupContractError {
+            _ = try await runner.run(["-c", parent, "fixture", marker.path])
+            Issue.record("Expected setup command timeout")
+        } catch SetupContractError.commandTimedOut {
             // Expected timeout.
         } catch {
             Issue.record("Expected setup command timeout, received: \(error)")
         }
         try? await Task.sleep(for: .seconds(1.5))
 
-        #expect(!FileManager.default.fileExists(atPath: marker.path))
+        #expect((try? String(contentsOf: marker, encoding: .utf8)) == "started")
     }
 }
 

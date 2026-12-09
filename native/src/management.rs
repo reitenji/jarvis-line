@@ -61,9 +61,11 @@ pub fn load_config() -> Result<Value, String> {
         .unwrap()
         .extend(raw.as_object().unwrap().clone());
     crate::legacy_voice::apply(&home, &mut config);
+    crate::update_settings::effective(&mut config);
     Ok(config)
 }
 pub fn patch_config(edits: &Value) -> Result<(), String> {
+    crate::update_settings::validate_edit(edits)?;
     storage::save(&storage::home()?, edits, None, false).map(|_| ())
 }
 pub fn prepare_voice_support() -> Result<(), String> {
@@ -152,6 +154,7 @@ fn set(key: &str, s: &str) -> R<i32> {
         return Ok(1);
     }
     let mut v = config_value(s);
+    crate::update_settings::validate_edit(&json!({key: &v}))?;
     let invalid = match key {
         "cleanup_enabled" if !v.is_boolean() => Some("expected true or false."),
         "cleanup_interval_hours" if !matches!(v.as_i64(), Some(24 | 168)) => {

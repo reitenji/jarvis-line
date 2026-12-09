@@ -31,7 +31,7 @@ Hear what your coding agent is doing without switching back to its window. Jarvi
 - [Voice selection and other languages](docs/TTS.md) · [Settings and defaults](docs/CONFIGURATION.md)
 - [Attention alerts](docs/CONFIGURATION.md#attention-alerts): optionally speak permission requests and structured `request_user_input` questions.
 - [CLI commands and example output](docs/COMMANDS.md) · [Platform and agent support](docs/SUPPORT-MATRIX.md)
-- [Native runtime and builds](docs/RUST-RUNTIME.md): the Mac app runs the Rust CLI. The repository also retains the older Python CLI and uses Python in CI.
+- [Native runtime and builds](docs/RUST-RUNTIME.md): how the Rust CLI is packaged and how CI tests Piper and Kokoro on macOS, Windows and Linux.
 
 ## Help and community
 

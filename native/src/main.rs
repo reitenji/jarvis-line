@@ -13,6 +13,7 @@ mod plugin_hook;
 #[cfg(unix)]
 mod queue_cli;
 mod system_speech;
+mod update_settings;
 #[cfg(unix)]
 mod voice_setup;
 #[cfg(unix)]

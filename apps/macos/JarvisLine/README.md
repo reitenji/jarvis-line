@@ -12,7 +12,7 @@ The menu bar app includes the native CLI, watcher and audio worker. You don't ne
 
 On a fresh install the app offers setup. To run it later, open **Settings > General > Open Setup Assistant**.
 
-1. **Choose the spoken language and voice.** System voice uses your installed Mac voice. Piper and Kokoro offer English voices and require a separate, approved download. For another language, select a matching voice under **System Settings > Accessibility > Read & Speak**.
+1. **Choose the spoken language and voice.** System voice uses your installed Mac voice. The built-in English voices download only model files: about 64 MB for Piper or 354 MB for Kokoro. The speech engine is included. For another language, select a matching voice under **System Settings > Accessibility > Read & Speak**.
 2. **Decide when to hear speech.** Choose finals only or commentary and finals. Permission and input-request alerts are optional.
 3. **Connect an agent.** Quick setup configures the voice only unless you select **Connect Codex**. Select **Play a voice test** and apply the reviewed settings.
 4. **Add the instructions.** Use **Copy Instructions** and paste the generated block into the project or global file your agent reads. The Setup Assistant never edits agent Markdown. For Codex, review and trust the hooks and open a new session. See [agent instructions](../../../docs/INSTRUCTIONS.md) for other targets.

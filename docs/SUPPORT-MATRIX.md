@@ -20,7 +20,7 @@ formats below are [build targets](RUST-RUNTIME.md#verify-a-build), not downloads
 
 | Platform surface | Status | Current evidence and limits |
 |---|---|---|
-| macOS CLI, watcher, queue, and Codex hooks | Validated beta | CI plus regular local Codex sessions on Apple silicon; deterministic multi-session quick and extended soak runs use fake speech, and opt-in attention hook latency is benchmarked locally before release |
+| macOS CLI, watcher, queue, and Codex hooks | Validated beta | Native runtime tests plus regular local Codex sessions on Apple silicon; headless delivery tests do not exercise speakers |
 | macOS system TTS and Kokoro playback | Validated beta | Tested locally; available voices and audio-device behavior still depend on the Mac |
 | macOS manager app | Preview | Swift tests and DMG smoke checks run in CI; the public DMG is ad-hoc signed and not notarized |
 | Windows x64 CLI, watcher, and queue | Preview | Native ZIP includes model inference and phonemization; the package check uses a disposable Windows account. Sustained Windows sessions and physical audio require real-device reports. |
@@ -55,11 +55,9 @@ The remaining evidence should include sustained clean installs and upgrades,
 more Windows/Linux real-device reports, a notarized macOS distribution path,
 and a period without high-impact queue or watcher regressions.
 
-Automated soak runs exercise queue bounds, multi-session fairness, expiry,
-deduplication, recovery, file locking, trace rotation, idle/RSS lifecycle state,
-and cleanup without using a real TTS backend or audio device. They do not prove
-voice quality, host audio configuration, platform speech APIs, or signed macOS
-distribution behavior.
+The [native worker soak](../CONTRIBUTING.md#verification) exercises multi-session
+delivery on macOS and Linux. Headless tests do not establish
+voice quality, host audio configuration, or notarized distribution behavior.
 
 Please open a reviewed support report when you find a platform-specific rough
 edge. See [the issue guide](../README.md#help-and-community) and feel free to

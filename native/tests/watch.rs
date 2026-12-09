@@ -9,14 +9,10 @@ use std::time::{Duration, Instant, SystemTime};
 struct Runtime(PathBuf);
 impl Runtime {
     fn new() -> Self {
-        let nonce = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("jl-watch-{}-{nonce}", std::process::id()));
-        fs::create_dir_all(root.join(".codex/sessions")).unwrap();
-        fs::create_dir_all(root.join(".codex/hooks")).unwrap();
-        Self(root)
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join(".codex/sessions")).unwrap();
+        fs::create_dir_all(root.path().join(".codex/hooks")).unwrap();
+        Self(root.keep()) // Drop stops the watcher before removing its home.
     }
     fn cli(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_jarvis-line"))
@@ -59,6 +55,7 @@ impl Drop for Runtime {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+#[track_caller]
 fn wait(mut f: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(8);
     while !f() {

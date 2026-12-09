@@ -47,17 +47,16 @@ export JARVIS_LINE_PLUGIN_CLI="/absolute/path with spaces/to/JarvisLine/bin/jarv
 ```
 
 For a relocated macOS app, point to `Contents/Resources/runtime/bin/jarvis-line`
-inside the intact app. The plugin only forwards to a marked native runtime;
-it never starts Python. Older standalone users can keep their existing hooks. The override
-is a file path, not a shell command. GUI apps do not necessarily inherit
+inside the intact app. The plugin only forwards to a marked native runtime.
+The override is a file path, not a shell command. GUI apps do not necessarily inherit
 exports from a terminal.
 
 ## Coexistence and privacy
 
 The adapter checks user and system `hooks.json` and inline `config.toml` hooks,
 and `/etc/codex/requirements.toml`, read-only on each event. It defers that
-event when it recognizes the existing watcher module, legacy watcher script,
-or permission module. It conservatively defers even if the detected entry has
+event when it recognizes an existing native hook or its legacy counterpart.
+It conservatively defers even if the detected entry has
 a narrower matcher or has not been trusted. It cannot identify arbitrary
 wrapper scripts or enumerate project, MDM, and remote policy hooks: **leave the
 corresponding plugin hook disabled or untrusted** if another such source owns
@@ -81,12 +80,12 @@ still apply. Do not share raw transcripts or hook input to troubleshoot.
 - To remove only the plugin, run `codex plugin remove jarvis-line@jarvis-line`.
   The app, CLI, instructions, and legacy global hooks remain independent.
 
-Maintainers: `python -m pytest -q tests/test_codex_plugin.py` covers discovery,
-event dispatch and coexistence. On POSIX with a plugin-capable `codex` on PATH,
-it also registers a checkout with spaces and installs/lists the plugin in an
-empty temporary home without starting a chat. A normal pytest run without that
-binary skips the install check. Keep the marketplace and plugin directory
-together when distributing the repo; the wheel/DMG is not the plugin catalog.
+Maintainers: on macOS or Linux, run
+`cargo test --locked --manifest-path native/Cargo.toml --test plugin_hook`
+to check event dispatch and coexistence with existing hooks. This test does not
+install the plugin in Codex. To check installation, use the marketplace commands
+above in a disposable Codex home. Keep the marketplace and plugin directory
+together; the DMG and CLI archives are not plugin catalogs.
 
 Official contracts: OpenAI's [plugin packaging and marketplace guide](https://developers.openai.com/plugins/build/plugins)
 and [Codex hook locations, trust, and events](https://learn.chatgpt.com/docs/hooks).
