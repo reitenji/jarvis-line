@@ -9,8 +9,8 @@ The plugin installs neither. For macOS, use a complete Jarvis Line.app in
 and leave **Install or refresh the bundled Codex hook** unchecked for plugin-only
 setup. For an external POSIX CLI, the Codex process must inherit
 `JARVIS_LINE_PLUGIN_CLI` set to the trusted absolute path to its actual
-`bin/jarvis-line` inside the native distribution. The adapter does not start
-Python; older installations can continue using their own hooks.
+`bin/jarvis-line` inside the complete native distribution, not a wrapper or
+an old standalone launcher. Existing hook owners can keep their own hooks.
 Windows users should continue with the existing CLI setup; plugin hooks are inert.
 
 Ask the user to open `/hooks` (desktop: Settings > Hooks). Keep one active owner

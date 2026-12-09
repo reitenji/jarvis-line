@@ -614,7 +614,7 @@ struct SettingsWindowView: View {
                     .disabled(!model.config.updateCheckEnabled)
                 }
 
-                SettingsValueRow(title: "Source", value: "GitHub release tags")
+                SettingsValueRow(title: "Source", value: "Git release tags")
             }
 
             SettingsSection(title: "Version") {

@@ -28,6 +28,45 @@ fn value(o: Output, code: i32) -> Value {
     serde_json::from_slice(&o.stdout).unwrap()
 }
 #[test]
+fn legacy_index_is_ignored_without_migrating_settings() {
+    use std::net::TcpListener;
+    let dir = tempdir().unwrap();
+    let h = dir.path();
+    let support = h.join("Library/Application Support/Jarvis Line");
+    fs::create_dir_all(&support).unwrap();
+    let config = support.join("config.json");
+    let index = TcpListener::bind("127.0.0.1:0").unwrap();
+    index.set_nonblocking(true).unwrap();
+    let original = json!({"update_source":"pypi", "update_index_url":format!("http://{}", index.local_addr().unwrap()),
+        "update_git_repo":"file:///not-an-https-repo", "update_git_ref":"release-branch"}).to_string();
+    fs::write(&config, &original).unwrap();
+    let effective = value(run(h, &["config", "get"], b""), 0);
+    assert_eq!(effective["update_source"], "git");
+    assert_eq!(effective["update_git_ref"], "release-branch");
+    assert_eq!(effective["update_git_repo"], "file:///not-an-https-repo");
+    assert!(effective.get("update_index_url").is_none());
+    let check = run(h, &["update", "check"], b"");
+    assert_eq!(check.status.code(), Some(1));
+    assert!(String::from_utf8(check.stdout)
+        .unwrap()
+        .contains("update_git_repo"));
+    for args in [
+        &["update", "check", "--source", "pypi"][..],
+        &["update", "check", "--index-url", "http://localhost"],
+        &["update", "configure", "--source", "pypi"],
+        &["update", "apply", "--source", "pypi"],
+        &["config", "set", "update_source", "pypi"],
+    ] {
+        assert!(!run(h, args, b"").status.success(), "{args:?}");
+    }
+    assert_eq!(
+        index.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert_eq!(fs::read_to_string(config).unwrap(), original);
+}
+
+#[test]
 fn gui_plan_keeps_custom_settings_and_never_writes_agent_instructions() {
     let dir = tempdir().unwrap();
     let h = dir.path();

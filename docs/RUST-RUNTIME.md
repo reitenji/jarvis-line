@@ -35,7 +35,7 @@ Explicit file mode or a playback fallback can still create a temporary file.
 ## Verify a build
 
 ```sh
-cargo test --locked --manifest-path native/Cargo.toml
+cargo build --locked --manifest-path native/Cargo.toml
 JARVIS_TEST_NATIVE_CLI="$PWD/native/target/debug/jarvis-line" swift test --package-path apps/macos/JarvisLine
 bash scripts/verify-macos-artifacts.sh
 ```
@@ -49,22 +49,23 @@ to its voices file. The test renders with an empty PATH, checks non-silent PCM
 and asks the native player to decode it without playing it. This does not test
 the user's speakers or install an app into Applications.
 
-On Windows and Linux, `python scripts/package-native-cli.py` builds the
-archive. The packager uses Python on the build host; archive users do not.
-The CI job unpacks the artifact, exercises two independent sessions and runs
-the pinned-model synthesis check. Windows uses a disposable runner account
-because its known folders cannot be redirected by setting `USERPROFILE`.
-
-For the opt-in network release check, review the [Kokoro release](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0)
-and [pinned Piper model](https://huggingface.co/vishalrao8/piper-jarvis-high/tree/cfef54cd400ee23f06a7992decc1c597d8d007ae), then run:
+On a supported Windows or Linux build host, create the complete portable
+archive from the repository root:
 
 ```sh
-python3 -IB scripts/verify-macos-voice-install.py "apps/macos/JarvisLine/dist/Jarvis Line.app" --accept-licenses
+cargo run --locked --manifest-path tools/package/Cargo.toml -- package
 ```
 
-This downloads 417 MB into disposable homes, checks all four SHA-256 pins,
-and renders non-silent audio without playback. With the selected model pair
-broken, rendering must fail without producing a WAV even with System configured
-as fallback. The test also selects and renders compatible external model pairs;
-an external file need not match the release digest, but `piper verify` and
-`kokoro verify` always mean **official** verification.
+Verify the resulting archive with
+`cargo run --locked --manifest-path tools/verify/Cargo.toml -- portable-cli <archive>`.
+On Windows, use a disposable GitHub-hosted runner: known folders follow the
+account, not a temporary home variable.
+
+For the optional macOS release check, review the [Kokoro release](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0)
+and [pinned Piper model](https://huggingface.co/vishalrao8/piper-jarvis-high/tree/cfef54cd400ee23f06a7992decc1c597d8d007ae).
+After building the app, the following command downloads and verifies both
+official model pairs in disposable homes:
+
+```sh
+cargo run --locked --manifest-path tools/verify/Cargo.toml -- macos-voice-install "apps/macos/JarvisLine/dist/Jarvis Line.app" --accept-licenses
+```

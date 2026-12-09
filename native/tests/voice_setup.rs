@@ -1,164 +1,196 @@
 #![cfg(target_os = "macos")]
 
-use std::process::Command;
+use serde_json::{json, Value};
+use std::{
+    fs,
+    os::unix::fs::{symlink, MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+const CLI: &str = env!("CARGO_BIN_EXE_jarvis-line");
+const SUPPORT: &str = "Library/Application Support/Jarvis Line";
+
+fn run(bin: &Path, home: &Path, args: &[&str]) -> Output {
+    Command::new(bin)
+        .env_clear()
+        .env("HOME", home)
+        .env("PATH", "")
+        .args(args)
+        .output()
+        .unwrap()
+}
+fn successful_json(out: Output) -> Value {
+    assert!(out.status.success(), "{out:?}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+fn stage(runtime: &Path) -> PathBuf {
+    let cli = runtime.join("bin/jarvis-line");
+    fs::create_dir_all(cli.parent().unwrap()).unwrap();
+    fs::copy(CLI, &cli).unwrap();
+    cli
+}
+fn marked(dir: &Path, label: &str) {
+    fs::create_dir(dir).unwrap();
+    let st = dir.metadata().unwrap();
+    fs::write(
+        dir.join(".jarvis-line-owned"),
+        format!("jarvis-line:1:{label}:{}:{}\n", st.dev(), st.ino()),
+    )
+    .unwrap();
+}
 
 #[test]
 fn external_model_checks_refuse_unsafe_paths_before_selection() {
-    let fixture = r#"
-import json, os, pathlib, shutil, subprocess, sys, tempfile
-with tempfile.TemporaryDirectory() as tmp:
-    base=pathlib.Path(tmp).resolve()
-    home=base/'home'
-    runtime=base/'runtime'
-    cli=runtime/'bin/jarvis-line'
-    cli.parent.mkdir(parents=True)
-    shutil.copy2(sys.argv[1], cli)
-    for name in ('lib/libonnxruntime.dylib','lib/libespeak-ng.dylib','share/espeak-ng-data/phondata'):
-        p=runtime/name
-        p.parent.mkdir(parents=True,exist_ok=True)
-        p.touch()
-    support=home/'Library/Application Support/Jarvis Line'
-    support.mkdir(parents=True)
-    path=home/'model.onnx'
-    bank=home/'voices.bin'
-    config=support/'config.json'
-    config.write_text(json.dumps(dict(tts='system', model_path=str(path), voices_path=str(bank))))
-    original=config.read_bytes()
-    bank.write_bytes(b'not a style bank')
-    outside=base/'outside'
-    outside.write_bytes(b'not an ONNX model')
-    def rejects():
-        for args in (('kokoro','status'), ('tts','use','kokoro')):
-            r=subprocess.run([cli,*args], env={'HOME':str(home),'PATH':''}, cwd=home,
-                             capture_output=True,text=True,timeout=10)
-            assert r.returncode==1 and 'Missing bundled' not in r.stderr, r
-        assert config.read_bytes()==original
-    path.symlink_to(outside)
-    rejects()
-    path.unlink()
-    os.link(outside,path)
-    rejects()
-    path.unlink()
-    path.write_bytes(b'model')
-    path.chmod(0o666)
-    rejects()
-    path.chmod(0o600)
-    # Safe regular files are not proof that a model can run; incompatible
-    # external assets must never be persisted as a successful selection.
-    r=subprocess.run([cli,'tts','use','kokoro'],env={'HOME':str(home),'PATH':''},cwd=home,
-                     capture_output=True,text=True,timeout=10)
-    assert r.returncode==1 and config.read_bytes()==original, r
-"#;
-    let p = Command::new("python3")
-        .args(["-I", "-B", "-c", fixture, env!("CARGO_BIN_EXE_jarvis-line")])
-        .output()
-        .unwrap();
-    assert!(p.status.success(), "{}", String::from_utf8_lossy(&p.stderr));
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let home = base.join("home");
+    let runtime = base.join("runtime");
+    let cli = stage(&runtime);
+    for name in [
+        "lib/libonnxruntime.dylib",
+        "lib/libespeak-ng.dylib",
+        "share/espeak-ng-data/phondata",
+    ] {
+        let p = runtime.join(name);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, b"").unwrap();
+    }
+    let support = home.join(SUPPORT);
+    fs::create_dir_all(&support).unwrap();
+    let path = home.join("model.onnx");
+    let bank = home.join("voices.bin");
+    let config = support.join("config.json");
+    let original = json!({"tts":"system","model_path":path,"voices_path":bank}).to_string();
+    fs::write(&config, &original).unwrap();
+    fs::write(bank, b"not a style bank").unwrap();
+    let outside = base.join("outside");
+    fs::write(&outside, b"not an ONNX model").unwrap();
+    let rejects = || {
+        for args in [&["kokoro", "status"][..], &["tts", "use", "kokoro"]] {
+            let o = run(&cli, &home, args);
+            assert_eq!(o.status.code(), Some(1), "{o:?}");
+            assert!(!String::from_utf8_lossy(&o.stderr).contains("Missing bundled"));
+        }
+        assert_eq!(fs::read_to_string(&config).unwrap(), original);
+    };
+    symlink(&outside, &path).unwrap();
+    rejects();
+    fs::remove_file(&path).unwrap();
+    fs::hard_link(outside, &path).unwrap();
+    rejects();
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, b"model").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
+    rejects();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(
+        run(&cli, &home, &["tts", "use", "kokoro"]).status.code(),
+        Some(1)
+    );
+    assert_eq!(fs::read_to_string(config).unwrap(), original);
 }
 
 #[test]
 fn voice_cli_preserves_unowned_files_and_round_trips_the_gui_inventory() {
-    let fixture = r#"
-import json, os, pathlib, subprocess, sys, tempfile
-with tempfile.TemporaryDirectory() as tmp:
-    home = pathlib.Path(tmp)
-    def cmd(*args):
-        return subprocess.run([sys.argv[1], *args], env={'HOME':tmp, 'PATH':'/usr/bin:/bin'},
-                              capture_output=True, text=True, timeout=10)
-    def inventory():
-        p = cmd('voice','list','--json')
-        assert p.returncode == 0, p
-        return json.loads(p.stdout)['models']
-    assert [m['id'] for m in inventory()] == ['kokoro','piper']
-    assert not any(m['installed'] for m in inventory())
-    assert cmd('piper','install').returncode == 2
-    assert cmd('kokoro','download').returncode == 2
-    assert not (home/'Library').exists()
-    assert 'supports:' in cmd('tts','capabilities','piper').stdout
-    support = home/'Library/Application Support/Jarvis Line'
-    piper = support/'Voices/Piper'
-    piper.mkdir(parents=True)
-    (piper/'personal').write_text('mine')
-    assert cmd('voice','uninstall','piper','--yes','--json').returncode != 0
-    assert (piper/'personal').read_text() == 'mine'
-    kokoro = support/'Voices/Kokoro'
-    kokoro.symlink_to(piper, target_is_directory=True)
-    assert cmd('kokoro','download','--accept-license','--force').returncode != 0
-    assert kokoro.is_symlink() and (piper/'personal').read_text() == 'mine'
-    kokoro.unlink()
-    def marked(path,label):
-        path.mkdir()
-        st=path.stat()
-        (path/'.jarvis-line-owned').write_text(f'jarvis-line:1:{label}:{st.st_dev}:{st.st_ino}\n')
-    marked(kokoro,'Kokoro')
-    marked(kokoro/'models','kokoro/models')
-    marked(kokoro/'venv','kokoro/venv')
-    unknown=kokoro/'venv/personal'
-    unknown.write_text('mine')
-    result = cmd('voice','uninstall','kokoro','--yes','--json')
-    assert result.returncode == 0 and 'preserved' in json.loads(result.stdout)['detail'], result
-    assert unknown.read_text() == 'mine' and not (kokoro/'models').exists()
-    assert (piper/'personal').read_text() == 'mine'
-"#;
-    let result = Command::new("python3")
-        .args(["-I", "-B", "-c", fixture, env!("CARGO_BIN_EXE_jarvis-line")])
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let cmd = |args: &[&str]| run(Path::new(CLI), home, args);
+    let inventory = successful_json(cmd(&["voice", "list", "--json"]));
+    let models = inventory["models"].as_array().unwrap();
+    assert_eq!(
+        models
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["kokoro", "piper"]
     );
+    assert!(models.iter().all(|m| m["installed"] == false));
+    for args in [["piper", "install"], ["kokoro", "download"]] {
+        assert_eq!(cmd(&args).status.code(), Some(2));
+    }
+    assert!(!home.join("Library").exists());
+    assert!(
+        String::from_utf8_lossy(&cmd(&["tts", "capabilities", "piper"]).stdout)
+            .contains("supports:")
+    );
+    let voices = home.join(SUPPORT).join("Voices");
+    let piper = voices.join("Piper");
+    fs::create_dir_all(&piper).unwrap();
+    let personal = piper.join("personal");
+    fs::write(&personal, b"mine").unwrap();
+    assert!(!cmd(&["voice", "uninstall", "piper", "--yes", "--json"])
+        .status
+        .success());
+    let kokoro = voices.join("Kokoro");
+    symlink(&piper, &kokoro).unwrap();
+    assert!(!cmd(&["kokoro", "download", "--accept-license", "--force"])
+        .status
+        .success());
+    assert!(kokoro.is_symlink());
+    fs::remove_file(&kokoro).unwrap();
+    marked(&kokoro, "Kokoro");
+    marked(&kokoro.join("models"), "kokoro/models");
+    marked(&kokoro.join("venv"), "kokoro/venv");
+    let unknown = kokoro.join("venv/personal");
+    fs::write(&unknown, b"mine").unwrap();
+    let result = successful_json(cmd(&["voice", "uninstall", "kokoro", "--yes", "--json"]));
+    assert!(result["detail"].as_str().unwrap().contains("preserved"));
+    assert!(!kokoro.join("models").exists());
+    for p in [personal, unknown] {
+        assert_eq!(fs::read(p).unwrap(), b"mine");
+    }
 }
 
 #[test]
 fn signed_app_uninstall_preserves_unowned_models_settings_and_neighbors() {
-    let fixture = r#"
-import json, os, pathlib, plistlib, shutil, subprocess, sys, tempfile
-with tempfile.TemporaryDirectory() as tmp:
-    base=pathlib.Path(tmp).resolve()
-    home=base/'home'
-    contents=base/'Fixture.app/Contents'
-    runtime=contents/'Resources/runtime'
-    cli=runtime/'bin/jarvis-line'
-    cli.parent.mkdir(parents=True)
-    shutil.copy2(sys.argv[1],cli)
-    (runtime/'.jarvis-line-bundled').touch()
-    mac=contents/'MacOS'
-    mac.mkdir()
-    shutil.copy('/usr/bin/true',mac/'Fixture')
-    (contents/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleIdentifier='dev.jarvisline.manager',
-        CFBundleExecutable='Fixture',CFBundleVersion='1',CFBundlePackageType='APPL')))
-    subprocess.run(['/usr/bin/codesign','--force','--sign','-',contents.parent],capture_output=True,check=True)
-    support=home/'Library/Application Support/Jarvis Line'
-    voices=support/'Voices'
-    piper=voices/'Piper'
-    piper.mkdir(parents=True)
-    mine=piper/'personal'
-    mine.write_text('not an owned voice')
-    kok=voices/'Kokoro'
-    for d,label in ((kok,'Kokoro'),(kok/'models','kokoro/models')):
-        d.mkdir()
-        st=d.stat()
-        (d/'.jarvis-line-owned').write_text(f'jarvis-line:1:{label}:{st.st_dev}:{st.st_ino}\n')
-    config=support/'config.json'
-    config.write_text(json.dumps(dict(tts='system',preserve='user config')))
-    original=config.read_bytes()
-    neighbor=support/'user-file'
-    neighbor.write_text('keep')
-    def uninstall(*flags):
-        p=subprocess.run([cli,'voice','uninstall-app','--yes','--json',*flags],
-                         env={'HOME':str(home),'PATH':'/usr/bin:/bin'},capture_output=True,text=True,timeout=15)
-        assert p.returncode==0 and json.loads(p.stdout)['ok'],p
-    uninstall('--keep-voices')
-    assert kok.exists()
-    uninstall()
-    assert not kok.exists() and mine.read_text()=='not an owned voice'
-    assert config.read_bytes()==original and neighbor.read_text()=='keep'
-"#;
-    let p = Command::new("python3")
-        .args(["-I", "-B", "-c", fixture, env!("CARGO_BIN_EXE_jarvis-line")])
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let home = base.join("home");
+    let app = base.join("Fixture.app");
+    let contents = app.join("Contents");
+    let runtime = contents.join("Resources/runtime");
+    let cli = stage(&runtime);
+    fs::write(runtime.join(".jarvis-line-bundled"), b"").unwrap();
+    fs::create_dir(contents.join("MacOS")).unwrap();
+    fs::copy("/usr/bin/true", contents.join("MacOS/Fixture")).unwrap();
+    fs::write(
+        contents.join("Info.plist"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>dev.jarvisline.manager</string>
+<key>CFBundleExecutable</key><string>Fixture</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundlePackageType</key><string>APPL</string></dict></plist>"#,
+    )
+    .unwrap();
+    let signed = Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", "-"])
+        .arg(app)
         .output()
         .unwrap();
-    assert!(p.status.success(), "{}", String::from_utf8_lossy(&p.stderr));
+    assert!(signed.status.success(), "{signed:?}");
+    let support = home.join(SUPPORT);
+    let voices = support.join("Voices");
+    let piper = voices.join("Piper");
+    fs::create_dir_all(&piper).unwrap();
+    let mine = piper.join("personal");
+    fs::write(&mine, b"not an owned voice").unwrap();
+    let kok = voices.join("Kokoro");
+    marked(&kok, "Kokoro");
+    marked(&kok.join("models"), "kokoro/models");
+    let config = support.join("config.json");
+    let original = br#"{"tts":"system","preserve":"user config"}"#;
+    fs::write(&config, original).unwrap();
+    let neighbor = support.join("user-file");
+    fs::write(&neighbor, b"keep").unwrap();
+    let mut args = vec!["voice", "uninstall-app", "--yes", "--json", "--keep-voices"];
+    assert_eq!(successful_json(run(&cli, &home, &args))["ok"], true);
+    assert!(kok.exists());
+    args.pop();
+    assert_eq!(successful_json(run(&cli, &home, &args))["ok"], true);
+    assert!(!kok.exists());
+    assert_eq!(fs::read(mine).unwrap(), b"not an owned voice");
+    assert_eq!(fs::read(config).unwrap(), original);
+    assert_eq!(fs::read(neighbor).unwrap(), b"keep");
 }
