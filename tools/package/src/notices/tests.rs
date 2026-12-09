@@ -24,7 +24,8 @@ fn fixture(
         format!(
             "name = '{name}'\nversion = '{version}'\nsource = '{REGISTRY}'\nchecksum = '{sha}'"
         )
-        .parse()?,
+        .parse::<toml::Table>()?
+        .into(),
     )
 }
 
