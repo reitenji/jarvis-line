@@ -196,8 +196,9 @@ fn input_cancellation_and_permission_hooks_share_the_consumer_contract() {
     writeln!(f,"{}",json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"abc","output":"private_fixture"}})).unwrap();
     wait(|| rt.json(queue)["jobs"] == json!([]));
     use sha2::{Digest, Sha256};
-    let cancel = hex::encode(Sha256::digest(format!("codex:{id}\0input_required\0ba7816bf8f01cfea4141"))
-    );
+    let cancel = hex::encode(Sha256::digest(format!(
+        "codex:{id}\0input_required\0ba7816bf8f01cfea4141"
+    )));
     assert!(rt.json(queue)["attention_cancellations"][&cancel[..24]].is_number());
     let mut permission = json!({"hook_event_name":"PermissionRequest","session_id":id,"tool_name":"Bash","tool_input":{"command":"git push origin private_fixture"},"approvals_reviewer":"auto_review"});
     assert!(rt.hook(permission.clone()).status.success());

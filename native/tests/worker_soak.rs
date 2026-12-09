@@ -111,8 +111,7 @@ fn exercise(rounds: usize, sessions: usize) {
         attention["correlation_token"] = "token".into();
         jobs.push(attention);
         jobs.push(job(&ids[0], "comment", "commentary", "comment done", ts));
-        let key = hex::encode(Sha256::digest(format!("{}\0input_required\0token", ids[0]))
-        );
+        let key = hex::encode(Sha256::digest(format!("{}\0input_required\0token", ids[0])));
         rt.write(
             QUEUE,
             json!({"jobs":jobs,"attention_cancellations":{(&key[..24]):ts},"keep":42}),
