@@ -22,7 +22,7 @@ const RUNPATH: &[u8] =
     b"/home/runner/work/espeakng-loader/espeakng-loader/espeak-ng/_dynamic/lib\0";
 
 fn digest(data: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(data))
+    hex::encode(Sha256::digest(data))
 }
 
 fn bounded(r: impl Read) -> Result<Vec<u8>> {

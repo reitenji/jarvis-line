@@ -16,3 +16,4 @@ tar = { version = "0.4", default-features = false }
 tempfile = "3"
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
+hex = "0.4"
