@@ -14,6 +14,10 @@ regularly exercised from integrations that are available as Preview.
 
 ## Platforms
 
+The [v0.1.0 release](https://github.com/reitenji/jarvis-line/releases/tag/v0.1.0)
+includes the Apple silicon DMG and its checksum. Windows and Linux archive
+formats below are [build targets](RUST-RUNTIME.md#verify-a-build), not downloads attached to this release.
+
 | Platform surface | Status | Current evidence and limits |
 |---|---|---|
 | macOS CLI, watcher, queue, and Codex hooks | Validated beta | Native runtime tests plus regular local Codex sessions on Apple silicon; headless delivery tests do not exercise speakers |

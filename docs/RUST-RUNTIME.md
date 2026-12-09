@@ -9,6 +9,9 @@ Terminal:
 "/Applications/Jarvis Line.app/Contents/Resources/runtime/bin/jarvis-line" --help
 ```
 
+The same Rust runtime ships in the Windows and Linux CLI archives. Building,
+testing and packaging it do not require Python. The macOS interface uses Swift.
+
 ## Speech and settings
 
 One watcher tracks session files by cursor. It saves a receipt alongside the

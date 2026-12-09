@@ -1,6 +1,8 @@
 # TTS Reference
 
-Jarvis Line can speak through Piper, Kokoro, platform system TTS, macOS `say`, or a custom command/API wrapper.
+- **No model download, or another language:** start with [System TTS](#system-tts) and select a matching installed voice.
+- **Local English speech:** choose [Piper](#piper) for the guided British voice or [Kokoro](#kokoro) for the English voice blend.
+- **Your own provider:** connect it through a [custom command](#custom-command).
 
 ## Piper
 

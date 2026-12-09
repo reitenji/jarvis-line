@@ -1,8 +1,11 @@
 # Jarvis Line Command Reference
 
-This page shows practical usage and example output for each top-level `jarvis-line` command.
+Jump to [setup](#setup), [agent instructions](#instructions), [voice testing](#tts),
+[status](#status), [diagnosis](#doctor), or [support reports](#support-report).
+Outputs are examples; paths, voices and process IDs will vary.
 
-Exact paths, process IDs, versions, warnings, and audio behavior depend on your operating system, selected TTS backend, installed voices, queue state, and config. Treat these examples as shape-of-output references rather than exact snapshots.
+Using the Mac DMG? It doesn't add a terminal command to your path. In the
+examples, replace `jarvis-line` with `"/Applications/Jarvis Line.app/Contents/Resources/runtime/bin/jarvis-line"`.
 
 Examples showing settings under `~/.codex/hooks/` refer to Windows or legacy
 installs; Linux now uses the XDG config directory. See [Configuration](CONFIGURATION.md)
