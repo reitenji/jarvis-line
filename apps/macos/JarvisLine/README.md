@@ -1,162 +1,55 @@
 # Jarvis Line for macOS
 
-Preview macOS menu bar manager for Jarvis Line.
+The menu bar app includes the native CLI, watcher and audio worker. You don't need to build anything to use it.
 
-The DMG built from this source includes its own runtime. Drag the app into
-Applications, eject the disk image, and open the installed copy. You do not
-need Homebrew, Python, a separate CLI install, or a Terminal window. This does
-not add a command to your shell; the standalone CLI remains available separately.
-Older DMGs through 0.8.3 still require a separately installed CLI.
+## Install or upgrade
+
+[Download the Apple silicon DMG](https://github.com/reitenji/jarvis-line/releases/download/v0.1.0/JarvisLine-macOS.dmg) from the [official release](https://github.com/reitenji/jarvis-line/releases/tag/v0.1.0). Drag **Jarvis Line** into **Applications**, eject the disk, then open the installed copy. The preview is ad-hoc signed, not Apple-notarized.
+
+**Upgrading:** stop the old runtime and quit the app first. Choose **Replace** if Finder asks. Do not uninstall or remove voice downloads: replacing the app leaves your configuration and models intact.
 
 ## Setup Assistant
 
-The native Setup Assistant uses the same versioned setup engine as the CLI. On
-first launch it is offered once only when Jarvis Line has no config. Existing
-configured users are not interrupted.
+On a fresh install the app offers setup. To run it later, open **Settings > General > Open Setup Assistant**.
 
-For the quickest start, choose **System voice**: it uses the installed Mac
-voice without downloading a model. To use another language, choose the same
-language in setup and a matching voice in **System Settings > Accessibility >
-Read & Speak**. For a local English model, choose **Piper** or **Kokoro**, then
-review and approve the download. Kokoro model assets total about 354 MB, plus
-the audio dependencies. You can start with the system voice and add a model
-later. Existing custom Piper wrappers remain supported. See [TTS options](../../../docs/TTS.md).
+1. **Choose the spoken language and voice.** System voice uses your installed Mac voice. Piper and Kokoro offer English voices and require a separate, approved download. For another language, select a matching voice under **System Settings > Accessibility > Read & Speak**.
+2. **Decide when to hear speech.** Choose finals only or commentary and finals. Permission and input-request alerts are optional.
+3. **Connect an agent.** Quick setup configures the voice only unless you select **Connect Codex**. Select **Play a voice test** and apply the reviewed settings.
+4. **Add the instructions.** Use **Copy Instructions** and paste the generated block into the project or global file your agent reads. The Setup Assistant never edits agent Markdown. For Codex, review and trust the hooks and open a new session. See [agent instructions](../../../docs/INSTRUCTIONS.md) for other targets.
 
-Open it any time from **Settings > General > Open Setup Assistant**. If setup
-is still required, the menu bar quick panel also shows **Complete Setup**.
+## Everyday controls
 
-The assistant guides you through:
+Use the waveform icon in the menu bar for runtime status, playback testing and start/stop controls. Open **Settings** for voice, volume, speech mode and updates. Use **Apply** to save changes or **Revert** to discard them. **Settings > General > Show in Dock** controls whether the app appears in the Dock.
 
-1. Full spoken language name
-2. Language- and platform-compatible TTS backend
-3. Final-only, commentary + final, or disabled speech
-4. Optional attention alerts for permissions and input requests
-5. Codex, Claude, Gemini, or generic agent target
-6. Project or global instruction scope
-7. One reviewed Apply action
+## When nothing speaks
 
-Piper and Kokoro downloads require explicit consent. Project scope uses a
-native folder picker instead of a free-form path. Network work and voice tests
-run only when selected and only after Apply. Closing the assistant before Apply
-does not change Jarvis Line.
+- **No sound from a voice test:** check the Mac's output device and volume, then the selected voice and its download status. Try System voice to distinguish a model problem from an output problem.
+- **The test speaks, but Codex doesn't:** check that the watcher is running, the hooks are trusted, and the new session read the instruction block. In finals-only mode, silent progress updates are expected.
+- **Need the CLI?** Installing the DMG does not add a shell command to your path. Run the copy inside the app to avoid testing an older CLI:
 
-Quick setup configures the voice without connecting an agent by default. Enable
-**Connect Codex** on the review screen to install its hooks, or **Play a voice
-test** to hear the voice immediately. After copying the instructions, review
-and trust the hooks in Codex, then open a new session. In the custom flow choose
-Codex and opt into its hook separately. The assistant never receives or
-displays custom-command secrets; it can only select a custom backend that was
-already configured through the advanced CLI path.
-
-Native CLI calls are bounded so a stalled subprocess cannot lock the assistant
-indefinitely. Regular calls time out after 60 seconds; the reviewed setup Apply
-flow allows up to 15 minutes for an approved voice download/install. App-owned
-CLI work runs in an isolated process group, so timeout cleanup terminates its
-installer descendants before returning to Review with a retryable error.
-
-The Setup Assistant never edits agent Markdown. When setup completes, use
-**Copy Instructions**, review the generated block, and paste it into the chosen
-`AGENTS.md`, `CLAUDE.md`, or `GEMINI.md` yourself.
-
-### Storage and removal
-
-- The app lives in `/Applications/Jarvis Line.app`. Its bundled runtime leaves with the app.
-- Settings and profiles live in `~/Library/Application Support/Jarvis Line/`. Optional downloads live in `Voices/Piper` and `Voices/Kokoro` there; setup does not move existing custom models into these folders.
-- To free just the space used by one downloaded voice, choose another active voice first, then remove the download in **Settings > Voice**.
-- For a clean uninstall use **Settings > General > Uninstall Jarvis Line**. Review the confirmation and leave removal of app-managed voices and settings enabled. Moving only the app to Trash in Finder leaves these files on disk. Independently installed CLI tools, shared settings, other hooks, and agent Markdown are not removed. A separately installed Codex plugin [has its own removal command](../../../docs/CODEX-PLUGIN.md#support-and-removal).
-
-Upgrading from 0.8.3? Stop its runtime before replacing the app. The new release does not terminate older workers it cannot identify safely.
-
-## Run
-
-```bash
-cd apps/macos/JarvisLine
-swift run JarvisLine
+```sh
+CLI="/Applications/Jarvis Line.app/Contents/Resources/runtime/bin/jarvis-line"
+"$CLI" status
+"$CLI" tts test --text "The voice is ready."
 ```
 
-## Build a Clickable App
+## Storage and removal
 
-```bash
-cd apps/macos/JarvisLine
-./scripts/package-app.sh
-open "dist/Jarvis Line.app"
-```
+Settings and profiles live under `~/Library/Application Support/Jarvis Line/`. App-managed models are in its `Voices/Piper` and `Voices/Kokoro` directories. Custom models can live elsewhere.
 
-The app starts with a Dock icon and a status icon in the macOS menu bar. Disable
-**Show in Dock** under **Settings > General** for a menu-bar-only workflow; the
-change takes effect immediately. Look for the waveform icon in the menu bar for the quick panel.
-The quick panel stays focused on runtime status and frequent actions; use the
-Settings button, the app menu, or Command+, to open the full configuration
-window. The app menu is intentionally minimal so Jarvis Line does not expose
-unused File/Edit/View/Window/Help menus.
-
-The local bundle uses the selected Variant 6 icon.
+| To remove | Use |
+| --- | --- |
+| Old runtime files and logs | **Settings > Diagnostics > Storage & Cleanup**. Review the estimate before choosing **Clean Now**. |
+| One downloaded voice | Choose another active voice, then remove the download in **Settings > Voice**. |
+| App-managed settings and voices | **Settings > General > Uninstall Jarvis Line**. Review the options. Moving the app to Trash alone keeps these files. A [separately installed plugin](../../../docs/CODEX-PLUGIN.md#support-and-removal) has its own removal command. |
 
 ## Build a DMG
 
-```bash
-cd apps/macos/JarvisLine
-./scripts/package-dmg.sh
-open "dist/JarvisLine-macOS.dmg"
+For contributors, run these commands from the repository root:
+
+```sh
+bash scripts/verify-macos-artifacts.sh
+open apps/macos/JarvisLine/dist/JarvisLine-macOS.dmg
 ```
 
-The DMG contains `Jarvis Line.app` and an `Applications` shortcut. The local DMG
-is ad-hoc signed but not notarized, so macOS may show a Gatekeeper warning
-outside development machines.
-
-Packaging builds for the host Mac's architecture. The app contains the Rust
-CLI and verified native ONNX Runtime and eSpeak NG libraries. Python is used
-only on the build machine to collect license notices and drive tests. No
-interpreter, site-packages or virtual environment is installed for the app or
-its built-in voices.
-
-When installing a newer build, drag `Jarvis Line.app` onto the Applications
-shortcut and choose Replace if Finder asks. The app uses a stable bundle
-identifier and a single-instance guard, so launching a newer Applications copy
-will close older running copies from build or DMG staging folders.
-
-## Current MVP
-
-- Runtime status: watcher, audio worker, queue, TTS, speak mode
-- Visible app and CLI version in the header
-- Controls: start, stop, restart, repair, test voice
-- Regular Dock and minimal app-menu behavior while keeping the menu bar status icon
-- Two-pane Settings window with General, Speech, Voice, Updates, Diagnostics, and Advanced destinations
-- Controlled presets for speech, attention alerts, speak mode, TTS backend, voice/rate/speed, volume, queue, quiet hours, and GitHub update checks
-- Apply and Revert appear in the window toolbar only while the draft differs from the saved config; runtime-impacting changes are marked and restart automatically when applied
-- Closing a modified Settings window asks whether to Apply, Discard, or Cancel without losing the draft on command failure
-- Quick access: config file, watcher log, audio worker log
-- Hook install appears only when the Codex hook is not already installed
-- Custom dark Jarvis Line theme derived from the app icon palette
-- A detailed high-resolution alpha app icon for Finder, Dock, and packaged DMG installs
-- A separate detailed brand mark inside the app panel
-- Native menu bar status icon so running and queued states stay easy to read
-- Native guided Setup Assistant with first-run detection and Settings relaunch
-
-The Settings window edits common config values without requiring users to open
-the JSON file. Unknown/custom config keys are preserved on save. The app favors
-pickers and presets over free text, then blocks invalid combinations before
-writing config. Update settings are intentionally simple in the app: Jarvis Line
-checks the official GitHub release source on the selected interval.
-
-## Storage & Cleanup
-
-Open **Settings > Diagnostics > Storage & Cleanup** to see the read-only
-reclaimable-file estimate and last successful cleanup. **Refresh** runs
-`jarvis-line cleanup status --json`; **Clean Now** runs
-`jarvis-line cleanup run --json` and refreshes the preview. The button is
-unavailable while another app action is running.
-
-Use the Automatic cleanup switch and Daily or Weekly picker to change the
-shared `cleanup_enabled` and `cleanup_interval_hours` settings. They follow the
-existing staged Settings Apply/Revert flow and do not restart the watcher.
-Cleanup never shows filesystem paths in the app. See the repository
-[command reference](../../../docs/COMMANDS.md#cleanup) and
-[configuration guide](../../../docs/CONFIGURATION.md#storage-cleanup) for the
-allowlist, retention windows, and CLI behavior.
-
-## Packaging Later
-
-The local app bundle is ad-hoc signed. The app remains Preview until a Developer
-ID signing and notarization path is available for a smoother public install
-experience.
+This builds for the host architecture and checks the mounted app. See [native runtime verification](../../../docs/RUST-RUNTIME.md) for model tests and dependency details.

@@ -9,6 +9,11 @@ Terminal:
 "/Applications/Jarvis Line.app/Contents/Resources/runtime/bin/jarvis-line" --help
 ```
 
+**Runtime vs. repository:** Installing the DMG does not install Python. The
+source tree still contains a separate Python CLI (`src/jarvis_line`), its wheel
+configuration, and Python tests and packaging tools used by CI. Those files
+are not the implementation launched by the Mac app.
+
 ## Speech and settings
 
 One watcher tracks session files by cursor. It saves a receipt alongside the

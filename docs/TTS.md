@@ -1,6 +1,8 @@
 # TTS Reference
 
-Jarvis Line can speak through Piper, Kokoro, platform system TTS, macOS `say`, or a custom command/API wrapper.
+- **No model download, or another language:** start with [System TTS](#system-tts) and select a matching installed voice.
+- **Local English speech:** choose [Piper](#piper) for the guided British voice or [Kokoro](#kokoro) for the English voice blend.
+- **Your own provider:** connect it through a [custom command](#custom-command).
 
 ## Piper
 
@@ -56,14 +58,14 @@ Kokoro config supports:
 
 Jarvis Line defaults to temporary-file playback for Kokoro because the platform audio player is more reliable across macOS output-device setups. Files are deleted after playback by default. Advanced users can switch `playback_mode` to `stream` for lower-latency live playback.
 
-Kokoro model files are not bundled with Jarvis Line. By default Jarvis Line expects:
+Kokoro models are downloaded separately. The Mac app keeps its managed files in:
 
 ```text
-~/.jarvis-line/tts/kokoro-models/kokoro-v1.0.onnx
-~/.jarvis-line/tts/kokoro-models/voices-v1.0.bin
+~/Library/Application Support/Jarvis Line/Voices/Kokoro/models/kokoro-v1.0.onnx
+~/Library/Application Support/Jarvis Line/Voices/Kokoro/models/voices-v1.0.bin
 ```
 
-Use custom paths:
+If you already keep your models elsewhere, point to those files instead:
 
 ```bash
 jarvis-line kokoro configure \
