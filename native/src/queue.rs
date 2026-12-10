@@ -1,6 +1,17 @@
 use std::{cmp::Reverse, slice};
 
-// Only scheduling metadata crosses the boundary: no paths, transcript, or spoken text.
+/// Format an untrusted field for a single human-readable status row, never for speech.
+pub fn display_field(value: &str) -> String {
+    value.chars().take(80).map(|c| {
+        if c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{206f}') {
+            char::REPLACEMENT_CHARACTER
+        } else {
+            c
+        }
+    }).collect()
+}
+
+// Only scheduling metadata crosses the ABI: no paths, transcript, or spoken text.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Job {

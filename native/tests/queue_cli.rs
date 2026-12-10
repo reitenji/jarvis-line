@@ -56,6 +56,18 @@ fn output(o: Output, code: i32, stdout: &str, stderr: &str) {
 const CLEARED: &str = "Cleared Jarvis Line queue.\n";
 
 #[test]
+fn status_keeps_each_job_on_one_inert_line() {
+    let q = Queue::new();
+    q.write(json!({"jobs":[{"phase":"fi\nnal","message_id":"id\t1","jarvis_line":"café\u{202e}end\u{0085}"}]}));
+    let out = q.run("status");
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), 3);
+    assert!(stdout.contains("café"));
+    assert!(!stdout.contains(['\t', '\u{202e}', '\u{0085}']));
+}
+
+#[test]
 fn status_formats_jobs_without_creating_or_changing_state() {
     let q = Queue::new();
     let empty = "Jarvis Line queue\njobs: 0\n";
@@ -97,7 +109,9 @@ fn clear_uses_a_stable_nonblocking_lock_and_atomically_replaces_the_queue() {
     output(c.output().unwrap(), 0, CLEARED, "");
     assert_eq!(q.lock.metadata().unwrap().mode() & 0o777, 0o600);
     assert_eq!(q.path.metadata().unwrap().mode() & 0o777, 0o600);
-    q.write(json!({"jobs":[{"phase":"final"}],"obsolete_key":true,"watch_handoff":{"offset":123}}));
+    let cancelled =
+        json!({"claimed":SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis()});
+    q.write(json!({"jobs":[{"phase":"final"}],"obsolete_key":true,"watch_handoff":{"offset":123},"attention_cancellations":cancelled}));
     let lock = File::open(&q.lock).unwrap();
     lock.try_lock().unwrap();
     let mut old = File::open(&q.path).unwrap();
@@ -128,7 +142,7 @@ fn clear_uses_a_stable_nonblocking_lock_and_atomically_replaces_the_queue() {
     let value: Value = serde_json::from_slice(&bytes).unwrap();
     let ts = value["updated_ts_ms"].as_u64().unwrap();
     assert!((start..=now()).contains(&ts));
-    let expected = json!({"jobs":[],"updated_ts_ms":ts,"watch_handoff":{"offset":123}});
+    let expected = json!({"jobs":[],"updated_ts_ms":ts,"watch_handoff":{"offset":123},"attention_cancellations":cancelled});
     assert_eq!(
         bytes,
         format!("{}\n", serde_json::to_string_pretty(&expected).unwrap()).as_bytes()

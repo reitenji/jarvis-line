@@ -10,24 +10,30 @@ permissions:
 
 jobs:
   verify:
+    if: ${{ !github.event.deleted }}
     runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.identity.outputs.commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
       - name: Verify tag, version, and main ancestry
+        id: identity
         shell: bash
+        env:
+          PUSH_AFTER: ${{ github.event.after }}
         run: |
+          commit=$(bash .github/release/release.sh verify)
           cargo run --locked --manifest-path tools/checks/Cargo.toml -- version "$GITHUB_REF_NAME"
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
-            echo "Release tag must point to a commit contained in main." >&2
-            exit 1
-          }
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
   portable:
     needs: verify
     uses: ./.github/workflows/native-cli.yml
     with:
+      checkout_commit: ${{ needs.verify.outputs.commit }}
       verify_models: true
 
   native-sbom:
@@ -35,6 +41,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
       - name: Stage native dependency metadata
         run: |
           mkdir -p dist build/native-catalog
@@ -61,6 +69,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
       - name: Test native runtime
         run: cargo test --locked --manifest-path native/Cargo.toml
       - name: Test Swift package
@@ -78,22 +88,36 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [native-sbom, portable, macos]
+    needs: [verify, native-sbom, portable, macos]
+    concurrency:
+      group: release-artifacts-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: release-artifacts
-          merge-multiple: true
-      - name: Create combined checksums
-        working-directory: release-artifacts
-        run: sha256sum -- * | grep -v 'SHA256SUMS' > SHA256SUMS
-      - name: Create or update GitHub release
+          path: ${{ runner.temp }}/release-input
+      - name: Stage expected assets and generate checksums
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        run: |
+          mkdir release-assets
+          for archive in JarvisLine-linux-{x86_64,aarch64}.tar.gz JarvisLine-windows-x86_64.zip; do
+            mv "release-input/$archive/$archive" release-assets/
+          done
+          mv release-input/native-rust-sbom/jarvis-line.spdx.json release-assets/
+          mv release-input/macos-artifacts/JarvisLine-macOS.dmg{,.sha256} release-assets/
+          cd release-assets
+          sha256sum -- JarvisLine-macOS.dmg | cmp - JarvisLine-macOS.dmg.sha256
+          LC_ALL=C
+          sha256sum -- * > SHA256SUMS
+      - name: Publish missing assets for the verified commit
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
-            || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes --title "$GITHUB_REF_NAME"
-          gh release upload "$GITHUB_REF_NAME" release-artifacts/* --repo "$GITHUB_REPOSITORY" --clobber
+          VERIFIED_COMMIT: ${{ needs.verify.outputs.commit }}
+        run: bash .github/release/release.sh publish "$VERIFIED_COMMIT" "$RUNNER_TEMP/release-assets"

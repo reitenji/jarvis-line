@@ -10,7 +10,11 @@ The command plays audio itself.
 jarvis-line tts use command --command 'my-tts --text {text_json}'
 ```
 
-Supported placeholders:
+Use a fixed executable for both the command and the optional player. Placeholders
+belong in arguments, not in the program name. Pass text directly to your wrapper;
+do not interpret it as shell source.
+
+Supported argument placeholders:
 
 - `{text}`: raw text
 - `{text_json}`: JSON-escaped text

@@ -189,6 +189,7 @@ pub(super) fn save(h: &Path, edits: &Value, expected: Option<&Value>, backup: bo
     } else {
         edits.clone()
     };
+    crate::update_settings::validate_repo_setting(&config)?;
     let current = file_id(&d, "config.json")?;
     let hooks = parent.walk(&HOOKS, false)?;
     let mut legacy = false;

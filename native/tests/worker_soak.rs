@@ -174,6 +174,27 @@ fn exercise(rounds: usize, sessions: usize) {
 }
 
 #[test]
+fn malformed_entries_do_not_block_other_sessions() {
+    let rt = Runtime::new();
+    let ts = now();
+    let first = job("a", "one", "final", "first", ts);
+    let second = job("b", "two", "final", "second", ts);
+    let mut bad_expiry = first.clone();
+    bad_expiry["expires_ts_ms"] = "broken".into();
+    let mut bad_time = second.clone();
+    bad_time["enqueued_ts_ms"] = json!({});
+    rt.write(
+        QUEUE,
+        json!({"jobs":[first, null, second, bad_time, bad_expiry], "keep":42}),
+    );
+    rt.finish();
+    assert_eq!(fs::read_to_string(&rt.sink).unwrap(), "first\nsecond\n");
+    let queue = rt.read(QUEUE);
+    assert_eq!(queue["jobs"], json!([]));
+    assert_eq!(queue["keep"], 42);
+}
+
+#[test]
 fn quick_multi_session() {
     exercise(2, 4);
 }

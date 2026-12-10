@@ -525,7 +525,7 @@ fn publish(
             return Ok(false);
         }
         Action::Cancel(token) => {
-            let mut q = store.load(QUEUE)?;
+            let (mut q, _) = store.load_for_update(QUEUE)?;
             let hash = digest(&[key, "input_required", &token], 24);
             if already_published(&q, s, mark, &hash) {
                 apply_handoff(&q, s)?;
@@ -571,7 +571,7 @@ fn publish(
         return Ok(false);
     }
     if kind.is_none() {
-        let mut cache = store.load(LATEST)?;
+        let (mut cache, _) = store.load_for_update(LATEST)?;
         if !cache["sessions"].is_object() {
             cache["sessions"] = json!({})
         }
@@ -640,7 +640,7 @@ fn publish(
         );
         return Ok(false);
     }
-    let mut q = store.load(QUEUE)?;
+    let (mut q, _) = store.load_for_update(QUEUE)?;
     let id = digest(&[key, &phase, kind.unwrap_or(""), &line], 20);
     if already_published(&q, s, mark, &id) {
         apply_handoff(&q, s)?;
@@ -842,14 +842,26 @@ pub(super) fn notify(store: &Store, bin: &Path, v: &Value) -> io::Result<()> {
     {
         return Ok(());
     }
-    let explicit = ["thread-id", "thread_id", "session_id", "sessionId"]
-        .iter()
-        .find_map(|k| v[*k].as_str());
+    let mut key = None;
+    let mut agree = |candidate: String| key.get_or_insert_with(|| candidate.clone()) == &candidate;
     let env = std::env::var("CODEX_THREAD_ID").ok();
-    let id = explicit
-        .or(env.as_deref())
-        .filter(|s| s.len() == 36 && session_key(Path::new(s)).starts_with("codex:"))
-        .map(|s| format!("codex:{}", s.to_ascii_lowercase()));
+    for id in ["thread-id", "thread_id", "session_id", "sessionId"]
+        .iter()
+        .filter_map(|k| v.get(*k))
+        .filter(|id| !id.is_null())
+        .map(Value::as_str)
+        .chain(env.as_deref().map(Some))
+    {
+        let Some(id) = id else { return Ok(()) };
+        let candidate = session_key(Path::new(id));
+        if id.len() != 36
+            || !candidate.starts_with("codex:")
+            || candidate.len() != 42
+            || !agree(candidate)
+        {
+            return Ok(());
+        }
+    }
     let keys = [
         "session_file",
         "session_path",
@@ -860,29 +872,31 @@ pub(super) fn notify(store: &Store, bin: &Path, v: &Value) -> io::Result<()> {
         "conversation_file",
         "conversationFile",
     ];
-    let nested = v
-        .get("session")
-        .or(v.get("conversation"))
-        .unwrap_or(&Value::Null);
-    let path = keys
-        .iter()
-        .filter_map(|k| v[*k].as_str())
-        .chain(
-            keys.iter()
-                .chain(["path", "file"].iter())
-                .filter_map(|k| nested[*k].as_str()),
-        )
-        .map(Path::new)
-        .find(|p| p.is_absolute() && p.extension().is_some_and(|v| v == "jsonl"))
-        .map(session_key);
-    if explicit.is_some()
-        && path
-            .as_ref()
-            .is_some_and(|k| k.starts_with("codex:") && id.as_ref().is_some_and(|i| i != k))
-    {
-        return Ok(());
+    for (object, nested) in [
+        (v, false),
+        (&v["session"], true),
+        (&v["conversation"], true),
+    ] {
+        for field in keys
+            .iter()
+            .copied()
+            .chain(["path", "file"].into_iter().filter(|_| nested))
+        {
+            let Some(value) = object.get(field).filter(|p| !p.is_null()) else {
+                continue;
+            };
+            let Some(path) = value.as_str().map(Path::new) else {
+                return Ok(());
+            };
+            if !path.is_absolute()
+                || !path.extension().is_some_and(|ext| ext == "jsonl")
+                || !agree(session_key(path))
+            {
+                return Ok(());
+            }
+        }
     }
-    let Some(key) = path.or(id) else {
+    let Some(key) = key else {
         return Ok(());
     };
     let cfg = store.config()?;
