@@ -260,8 +260,8 @@ jarvis-line update check
 ```
 
 ```text
-Current version: 0.1.0
-Latest version: 0.1.0
+Current version: 0.1.1
+Latest version: 0.1.1
 Jarvis Line is up to date.
 ```
 
