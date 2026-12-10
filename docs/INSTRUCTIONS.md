@@ -137,6 +137,12 @@ Replacement is limited to the section marked by a previous install. For a
 manually pasted or older unmarked section, use `instructions print` and edit
 the section yourself; the installer will not guess its boundaries.
 
+On macOS and Linux, replacement also requires the file's owner, group, and
+permissions to be preserved. If an extended access control list (ACL) is
+present or permissions cannot be verified, the installer leaves the original
+untouched. Use `instructions print` and edit the file yourself; there is no
+need to weaken its permissions.
+
 Notes:
 
 - `--language "English"` keeps the spoken line English and works well with Kokoro English voices.

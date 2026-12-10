@@ -10,6 +10,8 @@ mod jobs;
 #[cfg(windows)]
 #[path = "runtime/resident.rs"]
 mod resident;
+#[path = "../watch/retention.rs"]
+mod retention;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -128,12 +130,12 @@ fn read_json(path: &Path) -> io::Result<Option<Value>> {
         r => r?,
     };
     if f.metadata()?.len() > MAX {
-        return Err(invalid("runtime document too large"));
+        return Err(ErrorKind::FileTooLarge.into());
     }
     let mut buf = Vec::new();
     f.take(MAX + 1).read_to_end(&mut buf)?;
     if buf.len() as u64 > MAX {
-        return Err(invalid("runtime document too large"));
+        return Err(ErrorKind::FileTooLarge.into());
     }
     let v: Value = serde_json::from_slice(&buf)?;
     if !v.is_object() {
@@ -693,6 +695,7 @@ fn supervise(
         if !active(&state, WATCH, id) {
             return Ok(());
         }
+        st.scrub_legacy()?;
         events::recover_handoff(st, &mut state)?;
     }
     let mut sessions = BTreeMap::<PathBuf, Session>::new();
@@ -1012,12 +1015,9 @@ pub(super) fn dispatch(args: &[OsString], bin: &Path, driver: Driver) -> Option<
                     for j in jobs {
                         println!(
                             "- {} {} {}",
-                            jobs::field(j, "phase"),
-                            jobs::field(j, "message_id"),
-                            jobs::field(j, "jarvis_line")
-                                .chars()
-                                .take(80)
-                                .collect::<String>()
+                            jarvis_line_native::queue::display_field(jobs::field(j, "phase")),
+                            jarvis_line_native::queue::display_field(jobs::field(j, "message_id")),
+                            jarvis_line_native::queue::display_field(jobs::field(j, "jarvis_line"))
                         )
                     }
                 }

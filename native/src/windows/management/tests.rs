@@ -32,6 +32,22 @@ fn inspect_and_rejected_apply_never_create_a_profile() {
     assert!(!p.local.exists());
 }
 #[test]
+fn update_repo_rejection_preserves_windows_settings() {
+    let (_dir, p) = fixture();
+    fs::create_dir_all(p.hooks()).unwrap();
+    let raw = br#"{"update_git_repo":"https://fixture@example.invalid/repo"}"#;
+    fs::write(p.primary(), raw).unwrap();
+    assert!(p.effective().unwrap()["update_git_repo"].is_null());
+    let error = p.save(&json!({"volume":0.5}), None, true).unwrap_err();
+    assert!(error.contains("update_git_repo"));
+    assert!(!error.contains("fixture"));
+    assert_eq!(fs::read(p.primary()).unwrap(), raw);
+    assert!(!p.primary().with_extension("json.setup.bak").exists());
+    p.save(&json!({"update_git_repo":null}), None, false)
+        .unwrap();
+    assert!(p.raw().unwrap().0["update_git_repo"].is_null());
+}
+#[test]
 fn sparse_legacy_settings_backup_and_effective_defaults_are_distinct() {
     let (_dir, p) = fixture();
     fs::create_dir_all(p.hooks()).unwrap();

@@ -275,7 +275,13 @@ On macOS and Linux, checks read version tags from the configured HTTPS Git
 repository. A stored `pypi` source now uses Git without rewriting the settings
 file or contacting the old package index. The repository and ref are preserved;
 as before, version checks compare tags rather than checking out the ref.
-Windows checks the latest GitHub release for the Windows archive.
+`update_git_repo` and the one-time `--repo` override must be HTTPS URLs
+without user information, a query string, or a fragment. Use a repository
+that can be read anonymously; set `update_git_repo` to `null` to restore the
+default. An invalid stored URL is hidden from effective settings and rejected
+before Git runs. Replace or clear it before saving other settings.
+Windows checks the official GitHub release for the Windows archive regardless
+of this setting and does not support a repository override.
 `update apply` and `update install` print manual update instructions and exit
 with status 1; neither installs software. Replace the app from the DMG on
 macOS, or stop the runtime and replace the complete archive on Windows/Linux.

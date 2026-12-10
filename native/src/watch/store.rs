@@ -111,13 +111,16 @@ impl Store {
             .open(path)?;
         let m = f.metadata()?;
         const MAX: u64 = 16 * 1024 * 1024;
-        if !m.is_file() || m.len() > MAX {
+        if !m.is_file() {
             return Err(invalid());
+        }
+        if m.len() > MAX {
+            return Err(ErrorKind::FileTooLarge.into());
         }
         let mut bytes = Vec::new();
         f.take(MAX + 1).read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX {
-            return Err(invalid());
+            return Err(ErrorKind::FileTooLarge.into());
         }
         let v: Value = serde_json::from_slice(&bytes)?;
         if !v.is_object() {
@@ -130,45 +133,6 @@ impl Store {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(json!({})),
             r => r,
         }
-    }
-    // Called with the runtime lock held. Old releases stored whole message bodies.
-    pub fn scrub_legacy(&self) -> io::Result<()> {
-        for name in [LATEST, QUEUE] {
-            if name == LATEST
-                && self
-                    .hooks
-                    .join(name)
-                    .symlink_metadata()
-                    .is_ok_and(|m| m.is_file() && m.len() > 16 * 1024 * 1024)
-            {
-                self.save(name, &json!({"sessions":{}}))?;
-                continue;
-            }
-            let mut value = self.load(name)?;
-            let mut changed = false;
-            let mut scrub = |entry: &mut Value| {
-                if let Some(fields) = entry.as_object_mut() {
-                    changed |= fields.remove("text").is_some();
-                }
-            };
-            if name == LATEST {
-                if let Some(sessions) = value["sessions"].as_object_mut() {
-                    for slot in sessions.values_mut() {
-                        for field in ["latest", "latest_final"] {
-                            if let Some(entry) = slot.get_mut(field) {
-                                scrub(entry)
-                            }
-                        }
-                    }
-                }
-            } else if let Some(jobs) = value["jobs"].as_array_mut() {
-                jobs.iter_mut().for_each(scrub)
-            }
-            if changed {
-                self.save(name, &value)?;
-            }
-        }
-        Ok(())
     }
     #[cfg(target_os = "linux")]
     pub fn config(&self) -> io::Result<Value> {

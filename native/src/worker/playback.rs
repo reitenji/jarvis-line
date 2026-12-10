@@ -272,10 +272,20 @@ fn custom_args(value: &Value, text: &str, path: &Path) -> Result<Vec<OsString>> 
         Value::Null => vec![],
         _ => return Err(Error::Before("invalid_command")),
     };
+    let mut parts = parts.into_iter();
+    let Some(program) = parts.next() else {
+        return Ok(Vec::new());
+    };
+    if program.is_empty()
+        || ["{text}", "{text_json}", "{output}"]
+            .iter()
+            .any(|p| program.contains(p))
+    {
+        return Err(Error::Before("invalid_command_program"));
+    }
     let json = serde_json::to_string(text).map_err(|_| Error::Before("invalid_text"))?;
-    Ok(parts
-        .into_iter()
-        .map(|p| {
+    Ok(std::iter::once(OsString::from(program))
+        .chain(parts.map(|p| {
             // Substitute only template bytes, never reinterpret placeholders inside spoken text.
             let mut out = OsString::new();
             let mut rest = p.as_str();
@@ -298,7 +308,7 @@ fn custom_args(value: &Value, text: &str, path: &Path) -> Result<Vec<OsString>> 
             }
             out.push(rest);
             out
-        })
+        }))
         .collect())
 }
 
@@ -506,6 +516,28 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn speech_templates_require_a_literal_program() {
+        use serde_json::json;
+        let path = Path::new("demo.wav");
+        for variable in ["{text}", "{text_json}", "{output}"] {
+            for template in [
+                json!([format!("voice-{variable}")]),
+                json!(format!("voice-{variable} extra")),
+            ] {
+                assert!(custom_args(&template, "sample", path).is_err());
+            }
+        }
+        assert!(custom_args(&Value::Null, "sample", path).is_ok_and(|args| args.is_empty()));
+        let args = custom_args(&json!(["speaker", "{text}", "{output}"]), "two words", path)
+            .map_err(|e| e.reason())
+            .unwrap();
+        assert_eq!(
+            args,
+            ["speaker", "two words", "demo.wav"].map(OsString::from)
+        );
+    }
 
     fn wave() -> Vec<u8> {
         let mut bytes = Vec::new();

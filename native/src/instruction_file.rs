@@ -53,8 +53,8 @@ fn directory(path: &Path, create: bool) -> io::Result<File> {
     Ok(dir)
 }
 
-fn read(dir: &File, name: &CStr) -> io::Result<Option<(String, Metadata)>> {
-    let f = match open_at(dir, name, libc::O_RDONLY) {
+fn read(dir: &File, name: &CStr) -> io::Result<Option<(String, Metadata, File)>> {
+    let mut f = match open_at(dir, name, libc::O_RDONLY) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         r => r?,
     };
@@ -63,16 +63,27 @@ fn read(dir: &File, name: &CStr) -> io::Result<Option<(String, Metadata)>> {
         return Err(io::Error::other("expected an owned regular file"));
     }
     let mut s = String::new();
-    f.take(4 * 1024 * 1024 + 1).read_to_string(&mut s)?;
+    (&mut f).take(4 * 1024 * 1024 + 1).read_to_string(&mut s)?;
     if s.len() > 4 * 1024 * 1024 {
         return Err(io::Error::other("instruction file too large"));
     }
-    Ok(Some((s, m)))
+    Ok(Some((s, m, f)))
+}
+
+#[path = "instruction_acl.rs"]
+mod acl;
+
+fn same_access(a: &Metadata, b: &Metadata) -> bool {
+    a.uid() == b.uid() && a.gid() == b.gid() && a.mode() == b.mode()
 }
 
 #[path = "instruction_merge.rs"]
 mod text;
 use text::merge;
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+#[path = "instruction_file_tests.rs"]
+mod tests;
 
 pub fn install(path: &Path, snippet: &str, replace: bool) -> io::Result<bool> {
     let dir = directory(
@@ -87,10 +98,18 @@ pub fn install(path: &Path, snippet: &str, replace: bool) -> io::Result<bool> {
             .as_bytes(),
     )?;
     let original = read(&dir, &name)?;
-    let old = original.as_ref().map_or("", |(s, _)| s);
+    let old = original.as_ref().map_or("", |(s, _, _)| s);
     let new = merge(old, snippet, replace)?;
     if new == old {
         return Ok(false);
+    }
+    if let Some((_, m, source)) = &original {
+        acl::require_absent(source)?;
+        if m.mode() & 0o7000 != 0 {
+            return Err(io::Error::other(
+                "cannot replace instructions with special mode bits",
+            ));
+        }
     }
     let temp = CString::new(format!(
         ".jarvis-instructions-{}-{}.tmp",
@@ -103,19 +122,35 @@ pub fn install(path: &Path, snippet: &str, replace: bool) -> io::Result<bool> {
     let mut f = open_at(&dir, &temp, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?;
     let fd = dir.as_raw_fd();
     let result = (|| {
+        if let Some((_, m, _)) = &original {
+            // Inherited ACLs can grant access even to a newly created staging file.
+            acl::require_absent(&f)?;
+            if f.metadata()?.gid() != m.gid()
+                && unsafe { libc::fchown(f.as_raw_fd(), !0, m.gid()) } < 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
         f.write_all(new.as_bytes())?;
-        if let Some((_, m)) = &original {
+        if let Some((_, m, _)) = &original {
             if unsafe { libc::fchmod(f.as_raw_fd(), (m.mode() & 0o777) as libc::mode_t) } < 0 {
                 return Err(io::Error::last_os_error());
             }
         }
         f.sync_all()?;
-        let rc = if let Some((s, m)) = original {
-            let current = read(&dir, &name)?;
-            if !current.is_some_and(|(text, n)| {
-                text == s && n.ino() == m.ino() && n.dev() == m.dev() && n.mode() == m.mode()
-            }) {
+        let rc = if let Some((s, m, _)) = original {
+            let Some((text, n, current)) = read(&dir, &name)? else {
                 return Err(io::Error::other("file changed while updating; retry"));
+            };
+            if text != s || n.ino() != m.ino() || n.dev() != m.dev() || !same_access(&m, &n) {
+                return Err(io::Error::other("file changed while updating; retry"));
+            }
+            acl::require_absent(&current)?;
+            acl::require_absent(&f)?;
+            if !same_access(&m, &f.metadata()?) {
+                return Err(io::Error::other(
+                    "could not preserve instruction ownership or mode",
+                ));
             }
             unsafe { libc::renameat(fd, temp.as_ptr(), fd, name.as_ptr()) }
         } else {

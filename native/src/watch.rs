@@ -1,6 +1,7 @@
 //! Native Codex supervisor. A live PID alone never authorizes a state mutation.
 mod attention;
 mod events;
+mod retention;
 mod store;
 use crate::worker::trace_event;
 use events::{action, permission, Action};
