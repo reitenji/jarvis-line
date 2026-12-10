@@ -43,7 +43,7 @@ fn legacy_index_is_ignored_without_migrating_settings() {
     let effective = value(run(h, &["config", "get"], b""), 0);
     assert_eq!(effective["update_source"], "git");
     assert_eq!(effective["update_git_ref"], "release-branch");
-    assert_eq!(effective["update_git_repo"], "file:///not-an-https-repo");
+    assert!(effective["update_git_repo"].is_null());
     assert!(effective.get("update_index_url").is_none());
     let check = run(h, &["update", "check"], b"");
     assert_eq!(check.status.code(), Some(1));
@@ -64,6 +64,62 @@ fn legacy_index_is_ignored_without_migrating_settings() {
         std::io::ErrorKind::WouldBlock
     );
     assert_eq!(fs::read_to_string(config).unwrap(), original);
+}
+
+#[test]
+fn update_repo_is_checked_before_persistence_and_use() {
+    let dir = tempdir().unwrap();
+    let h = dir.path();
+    let support = h.join("Library/Application Support/Jarvis Line");
+    fs::create_dir_all(&support).unwrap();
+    let config = support.join("config.json");
+    let public = "https://example.org/team/repo.git";
+    let private = "https://example.invalid/repo.git?token=benign-marker";
+    let patch = json!({"update_git_repo":private}).to_string();
+    assert!(run(h, &["update", "configure", "--git-repo", public], b"")
+        .status
+        .success());
+    let original = fs::read(&config).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&original).unwrap()["update_git_repo"],
+        public
+    );
+    for (args, input) in [
+        (&["update", "configure", "--git-repo", private][..], ""),
+        (&["config", "set", "update_git_repo", private], ""),
+        (&["config", "patch"], patch.as_str()),
+        (&["update", "check", "--repo", private], ""),
+    ] {
+        let out = run(h, args, input.as_bytes());
+        assert!(!out.status.success());
+        let output = [out.stdout, out.stderr].concat();
+        let message = String::from_utf8(output).unwrap();
+        if args.starts_with(&["update", "configure"]) {
+            assert!(message.contains("operation failed"));
+        } else {
+            assert!(message.contains("update_git_repo"));
+        }
+        assert!(!message.contains("benign-marker"));
+        assert_eq!(fs::read(&config).unwrap(), original);
+    }
+
+    fs::write(&config, &patch).unwrap();
+    assert!(value(run(h, &["config", "get", "update_git_repo"], b""), 0).is_null());
+    for args in [&["update", "check"][..], &["config", "set", "volume", "1"]] {
+        let out = run(h, args, b"");
+        assert!(!out.status.success());
+        assert!(!String::from_utf8([out.stdout, out.stderr].concat())
+            .unwrap()
+            .contains("benign-marker"));
+        assert_eq!(fs::read_to_string(&config).unwrap(), patch);
+    }
+    assert!(run(h, &["config", "set", "update_git_repo", "null"], b"")
+        .status
+        .success());
+    assert!(
+        serde_json::from_slice::<Value>(&fs::read(config).unwrap()).unwrap()["update_git_repo"]
+            .is_null()
+    );
 }
 
 #[test]

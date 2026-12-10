@@ -59,10 +59,14 @@ pub(super) fn claim(
     let mut valid = Vec::new();
     for job in std::mem::take(jobs).into_iter().rev() {
         if !job.is_object() {
-            return Err(invalid("invalid queued job"));
+            continue;
         }
-        let enqueued = timestamp(&job["enqueued_ts_ms"])?;
-        let expires = timestamp(&job["expires_ts_ms"])?;
+        let (Ok(enqueued), Ok(expires)) = (
+            timestamp(&job["enqueued_ts_ms"]),
+            timestamp(&job["expires_ts_ms"]),
+        ) else {
+            continue;
+        };
         if enqueued < now - STALE_MS || (expires != 0 && expires <= now) {
             continue;
         }

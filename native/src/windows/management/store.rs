@@ -193,6 +193,7 @@ impl Paths {
         out.as_object_mut()
             .unwrap()
             .extend(edits.as_object().unwrap().clone());
+        crate::update_settings::validate_repo_setting(&out)?;
         let mut backed = false;
         if setup_backup {
             if let Some(b) = &src {

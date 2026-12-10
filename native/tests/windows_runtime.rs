@@ -62,6 +62,147 @@ fn silent_config() -> Value {
         "attention_enabled":true,"audio_worker_idle_exit_seconds":3})
 }
 #[test]
+fn retention_on_adapter_write() {
+    // The harness uses the Windows store even on Unix; also exercise the native Unix store.
+    for shim in [true, false] {
+        if !shim && !cfg!(unix) {
+            continue;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let hooks = root.join(".codex/hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        fs::write(root.join("config"), "{}").unwrap();
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        // Reserve the consumer so the test only writes files and never starts playback.
+        fs::write(
+            hooks.join(".jarvis_line_state.json"),
+            json!({"__audio_worker__":{
+                "pid":std::process::id(),"instance":"fixture","mode":"audio","heartbeat_ts_ms":ts
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let latest = hooks.join("jarvis_line_latest_messages.json");
+        let queue = hooks.join("jarvis_line_audio_queue.json");
+        let old = json!({"jarvis_line":"old line","updated_ts_ms":ts,"text":"sample body"});
+        fs::write(
+            &latest,
+            json!({"sessions":{"old":{"latest":old,"latest_final":old}}}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            &queue,
+            json!({"jobs":[{"session_key":"old","message_id":"old","phase":"final",
+            "jarvis_line":"old line","enqueued_ts_ms":ts,"text":"sample body"}],"marker":42})
+            .to_string(),
+        )
+        .unwrap();
+        let emit = |line: &str| {
+            let args = [
+                "emit",
+                "--source",
+                "fixture",
+                "--session",
+                "new",
+                "--phase",
+                "final",
+                "--line",
+                line,
+            ];
+            let mut cmd = if shim {
+                fixture_command(root, &args)
+            } else {
+                let mut cmd = Command::new(env!("CARGO_BIN_EXE_jarvis-line"));
+                cmd.env_clear().env("HOME", root).args(args);
+                cmd
+            };
+            let out = cmd.output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        let read = |p: &Path| serde_json::from_slice::<Value>(&fs::read(p).unwrap()).unwrap();
+        emit("first line");
+        let cache = read(&latest);
+        for field in ["latest", "latest_final"] {
+            let entry = &cache["sessions"]["old"][field];
+            assert_eq!(entry["jarvis_line"], "old line");
+            assert!(entry.get("text").is_none());
+        }
+        let q = read(&queue);
+        assert_eq!(q["marker"], 42);
+        let jobs = q["jobs"].as_array().unwrap();
+        assert_eq!(jobs.len(), 2);
+        assert!(jobs
+            .iter()
+            .any(|j| j["message_id"] == "old" && j["jarvis_line"] == "old line"));
+        assert!(jobs.iter().all(|j| j.get("text").is_none()));
+        fs::File::create(&latest)
+            .unwrap()
+            .set_len(16 * 1024 * 1024 + 1)
+            .unwrap();
+        emit("second line");
+        let cache = read(&latest);
+        assert_eq!(cache["sessions"].as_object().unwrap().len(), 1);
+        assert_eq!(
+            cache["sessions"]["fixture:new"]["latest"]["jarvis_line"],
+            "second line"
+        );
+        assert_eq!(read(&queue)["marker"], 42);
+    }
+}
+
+#[test]
+fn retention_on_windows_watcher_startup() {
+    let home = tempfile::tempdir().unwrap();
+    let hooks = home.path().join(".codex/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let cache = hooks.join("jarvis_line_latest_messages.json");
+    let queue = hooks.join("jarvis_line_audio_queue.json");
+    let old = json!({"jarvis_line":"keep","text":"sample body"});
+    for oversized in [false, true] {
+        fs::write(&queue, json!({"jobs":[old],"marker":42}).to_string()).unwrap();
+        fs::write(
+            &cache,
+            json!({"sessions":{"old":{"latest":old,"latest_final":old}}}).to_string(),
+        )
+        .unwrap();
+        if oversized {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&cache)
+                .unwrap()
+                .set_len(16 * 1024 * 1024 + 1)
+                .unwrap();
+        }
+        // A missing explicit transcript ends dispatch immediately after watcher initialization.
+        let path = home.path().join("missing.jsonl");
+        let out = fixture_command(
+            home.path(),
+            &["watcher", "--watch-file", path.to_str().unwrap()],
+        )
+        .output()
+        .unwrap();
+        assert!(!out.status.success());
+        let read = |p: &Path| serde_json::from_slice::<Value>(&fs::read(p).unwrap()).unwrap();
+        assert_eq!(
+            read(&queue),
+            json!({"jobs":[{"jarvis_line":"keep"}],"marker":42})
+        );
+        let entry = json!({"jarvis_line":"keep"});
+        assert_eq!(
+            read(&cache),
+            if oversized {
+                json!({"sessions":{}})
+            } else {
+                json!({"sessions":{"old":{"latest":entry,"latest_final":entry}}})
+            }
+        );
+    }
+}
+#[test]
 fn runtime_process() {
     let Ok(words) = std::env::var("JL_WINDOWS_TEST_ARGS") else {
         return;
@@ -84,6 +225,28 @@ fn runtime_process() {
         Some(ExitCode::SUCCESS)
     );
 }
+#[test]
+fn queue_preview_remains_one_plain_row() {
+    let home = tempfile::tempdir().unwrap();
+    let hooks = home.path().join(".codex/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let queue = json!({"jobs":[{"phase":"fi\nnal","message_id":"id\t1","jarvis_line":"sample\u{202e}line"}]});
+    fs::write(
+        hooks.join("jarvis_line_audio_queue.json"),
+        queue.to_string(),
+    )
+    .unwrap();
+    let out = fixture_command(home.path(), &["queue", "status"])
+        .env("RUST_TEST_NOCAPTURE", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .any(|s| s == "- fi\u{fffd}nal id\u{fffd}1 sample\u{fffd}line"));
+}
+
 #[test]
 fn parallel_sessions_deliver_once_and_stop_preserves_pending_jobs() {
     let home = tempfile::tempdir().unwrap();

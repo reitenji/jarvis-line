@@ -220,6 +220,60 @@ fn input_cancellation_and_permission_hooks_share_the_consumer_contract() {
 }
 
 #[test]
+fn notify_uses_cached_final_only_for_an_unambiguous_session() {
+    let rt = Runtime::new();
+    let hooks = rt.0.join(".codex/hooks");
+    let a = "00000000-aaaa-aaaa-aaaa-000000000001";
+    let b = "00000000-bbbb-bbbb-bbbb-000000000002";
+    let path = |id: &str| rt.0.join(format!("rollout-{id}.jsonl"));
+    let key = format!("codex:{b}");
+    let ts = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let owner = json!({"pid":std::process::id(),"instance":"test-consumer","heartbeat_ts_ms":ts,"mode":"audio"});
+    fs::write(
+        hooks.join(".jarvis_line_state.json"),
+        json!({"__audio_worker__":owner,"__watcher__":owner}).to_string(),
+    )
+    .unwrap();
+    fs::write(hooks.join("jarvis_line_latest_messages.json"), json!({"sessions":{(&key):{"latest_final":{"session_key":key,"phase":"final","jarvis_line":"Only B","updated_ts_ms":ts}}}}).to_string()).unwrap();
+    let notify = |env_id: &str, mut v: Value| {
+        v["type"] = "agent-turn-complete".into();
+        let out = Command::new(env!("CARGO_BIN_EXE_jarvis-line"))
+            .env_clear()
+            .env("HOME", &rt.0)
+            .env("PATH", "")
+            .env("CODEX_THREAD_ID", env_id)
+            .args(["notify", &v.to_string()])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    let queue = "jarvis_line_audio_queue.json";
+    for (env_id, v) in [
+        (a, json!({"transcript_path":path(b)})),
+        (a, json!({"thread-id":b})),
+        (b, json!({"thread-id":b,"session_id":a})),
+        (
+            b,
+            json!({"session":{"file":path(b)},"conversation":{"file":path(a)}}),
+        ),
+    ] {
+        notify(env_id, v);
+        assert!(
+            rt.json(queue)["jobs"].is_null(),
+            "ambiguous notification admitted"
+        );
+    }
+    notify(
+        b,
+        json!({"session_id":b.to_uppercase(),"session":{"path":path(b)}}),
+    );
+    assert_eq!(rt.json(queue)["jobs"][0]["jarvis_line"], "Only B");
+}
+
+#[test]
 fn native_emit_and_notify_deduplicate_through_the_same_state() {
     let rt = Runtime::new();
     let hooks = rt.0.join(".codex/hooks");

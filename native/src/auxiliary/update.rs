@@ -135,32 +135,38 @@ pub(super) fn check(args: &[OsString]) -> Result<u8> {
         return Err(invalid("invalid update arguments"));
     }
     let cfg = crate::management::stored_config().map_err(io::Error::other)?;
-    let repo = a
-        .opts
-        .get("--repo")
-        .copied()
-        .or_else(|| cfg["update_git_repo"].as_str())
-        .unwrap_or("https://github.com/reitenji/jarvis-line.git");
-    let latest = repo
-        .starts_with("https://")
-        .then(|| {
-            fetch(Command::new("/usr/bin/git").args(["ls-remote", "--tags", "--refs", "--", repo]))
+    let repo = if let Some(repo) = a.opts.get("--repo") {
+        crate::update_settings::validate_repo(repo).map(|()| *repo)
+    } else {
+        crate::update_settings::validate_repo_setting(&cfg).map(|()| {
+            cfg["update_git_repo"]
+                .as_str()
+                .unwrap_or("https://github.com/reitenji/jarvis-line.git")
         })
-        .flatten()
-        .and_then(|b| {
-            std::str::from_utf8(&b)
-                .ok()?
-                .lines()
-                .filter_map(|s| {
-                    s.split_once("\trefs/tags/")
-                        .map(|(_, t)| t.strip_prefix('v').unwrap_or(t))
-                })
-                .filter_map(|t| Some((version(t)?, t)))
-                .max()
-                .map(|(_, s)| s.to_owned())
-        });
+    };
+    let repo = match repo {
+        Ok(repo) => repo,
+        Err(message) => {
+            println!("{message}");
+            return Ok(1);
+        }
+    };
+    let latest =
+        fetch(Command::new("/usr/bin/git").args(["ls-remote", "--tags", "--refs", "--", repo]))
+            .and_then(|b| {
+                std::str::from_utf8(&b)
+                    .ok()?
+                    .lines()
+                    .filter_map(|s| {
+                        s.split_once("\trefs/tags/")
+                            .map(|(_, t)| t.strip_prefix('v').unwrap_or(t))
+                    })
+                    .filter_map(|t| Some((version(t)?, t)))
+                    .max()
+                    .map(|(_, s)| s.to_owned())
+            });
     let Some(latest) = latest else {
-        println!("Could not check for updates.\nNext: check your network, git authentication, or set `update_git_repo` to a reachable repository.");
+        println!("Could not check for updates.\nNext: check your network or set `update_git_repo` to a publicly readable HTTPS repository.");
         return Ok(1);
     };
     let current = env!("CARGO_PKG_VERSION");
