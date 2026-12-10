@@ -14,9 +14,9 @@ regularly exercised from integrations that are available as Preview.
 
 ## Platforms
 
-The [v0.1.0 release](https://github.com/reitenji/jarvis-line/releases/tag/v0.1.0)
-includes the Apple silicon DMG and its checksum. Windows and Linux archive
-formats below are [build targets](RUST-RUNTIME.md#verify-a-build), not downloads attached to this release.
+The [v0.1.1 release](https://github.com/reitenji/jarvis-line/releases/tag/v0.1.1)
+includes the Apple silicon DMG, Windows x64 ZIP, Linux x64/ARM64 archives,
+and SHA-256 checksums. See [build verification](RUST-RUNTIME.md#verify-a-build).
 
 | Platform surface | Status | Current evidence and limits |
 |---|---|---|
