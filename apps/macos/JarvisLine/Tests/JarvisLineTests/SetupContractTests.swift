@@ -290,16 +290,17 @@ struct SetupContractTests {
     @Test func cliTimeoutReapsAStubbornDirectProcessBeforeReturning() async {
         let marker = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: marker) }
-        let script = "echo $$ > '\(marker.path)'; trap '' TERM; sleep 5"
+        let script = "trap '' TERM; echo $$ > '\(marker.path)'; exec /bin/sleep 30"
         let runner = JarvisLineCLI(
             executable: "/bin/sh",
-            timeoutSeconds: 0.1,
+            timeoutSeconds: 2,
             isolateProcessGroup: false
         )
 
         do {
             _ = try await runner.run(["-c", script])
-        } catch is SetupContractError {
+            Issue.record("Expected the direct process to time out")
+        } catch SetupContractError.commandTimedOut {
             // Expected timeout.
         } catch {
             Issue.record("Expected setup command timeout, received: \(error)")
