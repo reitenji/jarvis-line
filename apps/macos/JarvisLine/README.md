@@ -4,7 +4,7 @@ The menu bar app includes the native CLI, watcher and audio worker. You don't ne
 
 ## Install or upgrade
 
-[Download the Apple silicon DMG](https://github.com/reitenji/jarvis-line/releases/download/v0.1.1/JarvisLine-macOS.dmg) from the [official release](https://github.com/reitenji/jarvis-line/releases/tag/v0.1.1). Drag **Jarvis Line** into **Applications**, eject the disk, then open the installed copy. The preview is ad-hoc signed, not Apple-notarized.
+[Download the Apple silicon DMG](https://github.com/reitenji/jarvis-line/releases/download/v0.1.2/JarvisLine-macOS.dmg) from the [official release](https://github.com/reitenji/jarvis-line/releases/tag/v0.1.2). Drag **Jarvis Line** into **Applications**, eject the disk, then open the installed copy. The preview is ad-hoc signed, not Apple-notarized.
 
 **Upgrading:** stop the old runtime and quit the app first. Choose **Replace** if Finder asks. Do not uninstall or remove voice downloads: replacing the app leaves your configuration and models intact.
 

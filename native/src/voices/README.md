@@ -6,6 +6,11 @@ already applied, without creating files or starting a player. It caps output at
 Warm-up can discard the memory result: renders share at most one ONNX session,
 invalidate it on model replacement, and release it after `warm_tts: false`.
 
+On macOS, Piper playback adds 750 ms of silence to the same audio stream when
+there has been no successful Piper playback in the last four seconds. This
+gives sleeping audio outputs time to wake without keeping them awake between
+notifications. It does not alter exported WAVs, voice speed, or volume.
+
 Place the launcher in `runtime/bin/` and the **complete** eSpeak NG 1.52
 dictionary tree in `runtime/share/espeak-ng-data/`, including `phondata`,
 `phontab`, `phonindex`, dictionaries, language files and voices. The CPU

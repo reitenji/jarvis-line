@@ -199,7 +199,7 @@ impl Runtime {
     ) -> playback::Result<()> {
         let guard = || self.check(job, nonce).map(|_| ());
         let audio = self.hooks.join(".jarvis_line_audio.lock");
-        let _audio = loop {
+        let audio_lock = loop {
             guard()?;
             match lock_file(&audio, true, Duration::from_millis(200)) {
                 Ok(f) => break f,
@@ -240,7 +240,7 @@ impl Runtime {
                 }
             }
         }
-        playback::speak(bin, &self.home, cfg, text, &guard)
+        playback::speak(bin, &self.home, cfg, text, &guard, &audio_lock)
     }
 }
 

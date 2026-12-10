@@ -491,16 +491,24 @@ fn write_wav(out: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 pub fn synthesize_wav(cfg: &Value, text: &str) -> std::result::Result<Vec<u8>, String> {
+    playback_wav(cfg, text, false)
+}
+
+pub fn playback_wav(
+    cfg: &Value,
+    text: &str,
+    cold_output: bool,
+) -> std::result::Result<Vec<u8>, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let runtime = exe
         .parent()
         .filter(|p| p.file_name().is_some_and(|n| n == "bin"))
         .and_then(Path::parent)
         .ok_or("missing native runtime directory")?;
-    synthesize_in(runtime, cfg, text).map_err(|e| e.to_string())
+    synthesize_in(runtime, cfg, text, cold_output).map_err(|e| e.to_string())
 }
 
-fn synthesize_in(root: &Path, cfg: &Value, text: &str) -> Result<Vec<u8>> {
+fn synthesize_in(root: &Path, cfg: &Value, text: &str, cold_output: bool) -> Result<Vec<u8>> {
     if text.trim().is_empty() || text.contains('\0') || text.chars().count() > 1000 {
         return Err("expected 1..1000 characters of speech".into());
     }
@@ -517,7 +525,13 @@ fn synthesize_in(root: &Path, cfg: &Value, text: &str) -> Result<Vec<u8>> {
     if pcm.is_empty() {
         return Err("model returned no speech".into());
     }
-    let mut bytes = Vec::with_capacity(44 + pcm.len() * 2);
+    encode_pcm(rate, &pcm, cold_output)
+}
+
+fn encode_pcm(rate: u32, pcm: &[i16], cold_output: bool) -> Result<Vec<u8>> {
+    // Keep the output device active before the first syllable in the same stream.
+    let lead_frames = if cold_output { rate * 3 / 4 } else { 0 };
+    let mut bytes = Vec::with_capacity(44 + (pcm.len() + lead_frames as usize) * 2);
     let spec = hound::WavSpec {
         channels: 1,
         sample_rate: rate,
@@ -525,7 +539,10 @@ fn synthesize_in(root: &Path, cfg: &Value, text: &str) -> Result<Vec<u8>> {
         sample_format: hound::SampleFormat::Int,
     };
     let mut wav = hound::WavWriter::new(Cursor::new(&mut bytes), spec)?;
-    for sample in pcm {
+    for _ in 0..lead_frames {
+        wav.write_sample(0i16)?;
+    }
+    for &sample in pcm {
         wav.write_sample(sample)?;
     }
     wav.finalize()?;

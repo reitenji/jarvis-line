@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2 - 2026-12-10
+
+- On macOS, Piper gives sleeping audio outputs a 750 ms silent lead-in before the first line and after at least four seconds without a completed Piper playback. Lines played closer together start without the added silence.
+- The lead-in only affects playback. WAV exports, voice speed, volume, and existing settings are unchanged.
+
 ## 0.1.1 - 2026-12-10
 
 - Improve recovery from malformed queue entries and keep notifications tied to the correct session.

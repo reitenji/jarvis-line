@@ -230,7 +230,7 @@ fn player(path: &Path, guard: &Guard) -> Result<()> {
         "/usr/bin/aplay"
     });
     cmd.arg(path);
-    command(cmd, None, Duration::from_secs(60), true, guard)
+    command(cmd, None, Duration::from_secs(65), true, guard)
 }
 
 pub(super) fn chime(bin: &Path, cfg: &Value, guard: &Guard) -> Result<()> {
@@ -407,7 +407,25 @@ fn live_mode(backend: &str, cfg: &Value) -> bool {
     }
 }
 
-pub(super) fn speak(bin: &Path, home: &Path, cfg: &Value, text: &str, guard: &Guard) -> Result<()> {
+#[cfg(target_os = "macos")]
+fn cold_output(lock: &File) -> bool {
+    !lock.metadata().ok().is_some_and(|m| {
+        m.len() == 1
+            && m.modified()
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age < Duration::from_secs(4))
+    })
+}
+
+pub(super) fn speak(
+    bin: &Path,
+    home: &Path,
+    cfg: &Value,
+    text: &str,
+    guard: &Guard,
+    _audio_lock: &File,
+) -> Result<()> {
     if text.trim().is_empty() || text.len() > 16 * 1024 || text.contains('\0') {
         return Err(Error::Skip("invalid_text"));
     }
@@ -474,9 +492,13 @@ pub(super) fn speak(bin: &Path, home: &Path, cfg: &Value, text: &str, guard: &Gu
                 }
                 let mut selected = cfg.clone();
                 selected["tts"] = backend.into();
-                if live_mode(backend, cfg) {
-                    let bytes = jarvis_line_native::voices::synthesize_wav(&selected, text)
-                        .map_err(|_| Error::Before("synthesis_failed"))?;
+                #[cfg(target_os = "macos")]
+                let cold = backend == "piper" && cold_output(_audio_lock);
+                #[cfg(not(target_os = "macos"))]
+                let cold = false;
+                let bytes = jarvis_line_native::voices::playback_wav(&selected, text, cold)
+                    .map_err(|_| Error::Before("synthesis_failed"))?;
+                let result = if live_mode(backend, cfg) {
                     let fallback = cfg["fallback_playback_mode"]
                         .as_str()
                         .unwrap_or(if cfg!(target_os = "linux") {
@@ -486,18 +508,21 @@ pub(super) fn speak(bin: &Path, home: &Path, cfg: &Value, text: &str, guard: &Gu
                         })
                         .trim()
                         .eq_ignore_ascii_case("tempfile");
-                    return wav_output(stream_player(bin), &bytes, true, fallback, guard, |wav| {
+                    wav_output(stream_player(bin), &bytes, true, fallback, guard, |wav| {
                         wav_file(wav, &dir, cfg["delete_after_play"] == false, guard)
-                    });
+                    })
+                } else {
+                    guard()?;
+                    wav_file(&bytes, &dir, cfg["delete_after_play"] == false, guard)
+                };
+                #[cfg(target_os = "macos")]
+                if backend == "piper" && result.is_ok() {
+                    // A newly created lock is empty; its creation time is not evidence of playback.
+                    let _ = _audio_lock
+                        .set_len(1)
+                        .and_then(|_| _audio_lock.set_modified(SystemTime::now()));
                 }
-                let out = output(&dir, ".wav")?;
-                jarvis_line_native::voices::synthesize(&selected, text, out.path())
-                    .map_err(|_| Error::Before("synthesis_failed"))?;
-                player(out.path(), guard)?;
-                if cfg["delete_after_play"] == false {
-                    out.keep().map_err(|_| Error::After("retain_failed"))?;
-                }
-                Ok(())
+                result
             }
             _ => Err(Error::Before("unknown_provider")),
         }
@@ -514,6 +539,21 @@ pub(super) fn speak(bin: &Path, home: &Path, cfg: &Value, text: &str, guard: &Gu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_recent_completed_playback_is_warm_across_process_handles() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let other = file.reopen().unwrap();
+        assert!(cold_output(&other));
+        file.as_file().set_len(1).unwrap();
+        file.as_file().set_modified(SystemTime::now()).unwrap();
+        assert!(!cold_output(&other));
+        file.as_file()
+            .set_modified(SystemTime::now() - Duration::from_secs(6))
+            .unwrap();
+        assert!(cold_output(&other));
+    }
     use std::cell::Cell;
     use std::os::unix::fs::PermissionsExt;
 
