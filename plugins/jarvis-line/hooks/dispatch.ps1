@@ -27,15 +27,32 @@ try {
     $start.RedirectStandardInput = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
-    $child = [Diagnostics.Process]::Start($start)
+    # Windows PowerShell chooses the child stdin writer from the console encoding
+    # and can emit a preamble before the first byte is copied.
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    if ($start.PSObject.Properties['StandardInputEncoding']) {
+        $start.StandardInputEncoding = $utf8
+        $child = [Diagnostics.Process]::Start($start)
+    } elseif ([Console]::InputEncoding.GetPreamble().Length) {
+        $encoding = [Console]::InputEncoding
+        try {
+            [Console]::InputEncoding = $utf8
+            $child = [Diagnostics.Process]::Start($start)
+        } finally {
+            [Console]::InputEncoding = $encoding
+        }
+    } else {
+        $child = [Diagnostics.Process]::Start($start)
+    }
     $outDrain = $child.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
     $errDrain = $child.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+    $inputPipe = $child.StandardInput.BaseStream
     try {
         if ($EventName -ceq 'PermissionRequest') {
-            [Console]::OpenStandardInput().CopyTo($child.StandardInput.BaseStream)
+            [Console]::OpenStandardInput().CopyTo($inputPipe)
         }
     } finally {
-        $child.StandardInput.Close()
+        $inputPipe.Close()
     }
     $child.WaitForExit()
     [Threading.Tasks.Task]::WaitAll(@($outDrain, $errDrain))

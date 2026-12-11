@@ -166,6 +166,9 @@ fn windows_adapter_only_dispatches_to_a_marked_runtime() {
         let command = hooks["hooks"][event][0]["hooks"][0]["commandWindows"]
             .as_str()
             .unwrap();
+        // Some Windows hosts use a console encoding with a byte-order mark.
+        let command =
+            format!("[Console]::InputEncoding = [Text.UTF8Encoding]::new($true); {command}");
         let mut ps = Command::new(&powershell);
         ps.args([
             "-NoProfile",
@@ -173,7 +176,7 @@ fn windows_adapter_only_dispatches_to_a_marked_runtime() {
             "-ExecutionPolicy",
             "Bypass",
             "-Command",
-            command,
+            &command,
         ])
         .current_dir(home)
         .env("PLUGIN_ROOT", &plugin)
