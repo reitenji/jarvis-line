@@ -14,6 +14,8 @@ An installation can add a UTF-8 `desktop.json` next to `JarvisLine.exe`. For exa
 
 Hooks reference the absolute installation path. Disconnect and stop listening before moving the folder. Reconnect from the new location.
 
+The update after v1.0.0 also supports the same optional Codex plugin used on Mac. Choose one owner for each event. If the app already handles the hooks, it can keep doing so. [Codex plugin setup](../../docs/CODEX-PLUGIN.md)
+
 Left-click the icon beside the clock to open the quick panel. It shows the active voice, listening status, queue and attention alerts. Select **Settings** to open the full window. Right-click the icon for the Windows shortcut menu. The yellow and red window buttons hide Settings in the tray. Green toggles maximized size. **Quit manager** exits the desktop manager.
 
 ## Build

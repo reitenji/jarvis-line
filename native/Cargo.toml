@@ -31,5 +31,5 @@ rustix = { version = "1", features = ["fs"] }
 windows-sys = { version = "0.101", features = [
     "Win32_Storage_FileSystem", "Win32_Globalization", "Win32_UI_Shell", "Win32_System_Com",
     "Win32_Media_Audio", "Win32_Security", "Win32_System_Diagnostics_ToolHelp",
-    "Win32_System_JobObjects", "Win32_System_Threading",
+    "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Registry",
 ] }

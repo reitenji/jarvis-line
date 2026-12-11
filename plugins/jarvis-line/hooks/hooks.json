@@ -4,7 +4,7 @@
       "hooks": [{
         "type": "command",
         "command": "/bin/sh \"${PLUGIN_ROOT}/hooks/dispatch.sh\" SessionStart",
-        "commandWindows": "exit 0",
+        "commandWindows": "& (Join-Path $env:PLUGIN_ROOT 'hooks/dispatch.ps1') SessionStart",
         "timeout": 30
       }]
     }],
@@ -12,7 +12,7 @@
       "hooks": [{
         "type": "command",
         "command": "/bin/sh \"${PLUGIN_ROOT}/hooks/dispatch.sh\" PermissionRequest",
-        "commandWindows": "exit 0",
+        "commandWindows": "& (Join-Path $env:PLUGIN_ROOT 'hooks/dispatch.ps1') PermissionRequest",
         "timeout": 5
       }]
     }]

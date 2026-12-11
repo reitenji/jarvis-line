@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The existing Codex plugin can forward Windows session starts and permission requests to the installed Jarvis Line runtime. Windows desktop users can also keep using the hooks registered by the app.
+
 ## 1.0.0 - 2026-12-11
 
 - macOS and Windows now share a release number and download page. The Apple silicon DMG, Windows packages and Linux CLI archives include native runtime 1.0.0.

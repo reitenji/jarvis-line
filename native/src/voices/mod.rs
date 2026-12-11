@@ -63,6 +63,12 @@ pub fn windows_known_folder(local: bool) -> std::result::Result<PathBuf, String>
     .map_err(|e| e.to_string())
 }
 
+#[cfg(windows)]
+pub fn windows_program_data() -> std::result::Result<PathBuf, String> {
+    windows::known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_ProgramData)
+        .map_err(|e| e.to_string())
+}
+
 pub fn managed_voices_root(home: &Path) -> std::result::Result<PathBuf, String> {
     if !home.is_absolute() {
         return Err("absolute home directory required".into());

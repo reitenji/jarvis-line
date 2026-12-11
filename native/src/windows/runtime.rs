@@ -982,6 +982,17 @@ pub(super) fn dispatch(args: &[OsString], bin: &Path, driver: Driver) -> Option<
             ExitCode::FAILURE
         });
     }
+    let plugin_event = match a.as_slice() {
+        ["plugin-hook", e] | ["plugin-hook", "--if-unclaimed", e]
+            if matches!(*e, "SessionStart" | "PermissionRequest") =>
+        {
+            Some(*e)
+        }
+        _ => None,
+    };
+    if plugin_event.is_some_and(|e| !super::plugin_event_unclaimed(e).unwrap_or(false)) {
+        return Some(ExitCode::SUCCESS);
+    }
     let mode = match a.as_slice() {
         ["start"]
         | ["start", "--test"]
@@ -997,7 +1008,8 @@ pub(super) fn dispatch(args: &[OsString], bin: &Path, driver: Driver) -> Option<
         | ["watcher", "--watch-sessions", "--read-existing"]
         | ["watcher", "--watch-file", _]
         | ["watcher", "--watch-file", _, "--read-existing"] => "watch",
-        ["plugin-hook", e] if matches!(*e, "SessionStart" | "PermissionRequest") => "hook",
+        _ if plugin_event == Some("SessionStart") => "launch",
+        _ if plugin_event == Some("PermissionRequest") => "permission",
         ["notify"] | ["notify", _] | ["watcher", "--notify"] | ["watcher", "--notify", _] => {
             "notify"
         }
@@ -1008,18 +1020,6 @@ pub(super) fn dispatch(args: &[OsString], bin: &Path, driver: Driver) -> Option<
     };
     let res = (|| -> io::Result<()> {
         let st = Store::open(driver)?;
-        let mode = if mode == "hook" {
-            if super::registered_hook(bin, a[1]).unwrap_or(true) {
-                return Ok(());
-            }
-            if a[1] == "SessionStart" {
-                "launch"
-            } else {
-                "permission"
-            }
-        } else {
-            mode
-        };
         match mode {
             "start" | "restart" => {
                 if mode == "restart" {
@@ -1097,6 +1097,7 @@ pub(super) fn dispatch(args: &[OsString], bin: &Path, driver: Driver) -> Option<
     })();
     Some(match res {
         Ok(()) => ExitCode::SUCCESS,
+        Err(_) if plugin_event.is_some() => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("Windows runtime: {}", e.kind());
             ExitCode::from(if e.kind() == ErrorKind::InvalidInput {
