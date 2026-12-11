@@ -28,6 +28,8 @@ enum Action {
     },
     /// Collect crate and standard library notices from a fetched Cargo.lock.
     Notices { lock: PathBuf, dest: PathBuf },
+    /// Copy the shared Codex marketplace into a desktop distribution.
+    Marketplace { dest: PathBuf },
     /// Stage pinned portable speech dependencies without executing them.
     #[command(alias = "bundle-portable-voice-libs")]
     Bundle {
@@ -44,6 +46,7 @@ fn main() -> Result<()> {
     match Cli::parse().command {
         Action::Package { output } => package(output),
         Action::Notices { lock, dest } => notices::collect(&lock, &dest),
+        Action::Marketplace { dest } => marketplace(&dest),
         Action::Bundle {
             target,
             output,
@@ -64,6 +67,22 @@ fn write_json(path: &Path, value: &Value) -> Result<()> {
     let mut out = fs::File::create_new(path)?;
     serde_json::to_writer_pretty(&mut out, value)?;
     writeln!(out)?;
+    Ok(())
+}
+
+fn marketplace(dest: &Path) -> Result<()> {
+    for file in [
+        ".agents/plugins/marketplace.json",
+        "plugins/jarvis-line/plugin.json",
+        "plugins/jarvis-line/hooks/hooks.json",
+        "plugins/jarvis-line/hooks/dispatch.sh",
+        "plugins/jarvis-line/hooks/dispatch.ps1",
+        "plugins/jarvis-line/skills/setup/SKILL.md",
+    ] {
+        let path = dest.join(file);
+        fs::create_dir_all(path.parent().context("missing marketplace directory")?)?;
+        fs::copy(root().join(file), path).with_context(|| format!("packaging {file}"))?;
+    }
     Ok(())
 }
 
@@ -131,6 +150,7 @@ fn package(output: Option<PathBuf>) -> Result<()> {
             }),
         )?;
         notices::collect(&app.join("Cargo.lock"), &stage.join("licenses/desktop"))?;
+        marketplace(&stage.join("codex-plugin"))?;
     }
     voice::bundle(&target, &stage, None)?;
     fs::copy(root().join("LICENSE"), stage.join("LICENSE"))?;

@@ -9,6 +9,7 @@
     <Icon Id="JarvisIcon" SourceFile="$(var.AppIcon)" />
     <Property Id="ARPPRODUCTICON" Value="JarvisIcon" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/reitenji/jarvis-line" />
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CostFinalize" Sequence="execute" />
     <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
     <UIRef Id="WixUI_Minimal" />
     <Directory Id="TARGETDIR" Name="SourceDir">

@@ -46,7 +46,7 @@ fn rotated(path: &Path, delete: bool) -> Result<Option<u64>> {
     }
     Ok(Some(m.len()))
 }
-fn sweep(dir: &Path, delete: bool) -> Result<Value> {
+pub(super) fn sweep(dir: &Path, delete: bool) -> Result<Value> {
     let mut counts = json!({"eligible_files":0,"eligible_bytes":0,"removed_files":0,"removed_bytes":0,"skipped_files":0,"error_count":0});
     let mut categories =
         json!({"generated_audio":counts,"runtime_temp":counts,"stale_locks":counts});

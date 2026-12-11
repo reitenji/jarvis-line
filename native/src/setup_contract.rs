@@ -4,43 +4,21 @@ type R<T> = Result<T, String>;
 const TARGETS: [&str; 4] = ["agents", "codex", "claude", "gemini"];
 pub(crate) const MODES: [&str; 3] = ["final_only", "commentary_and_final", "off"];
 pub(crate) const BACKENDS: [&str; 5] = ["kokoro", "system", "macos", "command", "piper"];
-fn letter(c: char) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        #[link(name = "CoreFoundation", kind = "framework")]
-        extern "C" {
-            fn CFCharacterSetGetPredefined(id: i32) -> *const libc::c_void;
-            fn CFCharacterSetIsLongCharacterMember(set: *const libc::c_void, ch: u32) -> u8;
-        }
-        unsafe {
-            CFCharacterSetIsLongCharacterMember(CFCharacterSetGetPredefined(5), c as u32) != 0
-        }
+#[path = "setup_language.rs"]
+mod names;
+pub(crate) use names::language;
+#[cfg(windows)]
+pub(crate) fn valid_quiet_hours(value: &str) -> bool {
+    fn clock(s: &str) -> bool {
+        s.trim().split_once(':').is_some_and(|(h, m)| {
+            h.parse::<u8>().is_ok_and(|hour| hour < 24)
+                && m.parse::<u8>().is_ok_and(|minute| minute < 60)
+        })
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        c.is_alphabetic()
-    }
-}
-pub(crate) fn language(raw: &str) -> R<String> {
-    if raw.chars().any(char::is_control) {
-        return Err("language name is invalid".into());
-    }
-    let s = raw.trim();
-    if s.is_empty() || s.len() <= 3 && s.bytes().all(|b| b.is_ascii_alphabetic()) {
-        return Err("use a full language name, for example \"English\" or \"Turkish\"".into());
-    }
-    if s.chars().count() > 80 {
-        return Err("language name is invalid".into());
-    }
-    if !s.chars().all(|c| letter(c) || " -'\u{2019}()".contains(c)) {
-        return Err("language name contains unsupported characters".into());
-    }
-    Ok(match s.to_lowercase().as_str() {
-        "english" => "English",
-        "turkish" => "Turkish",
-        _ => s,
-    }
-    .into())
+    value.is_empty()
+        || value
+            .split_once('-')
+            .is_some_and(|(a, b)| clock(a) && clock(b))
 }
 pub(crate) fn plan(mut p: Value) -> R<Value> {
     let obj = p.as_object().ok_or("setup plan must be an object")?;
@@ -57,7 +35,20 @@ pub(crate) fn plan(mut p: Value) -> R<Value> {
     ];
     if let Some(k) = obj.keys().find(|k| {
         !bools.contains(&k.as_str())
-            && !(cfg!(windows) && matches!(k.as_str(), "volume_percent" | "final_chime_enabled"))
+            && !(cfg!(windows)
+                && matches!(
+                    k.as_str(),
+                    "volume_percent"
+                        | "chime_volume_percent"
+                        | "final_chime_enabled"
+                        | "speech_enabled"
+                        | "max_spoken_chars"
+                        | "quiet_hours"
+                        | "maintenance"
+                        | "max_queue_size"
+                        | "speak_without_prefix"
+                        | "command_editor"
+                ))
             && ![
                 "version",
                 "language",
@@ -76,17 +67,58 @@ pub(crate) fn plan(mut p: Value) -> R<Value> {
     }
     #[cfg(windows)]
     {
-        if obj
-            .get("volume_percent")
-            .is_some_and(|v| v.as_u64().is_none_or(|n| n > 100))
-        {
-            return Err("volume_percent must be a whole number between 0 and 100".into());
+        if let Some(maintenance) = obj.get("maintenance") {
+            let fields = maintenance
+                .as_object()
+                .ok_or("maintenance must be an object")?;
+            for (key, value) in fields {
+                let valid = match key.as_str() {
+                    "update_check_enabled" | "cleanup_enabled" => value.is_boolean(),
+                    "update_check_interval_hours" => value.as_u64().is_some_and(|n| n > 0),
+                    "cleanup_interval_hours" => matches!(value.as_u64(), Some(24 | 168)),
+                    _ => false,
+                };
+                if !valid {
+                    return Err(format!("Invalid maintenance setting {key}"));
+                }
+            }
+        }
+        for key in ["volume_percent", "chime_volume_percent"] {
+            if obj
+                .get(key)
+                .is_some_and(|v| v.as_u64().is_none_or(|n| n > 100))
+            {
+                return Err(format!("{key} must be a whole number between 0 and 100"));
+            }
+        }
+        for key in [
+            "final_chime_enabled",
+            "speech_enabled",
+            "speak_without_prefix",
+        ] {
+            if obj.get(key).is_some_and(|v| !v.is_boolean()) {
+                return Err(format!("{key} must be boolean"));
+            }
+        }
+        if obj.get("max_spoken_chars").is_some_and(|v| !v.is_u64()) {
+            return Err("max_spoken_chars must be a nonnegative whole number".into());
         }
         if obj
-            .get("final_chime_enabled")
-            .is_some_and(|v| !v.is_boolean())
+            .get("max_queue_size")
+            .is_some_and(|v| v.as_u64().unwrap_or(0) == 0)
         {
-            return Err("final_chime_enabled must be boolean".into());
+            return Err("max_queue_size must be a positive whole number".into());
+        }
+        if obj.get("command_editor").is_some_and(|v| !v.is_string()) {
+            return Err("command_editor must be a string".into());
+        }
+        if obj
+            .get("quiet_hours")
+            .is_some_and(|v| !v.as_str().is_some_and(valid_quiet_hours))
+        {
+            return Err(
+                "quiet_hours must be an empty string or a time range such as 22:00-08:00".into(),
+            );
         }
     }
     p["language"] = language(p["language"].as_str().unwrap_or(""))?.into();

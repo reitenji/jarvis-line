@@ -2,10 +2,12 @@
 
 Jump to [setup](#setup), [agent instructions](#instructions), [voice testing](#tts),
 [status](#status), [diagnosis](#doctor), or [support reports](#support-report).
-Outputs are examples; paths, voices and process IDs will vary.
+Outputs are examples. Paths, voices and process IDs will vary.
 
-Using the Mac DMG? It doesn't add a terminal command to your path. In the
-examples, replace `jarvis-line` with `"/Applications/Jarvis Line.app/Contents/Resources/runtime/bin/jarvis-line"`.
+Use the CLI bundled with your desktop app. On Mac, replace `jarvis-line` with
+`"/Applications/Jarvis Line.app/Contents/Resources/runtime/bin/jarvis-line"`.
+In Windows PowerShell, use `& "$env:LOCALAPPDATA\Programs\Jarvis Line\bin\jarvis-line.exe"`
+for the MSI installation or `.\bin\jarvis-line.exe` from the extracted portable folder.
 
 Examples showing settings under `~/.codex/hooks/` refer to Windows or legacy
 installs; Linux now uses the XDG config directory. See [Configuration](CONFIGURATION.md)
@@ -45,8 +47,9 @@ without downloading a voice.
 
 ### Machine Setup Interface
 
-The following commands are for native apps and automation. Casual users should
-prefer `jarvis-line setup` or the macOS Setup Assistant.
+The following commands are for native apps and automation. For guided setup,
+open **General → Open Setup Assistant** in the [Mac](../apps/macos/JarvisLine/README.md)
+or [Windows](../apps/windows/README.md) desktop app.
 
 Inspect choices for a full language name:
 
@@ -260,8 +263,8 @@ jarvis-line update check
 ```
 
 ```text
-Current version: 1.0.0
-Latest version: 1.0.0
+Current version: 1.1.0
+Latest version: 1.1.0
 Jarvis Line is up to date.
 ```
 
@@ -283,8 +286,9 @@ before Git runs. Replace or clear it before saving other settings.
 Windows checks the official GitHub release for the Windows archive regardless
 of this setting and does not support a repository override.
 `update apply` and `update install` print manual update instructions and exit
-with status 1; neither installs software. Replace the app from the DMG on
-macOS, or stop the runtime and replace the complete archive on Windows/Linux.
+with status 1. To upgrade, stop the runtime and quit the desktop app. Replace
+the app from the DMG on macOS or run the new MSI on Windows. For a portable
+Windows or Linux installation, replace the entire extracted archive.
 
 ## `start`
 
@@ -547,6 +551,9 @@ not spoken-line previews, custom command arguments, or environment values.
 It is never uploaded automatically.
 
 ## `install`
+
+Use this command for direct Codex hooks. If you already use the
+[shared plugin](CODEX-PLUGIN.md), you can skip this step.
 
 ```bash
 jarvis-line install codex

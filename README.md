@@ -6,7 +6,7 @@ Hear when Codex finishes a task or needs your input. Jarvis Line speaks a short 
 
 > “The Windows build is ready. All six desktop tests passed.”
 
-**[Download for Windows x64](https://github.com/reitenji/jarvis-line/releases/download/v1.0.0/JarvisLine-Windows-x64-Setup.msi)** · [Portable ZIP](https://github.com/reitenji/jarvis-line/releases/download/v1.0.0/JarvisLine-windows-x86_64.zip) · [Download for Mac (Apple silicon)](https://github.com/reitenji/jarvis-line/releases/download/v1.0.0/JarvisLine-macOS.dmg)
+**[Download for Windows x64](https://github.com/reitenji/jarvis-line/releases/download/v1.1.0/JarvisLine-Windows-x64-Setup.msi)** · [Portable ZIP](https://github.com/reitenji/jarvis-line/releases/download/v1.1.0/JarvisLine-windows-x86_64.zip) · [Download for Mac (Apple silicon)](https://github.com/reitenji/jarvis-line/releases/download/v1.1.0/JarvisLine-macOS.dmg)
 
 ## A voice that fits your workflow
 
@@ -21,23 +21,25 @@ On Windows, click the icon beside the clock to test your voice, see what’s que
 ## Hear your first update
 
 1. **Open the app.** On Windows, run the MSI or extract the entire portable ZIP and open `JarvisLine.exe`. On Mac, open the DMG and drag Jarvis Line into Applications.
-2. **Pick a voice.** Windows offers to download English Piper on first launch. Review the model license, let the download finish, then play a voice test. On Mac, the Setup Assistant also offers an installed system voice.
-3. **Connect Codex.** Choose **Connect Codex** under **Settings → Advanced** on Windows or in the Mac Setup Assistant. Select **Copy instructions** and paste the block into your project or global `AGENTS.md`. Review and trust the two Jarvis hooks in Codex.
+2. **Pick a voice.** In the Setup Assistant, choose an installed system voice or download English Piper after reviewing the model license. Play a sample to check the volume.
+3. **Connect Codex.** Enable the direct Codex hooks and start listening in the Setup Assistant. Select **Copy instructions** and paste the block into your project or global `AGENTS.md`. Review the two Jarvis commands in Codex under `/hooks` and trust them to enable the connection.
 4. **Try it.** With Jarvis listening, open a new Codex session and ask it to run a test. When its reply includes `Jarvis line: The tests passed.`, you’ll hear “The tests passed.”
 
 ## Downloads and guides
 
 | Platform | Release | Guide |
 | --- | --- | --- |
-| Windows x64 | [Desktop 1.0.0 · MSI and portable ZIP](https://github.com/reitenji/jarvis-line/releases/tag/v1.0.0) | [Windows setup and tray controls](apps/windows/README.md) |
-| macOS on Apple silicon | [v1.0.0 · ad-hoc-signed DMG and checksum](https://github.com/reitenji/jarvis-line/releases/tag/v1.0.0) | [Mac setup, signing and upgrades](apps/macos/JarvisLine/README.md) |
-| Linux x64 or ARM64 | [v1.0.0 · native CLI preview](https://github.com/reitenji/jarvis-line/releases/tag/v1.0.0) | [CLI reference](docs/COMMANDS.md) · [Platform support](docs/SUPPORT-MATRIX.md#platforms) |
+| Windows x64 | [v1.1.0 · MSI and portable ZIP](https://github.com/reitenji/jarvis-line/releases/tag/v1.1.0) | [Windows setup and tray controls](apps/windows/README.md) |
+| macOS on Apple silicon | [v1.1.0 · ad-hoc-signed DMG and checksum](https://github.com/reitenji/jarvis-line/releases/tag/v1.1.0) | [Mac setup, signing and upgrades](apps/macos/JarvisLine/README.md) |
+| Linux x64 or ARM64 | [v1.1.0 · native CLI preview](https://github.com/reitenji/jarvis-line/releases/tag/v1.1.0) | [CLI reference](docs/COMMANDS.md) · [Platform support](docs/SUPPORT-MATRIX.md#platforms) |
 
-### Connecting Codex
+## What’s new in 1.1.0
 
-Codex works with the hooks installed from the app. The optional plugin can connect to an existing local runtime. Use one integration per event to avoid duplicate alerts. [Codex plugin guide](docs/CODEX-PLUGIN.md)
+**Choose when Jarvis speaks.** The [Windows desktop controls](apps/windows/README.md#desktop-controls) now include quiet hours, separate voice and chime volumes, and a limit on how much text Jarvis reads. If you miss an update, open **Reliability Center** to check recent deliveries and recover the queue.
 
-Codex is the supported integration in v1.0.0. The CLI can play a voice test, start the listener or report its status. [Codex instructions](docs/INSTRUCTIONS.md) · [CLI commands](docs/COMMANDS.md)
+**Use the same Codex plugin on Mac and Windows.** Both apps include the [optional plugin](docs/CODEX-PLUGIN.md#install-from-a-desktop-package). If your direct hooks already work, keep them. Use one connection per event to avoid duplicate alerts.
+
+Jarvis Line supports Codex only. [Codex instructions](docs/INSTRUCTIONS.md) · [CLI commands](docs/COMMANDS.md) · [Release notes and checksums](https://github.com/reitenji/jarvis-line/releases/tag/v1.1.0)
 
 ### Connecting Claude Code
 

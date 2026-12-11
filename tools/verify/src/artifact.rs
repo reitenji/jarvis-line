@@ -1,5 +1,30 @@
 use super::*;
 
+pub fn marketplace(dir: &Path) -> Result<()> {
+    let source = Path::new(ROOT);
+    for section in [".agents/plugins/marketplace.json", "plugins/jarvis-line"] {
+        for entry in WalkDir::new(source.join(section)) {
+            let entry = entry?;
+            if entry.file_type().is_dir() {
+                continue;
+            }
+            let name = entry.path().strip_prefix(source)?;
+            let delivered = dir.join(name);
+            ensure!(
+                fs::symlink_metadata(&delivered).is_ok_and(|m| m.is_file()),
+                "missing marketplace file {}",
+                name.display()
+            );
+            ensure!(
+                fs::read(&delivered)? == fs::read(entry.path())?,
+                "marketplace file differs: {}",
+                name.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 fn output(c: &mut Command) -> Result<String> {
     let (ok, out, err) = capture(c, &[], 60)?;
     ensure!(ok, "{:?} {:?}: {err} {out}", c.get_program(), c.get_args());
@@ -25,6 +50,7 @@ pub fn inspect(mount: &Path, plist: &Path) -> Result<()> {
             .arg(&app),
     )?;
     let runtime = app.join("Contents/Resources/runtime");
+    marketplace(&runtime.join("codex-plugin"))?;
     for name in [".jarvis-line-bundled", ".jarvis-line-native-plugin-hook"] {
         ensure!(runtime.join(name).is_file(), "missing {name}");
     }
