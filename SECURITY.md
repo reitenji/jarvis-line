@@ -4,7 +4,7 @@
 
 Security fixes are provided for the latest published GitHub release. Older releases may be asked to upgrade before a report is investigated or a fix is issued.
 
-Jarvis Line is currently beta. Platform and integration maturity is documented
+Platform and integration coverage is documented
 in [docs/SUPPORT-MATRIX.md](docs/SUPPORT-MATRIX.md), and local data/network
 behavior is documented in [PRIVACY.md](PRIVACY.md).
 
