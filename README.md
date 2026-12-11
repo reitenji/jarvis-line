@@ -6,7 +6,7 @@ Hear what your coding agent is doing without switching back to its window. Jarvi
 
 > **Example:** “The tests passed. The branch is ready for review.”
 
-**[Download for Mac (Apple silicon)](https://github.com/reitenji/jarvis-line/releases/download/v0.1.1/JarvisLine-macOS.dmg)** · [Release and SHA-256 checksum](https://github.com/reitenji/jarvis-line/releases/tag/v0.1.1)
+**[Download for Mac (Apple silicon)](https://github.com/reitenji/jarvis-line/releases/download/v0.1.2/JarvisLine-macOS.dmg)** · [Release and SHA-256 checksum](https://github.com/reitenji/jarvis-line/releases/tag/v0.1.2)
 
 ## Quick start
 
@@ -23,7 +23,7 @@ Hear what your coding agent is doing without switching back to its window. Jarvi
 | Codex on macOS | Start with the steps above. The [Codex plugin](docs/CODEX-PLUGIN.md) is optional; don't register it alongside a working hook for the same event. |
 | Claude, Gemini or another agent | Use the [instruction guide](docs/INSTRUCTIONS.md) and [event protocol](docs/EVENT-PROTOCOL.md). Instructions define what to say; an adapter must deliver the event. |
 | Terminal | Use the [CLI reference](docs/COMMANDS.md). With the CLI on your path, `jarvis-line setup --default` applies non-interactive defaults. |
-| Windows or Linux | Download the native CLI preview from the [release assets](https://github.com/reitenji/jarvis-line/releases/tag/v0.1.1). See [platform support](docs/SUPPORT-MATRIX.md#platforms) for testing details. |
+| Windows or Linux | Download the native CLI preview from the [release assets](https://github.com/reitenji/jarvis-line/releases/tag/v0.1.2). See [platform support](docs/SUPPORT-MATRIX.md#platforms) for testing details. |
 
 ## Guides
 
