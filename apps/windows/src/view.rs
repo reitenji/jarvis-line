@@ -5,7 +5,12 @@ use std::fmt;
 #[derive(Copy, Clone)]
 pub struct Locale(bool);
 impl Locale {
-    pub fn system() -> Self {
+    pub fn system(preference: Option<&str>) -> Self {
+        match preference {
+            Some("en") => return Self(false),
+            Some("tr") => return Self(true),
+            _ => {}
+        }
         #[link(name = "kernel32")]
         extern "system" {
             fn GetUserDefaultUILanguage() -> u16;

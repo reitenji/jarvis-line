@@ -13,10 +13,31 @@ use view::{choices, selection, Choice, Locale, View};
 enum Action {
     Refresh,
     Save(Settings, bool),
+    FirstRunPiper(Settings, bool),
     Listen(bool),
     Hook(bool),
     Test(String),
     Copy(String),
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct Preferences {
+    ui_language: Option<String>,
+    first_run_piper: bool,
+}
+
+impl Preferences {
+    fn load() -> Self {
+        std::env::current_exe()
+            .ok()
+            .and_then(|mut path| {
+                path.set_file_name("desktop.json");
+                let contents = std::fs::read(path).ok()?;
+                serde_json::from_slice(&contents).ok()
+            })
+            .unwrap_or_default()
+    }
 }
 
 struct Reply {
@@ -28,6 +49,7 @@ struct Reply {
 struct App {
     ui: View,
     lang: Locale,
+    offer_piper: Cell<bool>,
     runtime: Runtime,
     state: RefCell<Option<Snapshot>>,
     busy: Cell<bool>,
@@ -46,7 +68,7 @@ impl App {
         }
         self.enable();
         self.ui.message.set_text(match &action {
-            Action::Save(_, true) => self.line(
+            Action::Save(_, true) | Action::FirstRunPiper(_, true) => self.line(
                 "Downloading and verifying the voice…",
                 "Ses modeli indiriliyor ve doğrulanıyor…",
             ),
@@ -60,6 +82,10 @@ impl App {
             let result = match &action {
                 Action::Refresh => Ok(None),
                 Action::Save(s, consent) => runtime.save(s, *consent).map(|_| None),
+                Action::FirstRunPiper(s, consent) => runtime
+                    .save(s, *consent)
+                    .and_then(|_| runtime.listen(true))
+                    .map(|_| None),
                 Action::Listen(start) => runtime.listen(*start).map(|_| None),
                 Action::Hook(on) => runtime.connect(*on).map(|_| None),
                 Action::Test(lang) => runtime.test_voice(lang).map(|_| None),
@@ -150,6 +176,8 @@ impl App {
         if apply_form || self.state.borrow().is_none() {
             let lang = if s.inspect.config_exists {
                 &cfg.line_language
+            } else if self.offer_piper.get() {
+                "English"
             } else {
                 self.line("English", "Turkish")
             };
@@ -168,7 +196,12 @@ impl App {
                     .collect(),
                 lang,
             );
-            self.load_voice_choices(&s, lang, &cfg.tts);
+            let first_voice = if self.offer_piper.get() && !s.inspect.config_exists {
+                "piper"
+            } else {
+                &cfg.tts
+            };
+            self.load_voice_choices(&s, lang, first_voice);
             choices(
                 &self.ui.mode,
                 ["final_only", "commentary_and_final", "off"]
@@ -226,7 +259,8 @@ impl App {
             match update {
                 Ok(s) => {
                     let apply = matches!(reply.action, Action::Refresh)
-                        || (matches!(reply.action, Action::Save(_, _)) && result.is_ok());
+                        || (matches!(reply.action, Action::Save(..) | Action::FirstRunPiper(..))
+                            && result.is_ok());
                     self.replace(s, apply);
                 }
                 Err(e) => {
@@ -248,6 +282,19 @@ impl App {
         }
         self.busy.set(false);
         self.enable();
+        if result.is_ok()
+            && matches!(reply.action, Action::Refresh)
+            && self.offer_piper.replace(false)
+            && self
+                .state
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| !s.inspect.config_exists)
+            && selection(&self.ui.voice).as_deref() == Some("piper")
+        {
+            self.save(true);
+            return;
+        }
         match result {
             Err(e) => {
                 self.ui.message.set_text(self.line(
@@ -274,6 +321,10 @@ impl App {
                     "Ayarlar ve durum güncellendi.",
                 ),
                 Action::Save(..) => self.line("Settings saved.", "Ayarlar kaydedildi."),
+                Action::FirstRunPiper(..) => self.line(
+                    "Piper is ready. Listening started.",
+                    "Piper hazır. Oturum takibi başlatıldı.",
+                ),
                 Action::Listen(true) => {
                     self.line("Listening started.", "Oturum takibi başlatıldı.")
                 }
@@ -294,7 +345,7 @@ impl App {
         }
     }
 
-    fn save(&self) {
+    fn save(&self, first_run: bool) {
         let Some(settings) = self.values() else {
             return;
         };
@@ -328,10 +379,18 @@ impl App {
                 },
             );
             if answer != nwg::MessageChoice::Yes {
+                self.ui.message.set_text(self.line(
+                    "Select Save settings when you are ready to install the voice.",
+                    "Sesi kurmak istediğinde Ayarları kaydet’i seç.",
+                ));
                 return;
             }
         }
-        self.launch(Action::Save(settings, download));
+        self.launch(if first_run {
+            Action::FirstRunPiper(settings, download)
+        } else {
+            Action::Save(settings, download)
+        });
     }
 
     fn event(&self, evt: nwg::Event, data: nwg::EventData, h: nwg::ControlHandle) {
@@ -368,7 +427,7 @@ impl App {
             OnComboxBoxSelection => self.enable(),
             OnButtonClick if h == u.attention => self.enable(),
             OnButtonClick if h == u.refresh => self.launch(Action::Refresh),
-            OnButtonClick if h == u.save => self.save(),
+            OnButtonClick if h == u.save => self.save(false),
             OnButtonClick => {
                 let action = {
                     let state = self.state.borrow();
@@ -402,11 +461,13 @@ fn start() -> Result<(), String> {
         nwg::set_dpi_awareness()
     };
     nwg::init().map_err(|e| e.to_string())?;
-    let lang = Locale::system();
+    let preferences = Preferences::load();
+    let lang = Locale::system(preferences.ui_language.as_deref());
     let (tx, rx) = channel();
     let app = Rc::new(App {
         ui: View::new(lang).map_err(|e| e.to_string())?,
         lang,
+        offer_piper: Cell::new(preferences.first_run_piper),
         runtime: Runtime::bundled()?,
         state: RefCell::new(None),
         busy: Cell::new(false),
