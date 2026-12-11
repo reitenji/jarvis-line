@@ -61,6 +61,215 @@ fn silent_config() -> Value {
         "command_env":{"JL_WINDOWS_TEST_ARGS":"[\"sink\"]"}, "warm_tts":false,"speak_mode":"both","final_chime_enabled":false,
         "attention_enabled":true,"audio_worker_idle_exit_seconds":3})
 }
+
+fn claude_event(root: &Path, event: &str, payload: Value) {
+    use std::{io::Write, process::Stdio};
+    let mut command = fixture_command(root, &["claude-hook", event]);
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(payload.to_string().as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
+fn claude_hooks_ignore_untrusted_and_non_opted_in_payloads() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let stop = json!({"hook_event_name":"Stop","session_id":"alpha","last_assistant_message":"Jarvis line: ignored"});
+    fs::write(root.join("config"), silent_config().to_string()).unwrap();
+    claude_event(root, "Stop", stop.clone());
+    claude_event(
+        root,
+        "SessionStart",
+        json!({"hook_event_name":"SessionStart","session_id":"alpha"}),
+    );
+    let mut cfg = silent_config();
+    cfg["integration_claude_enabled"] = true.into();
+    fs::write(root.join("config"), cfg.to_string()).unwrap();
+    claude_event(root, "PermissionRequest", stop.clone());
+    claude_event(
+        root,
+        "Stop",
+        json!({"session_id":"../escape","hook_event_name":"Stop","last_assistant_message":"Jarvis line: ignore"}),
+    );
+    claude_event(
+        root,
+        "Stop",
+        json!({"session_id":"alpha","agent_id":"child","hook_event_name":"Stop","last_assistant_message":"Jarvis line: ignore"}),
+    );
+    assert!(!root.join(".codex/hooks/.jarvis_line_state.json").exists());
+    assert!(!root.join("sink").exists());
+}
+
+#[test]
+fn claude_permission_delivery_respects_global_and_source_mutes() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let dir = root.join(".codex/hooks");
+    fs::create_dir_all(&dir).unwrap();
+    let _stop = StopOnDrop(fixture_command(root, &["stop"]));
+    let event = json!({"session_id":"alpha","hook_event_name":"PermissionRequest","tool_name":"Bash",
+        "tool_input":{"command":"git push private-project-name"}});
+    let mut cfg = silent_config();
+    cfg["integration_claude_enabled"] = true.into();
+    cfg["integration_claude_speak_mode"] = "commentary_and_final".into();
+    for (k, v) in [
+        ("speech_enabled", json!(false)),
+        ("speak_mode", json!("off")),
+        ("integration_claude_speak_mode", json!("off")),
+        ("attention_enabled", json!(false)),
+    ] {
+        let mut muted = cfg.clone();
+        muted[k] = v;
+        fs::write(root.join("config"), muted.to_string()).unwrap();
+        claude_event(root, "PermissionRequest", event.clone());
+        assert!(!root.join("sink").exists(), "{k}");
+        assert!(
+            !fs::read_to_string(dir.join("jarvis_line_watcher.log"))
+                .unwrap_or_default()
+                .contains("queued-audio"),
+            "{k}"
+        );
+    }
+    fs::write(root.join("config"), cfg.to_string()).unwrap();
+    claude_event(root, "PermissionRequest", event);
+    let until = Instant::now() + Duration::from_secs(12);
+    let spoken = loop {
+        if let Ok(lines) = fs::read_to_string(root.join("sink")) {
+            if !lines.trim().is_empty() {
+                break lines;
+            }
+        }
+        assert!(Instant::now() < until, "missing permission notification");
+        std::thread::sleep(Duration::from_millis(30));
+    };
+    assert_eq!(spoken.lines().count(), 1);
+    assert!(!spoken.contains("private-project-name"));
+}
+
+#[test]
+fn disabled_codex_does_not_start_the_watcher_for_hooks() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(
+        root.join("config"),
+        json!({"integration_codex_enabled":false,"integration_claude_enabled":true}).to_string(),
+    )
+    .unwrap();
+    for args in [
+        &["session-start"][..],
+        &["plugin-hook", "SessionStart"],
+        &["permission-request"],
+    ] {
+        captured(root, args);
+    }
+    assert!(!root.join(".codex").exists());
+}
+
+#[test]
+fn claude_and_codex_live_sessions_obey_independent_modes_and_subagents() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let _stop = StopOnDrop(fixture_command(root, &["stop"]));
+    let mut cfg = silent_config();
+    cfg["speak_mode"] = "final_only".into();
+    cfg["integration_claude_enabled"] = true.into();
+    cfg["integration_claude_speak_mode"] = "commentary_and_final".into();
+    cfg["integration_claude_subagents"] = true.into();
+    cfg["integration_codex_subagents"] = false.into();
+    fs::write(root.join("config"), cfg.to_string()).unwrap();
+    let project = root.join(".claude/projects/project");
+    fs::create_dir_all(project.join("alpha/subagents")).unwrap();
+    let codex = root.join(".codex/sessions");
+    fs::create_dir_all(&codex).unwrap();
+    let main = project.join("alpha.jsonl");
+    let child = project.join("alpha/subagents/agent-child.jsonl");
+    let fork = codex.join("rollout-00000000-0000-4000-8000-000000000001.jsonl");
+    let parent = codex.join("rollout-00000000-0000-4000-8000-000000000002.jsonl");
+    for p in [&main, &child, &fork, &parent] {
+        fs::write(p, "").unwrap();
+    }
+    let log = root.join(".codex/hooks/jarvis_line_watcher.log");
+    let sink = root.join("sink");
+    let wait_for = |path: &Path, needle: &str, count: usize| {
+        let until = Instant::now() + Duration::from_secs(16);
+        while fs::read_to_string(path)
+            .unwrap_or_default()
+            .matches(needle)
+            .count()
+            < count
+        {
+            assert!(
+                Instant::now() < until,
+                "timeout waiting for {needle}, sink {:?}, log {:?}",
+                fs::read_to_string(&sink),
+                fs::read_to_string(&log)
+            );
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    };
+    claude_event(
+        root,
+        "SessionStart",
+        json!({"hook_event_name":"SessionStart","session_id":"alpha"}),
+    );
+    wait_for(&log, "watch-add ", 4);
+    let assistant = |text: &str, reason: &str, side: bool| json!({"type":"assistant","isSidechain":side,"message":{"role":"assistant","model":"claude","stop_reason":reason,"content":[{"type":"text","text":format!("Jarvis line: {text}")}]}});
+    let codex_line = |text: &str, phase: &str| json!({"type":"response_item","payload":{"role":"assistant","type":"message","phase":phase,"content":[{"type":"output_text","text":format!("Jarvis line: {text}")}]}});
+    fs::write(
+        &main,
+        format!("{}\n", assistant("progress", "tool_use", false)),
+    )
+    .unwrap();
+    wait_for(&sink, "progress", 1);
+    fs::write(
+        &child,
+        format!("{}\n", assistant("delegated", "end_turn", true)),
+    )
+    .unwrap();
+    wait_for(&sink, "delegated", 1);
+    let meta = json!({"type":"session_meta","payload":{"id":"child","source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent"}}}}});
+    fs::write(
+        &fork,
+        format!("{meta}\n{}\n", codex_line("muted fork", "final_answer")),
+    )
+    .unwrap();
+    fs::write(
+        &parent,
+        format!(
+            "{}\n{}\n",
+            codex_line("muted commentary", "commentary"),
+            codex_line("codex completion", "final_answer")
+        ),
+    )
+    .unwrap();
+    wait_for(&sink, "codex completion", 1);
+    let mut f = fs::OpenOptions::new().append(true).open(&main).unwrap();
+    use std::io::Write;
+    writeln!(f, "{}", assistant("claude completion", "end_turn", false)).unwrap();
+    wait_for(&sink, "claude completion", 1);
+    let stop = json!({"hook_event_name":"Stop","session_id":"alpha","last_assistant_message":"Jarvis line: claude completion"});
+    claude_event(root, "Stop", stop);
+    claude_event(
+        root,
+        "Stop",
+        json!({"hook_event_name":"Stop","session_id":"beta","last_assistant_message":"Jarvis line: hook delivery"}),
+    );
+    wait_for(&sink, "hook delivery", 1);
+    let spoken = fs::read_to_string(&sink).unwrap();
+    assert_eq!(spoken.matches("claude completion").count(), 1, "{spoken}");
+    assert!(!spoken.contains("muted"), "{spoken}");
+}
 #[test]
 fn retention_on_adapter_write() {
     // The harness uses the Windows store even on Unix; also exercise the native Unix store.

@@ -44,7 +44,7 @@ fn trim(s: &str, cfg: &Value) -> String {
 fn reviewer(s: &str) -> bool {
     matches!(s, "user" | "auto_review" | "guardian_subagent")
 }
-fn token(v: &Value) -> Option<String> {
+pub(super) fn token(v: &Value) -> Option<String> {
     let s: String = norm(v.as_str()?).chars().take(1024).collect();
     (!s.is_empty()).then(|| digest(&[&s], 20))
 }
@@ -92,7 +92,7 @@ fn marked(body: &str, cfg: &Value) -> Option<String> {
     }
     None
 }
-fn select(body: &str, cfg: &Value) -> Option<String> {
+pub(super) fn select(body: &str, cfg: &Value) -> Option<String> {
     if let Some(line) = marked(body, cfg) {
         return Some(line);
     }
@@ -253,7 +253,16 @@ pub(super) fn fresh(event: &Value, cutoff: i64) -> bool {
         (h * 3600 + m * 60) * if tail.starts_with('-') { -1 } else { 1 }
     };
     let sec = unsafe { libc::timegm(&mut tm) } as i64;
-    (sec - offset) * 1000 >= cutoff
+    let millis = rest.strip_prefix('.').map_or(0, |digits| {
+        digits
+            .bytes()
+            .take(3)
+            .take_while(u8::is_ascii_digit)
+            .zip([100, 10, 1])
+            .map(|(c, place)| i64::from(c - b'0') * place)
+            .sum()
+    });
+    (sec - offset) * 1000 + millis >= cutoff
 }
 fn quiet(cfg: &Value) -> bool {
     let t = (now() / 1000) as libc::time_t;
@@ -470,7 +479,19 @@ pub(super) fn admit_record(
     cfg: &Value,
     mark: &str,
 ) -> io::Result<bool> {
-    finish(store, bin, s, key, a, cfg, Some(mark))
+    finish(store, bin, s, key, a, cfg, Some((mark, false)))
+}
+
+pub(super) fn admit_child_record(
+    store: &Store,
+    bin: &Path,
+    s: &mut Value,
+    key: &str,
+    a: Action,
+    cfg: &Value,
+    mark: &str,
+) -> io::Result<bool> {
+    finish(store, bin, s, key, a, cfg, Some((mark, true)))
 }
 
 pub(super) fn admit(
@@ -490,7 +511,7 @@ fn finish(
     key: &str,
     a: Action,
     cfg: &Value,
-    mark: Option<&str>,
+    mark: Option<(&str, bool)>,
 ) -> io::Result<bool> {
     if stopped(s) {
         return Ok(false);
@@ -514,8 +535,20 @@ fn publish(
     key: &str,
     a: Action,
     cfg: &Value,
-    mark: Option<&str>,
+    mark: Option<(&str, bool)>,
 ) -> io::Result<bool> {
+    use jarvis_line_native::integrations;
+    let child = mark.is_some_and(|(_, child)| child);
+    let mark = mark.map(|(name, _)| name);
+    let source = integrations::source_of_key(key);
+    if matches!(a, Action::Speak { .. })
+        && source.is_some_and(|src| {
+            !integrations::enabled(cfg, src)
+                || ((child || key.contains("/agent:")) && !integrations::subagents(cfg, src))
+        })
+    {
+        return Ok(false);
+    }
     let ts = now();
     let (phase, line, kind, token) = match a {
         Action::Reviewer(r) => {
@@ -589,7 +622,13 @@ fn publish(
         cache["updated_ts_ms"] = ts.into();
         store.save(LATEST, &cache)?;
     }
-    let mode = text(cfg, "speak_mode").trim().to_ascii_lowercase();
+    let mode = source
+        .map_or_else(
+            || text(cfg, "speak_mode"),
+            |src| integrations::speech_mode(cfg, src),
+        )
+        .trim()
+        .to_ascii_lowercase();
     let trace_job = json!({"session_key":key,"phase":if matches!(phase.as_str(),"commentary"|"final"|"final_answer"|"attention"){&phase}else{"unknown"},"attention_type":kind});
     if cfg["speech_enabled"] == false
         || quiet(cfg)
@@ -647,6 +686,9 @@ fn publish(
         return Ok(false);
     }
     let mut job = json!({"message_id":id,"session_key":key,"phase":phase,"jarvis_line":line,"enqueued_ts_ms":ts});
+    if child {
+        job["subagent"] = true.into();
+    }
     if let Some(k) = kind {
         if let ("input_required", Some(token)) = (k, token.as_deref()) {
             let inputs = &mut s["__watch_inputs__"];
@@ -692,6 +734,39 @@ fn publish(
     );
     Ok(true)
 }
+fn codex_hook_allowed(store: &Store, cfg: &Value, key: &str, payload: &Value) -> io::Result<bool> {
+    use jarvis_line_native::integrations;
+    if !integrations::enabled(cfg, "codex") {
+        return Ok(false);
+    }
+    if integrations::subagents(cfg, "codex") {
+        return Ok(true);
+    }
+    if !payload["agent_id"].is_null()
+        || payload["source"]
+            .get("subagent")
+            .is_some_and(|v| !v.is_null())
+    {
+        return Ok(false);
+    }
+    let Some(id) = key.strip_prefix("codex:") else {
+        return Ok(true);
+    };
+    let state = store.state()?;
+    for path in candidates(store, &state, Some(id))
+        .into_iter()
+        .filter(|p| session_key(p) == key)
+        .take(2)
+    {
+        if read_file(&path)
+            .and_then(|mut f| integrations::CodexOrigin::child_header(&mut f))
+            .unwrap_or(false)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
 pub(super) fn permission(store: &Store, bin: &Path, p: &Value) -> io::Result<()> {
     let id = text(p, "session_id");
     if p["hook_event_name"] != "PermissionRequest" || !safe_id(id) {
@@ -702,6 +777,9 @@ pub(super) fn permission(store: &Store, bin: &Path, p: &Value) -> io::Result<()>
         return Ok(());
     }
     let key = format!("codex:{id}");
+    if !codex_hook_allowed(store, &cfg, &key, p)? {
+        return Ok(());
+    }
     let s = store.state()?;
     let cached = &s["__approval_contexts__"][&key];
     let mut r = [
@@ -900,6 +978,9 @@ pub(super) fn notify(store: &Store, bin: &Path, v: &Value) -> io::Result<()> {
         return Ok(());
     };
     let cfg = store.config()?;
+    if !codex_hook_allowed(store, &cfg, &key, v)? {
+        return Ok(());
+    }
     let mut parts = Vec::new();
     for k in [
         "last-assistant-message",

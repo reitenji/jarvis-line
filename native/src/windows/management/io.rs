@@ -39,7 +39,7 @@ pub fn system_dir() -> R<PathBuf> {
     validate(&p)?;
     Ok(p)
 }
-fn validate(p: &Path) -> R<()> {
+pub(super) fn validate(p: &Path) -> R<()> {
     if !p.is_absolute()||!p.components().next().is_some_and(|c|matches!(c,Component::Prefix(x) if matches!(x.kind(),Prefix::Disk(_)|Prefix::VerbatimDisk(_)))){return Err("Expected a local, absolute drive path".into())}
     for c in p.components() {
         match c {

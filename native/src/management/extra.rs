@@ -93,19 +93,21 @@ fn profiles(h: &Path, op: &str, name: Option<&str>) -> R<i32> {
 
 fn init(args: &[&str], bin: &Path, default_only: bool) -> R<i32> {
     let mut lang = None;
-    let mut target = "agents";
+    let mut target = None;
     let mut path = None;
     let (mut codex, mut test, mut write, mut skip, mut apply) = (false, false, false, false, false);
+    let mut claude = false;
     let mut iter = args.iter().copied();
     while let Some(s) = iter.next() {
         match s {
             "--test" => test = true,
             "--codex" if !default_only => codex = true,
+            "--claude" if !default_only => claude = true,
             "--write-instructions" if !default_only => write = true,
             "--no-instructions" if !default_only => skip = true,
             "--apply-tts" if !default_only => apply = true,
             "--language" if !default_only => lang = Some(iter.next().ok_or("missing language")?),
-            "--target" if !default_only => target = iter.next().ok_or("missing target")?,
+            "--target" if !default_only => target = Some(iter.next().ok_or("missing target")?),
             "--path" if !default_only => path = Some(iter.next().ok_or("missing path")?),
             _ => return Err("unsupported setup option".into()),
         }
@@ -113,6 +115,7 @@ fn init(args: &[&str], bin: &Path, default_only: bool) -> R<i32> {
     let h = storage::home()?;
     let cfg = super::load_config()?;
     let language = lang.or(cfg["line_language"].as_str()).unwrap_or("English");
+    let target = target.unwrap_or(if claude { "claude" } else { "agents" });
     let mut args: Vec<OsString> = [target, "--language", language]
         .into_iter()
         .map(Into::into)
@@ -130,7 +133,10 @@ fn init(args: &[&str], bin: &Path, default_only: bool) -> R<i32> {
         super::patch_config(&json!({"tts":engine,"line_language":language}))?;
     }
     if codex {
-        super::hooks::edit(&h, bin, true)?;
+        super::hooks::connect(&h, bin, true)?;
+    }
+    if claude {
+        super::claude::edit(&h, bin, true)?;
     }
     if !default_only && !skip {
         if apply {
@@ -223,6 +229,12 @@ fn wizard(bin: &Path, test: bool) -> R<i32> {
         p["install_codex_hook"] = prompt("Install or refresh the Codex hooks? Type yes", "no")?
             .eq_ignore_ascii_case("yes")
             .into();
+    }
+    if target == "claude" {
+        p["install_claude_hook"] =
+            prompt("Install or refresh the Claude Code hooks? Type yes", "no")?
+                .eq_ignore_ascii_case("yes")
+                .into();
     }
     if !prompt(
         &format!("Apply {lang}, {tts}, {mode} for {target}? Type yes"),

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Connect Claude Code independently of Codex. On supported platforms Jarvis Line can speak replies, questions and permission requests after you opt in.
+
 ## 1.1.0 - 2026-12-12
 
 - The Mac DMG, Windows installer and Windows portable ZIP include the same local Codex plugin marketplace. Both desktop apps can copy an installation command for their own package. On Windows, the plugin forwards session starts and permission requests to the local Jarvis runtime and defers to existing Jarvis hook registrations.

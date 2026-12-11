@@ -182,6 +182,13 @@ fn codex(h: &Path) -> Option<PathBuf> {
             .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     })
 }
+pub(super) fn connect(h: &Path, bin: &Path, add: bool) -> R<usize> {
+    let count = edit(h, bin, add)?;
+    if jarvis_line_native::integrations::enabled(&super::load_config()?, "codex") != add {
+        super::patch_config(&json!({"integration_codex_enabled":add}))?;
+    }
+    Ok(count)
+}
 pub(super) fn edit(h: &Path, bin: &Path, add: bool) -> R<usize> {
     let Some((dir, _)) = Dir::home(h)?.dir(".codex", add)? else {
         return Ok(0);

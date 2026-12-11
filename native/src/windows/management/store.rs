@@ -193,6 +193,7 @@ impl Paths {
         out.as_object_mut()
             .unwrap()
             .extend(edits.as_object().unwrap().clone());
+        jarvis_line_native::integrations::stamp_activation(&raw, &mut out, super::runtime::now());
         crate::update_settings::validate_repo_setting(&out)?;
         let tracked = super::uninstall_data::settings_owner(self, path.as_deref());
         let mut backed = false;

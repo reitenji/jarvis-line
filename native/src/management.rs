@@ -1,3 +1,5 @@
+#[path = "management/claude.rs"]
+mod claude;
 #[path = "management/extra.rs"]
 mod extra;
 #[path = "management/fs.rs"]
@@ -242,6 +244,22 @@ pub fn run(args: &[OsString], bin_dir: &Path) -> Option<ExitCode> {
         .map(|s| s.to_str())
         .collect::<Option<Vec<_>>>()?;
     let result = match &words[..] {
+        ["integrations", "get", "--json"] | ["integrations", "patch", "--stdin", "--json"] => {
+            (|| {
+                let h = storage::home()?;
+                if words[1] == "patch" {
+                    let data: Value =
+                        serde_json::from_slice(&input(65536)?).map_err(|e| e.to_string())?;
+                    patch_config(&jarvis_line_native::integrations::patch(&data)?)?;
+                }
+                show(&jarvis_line_native::integrations::snapshot(
+                    &load_config()?,
+                    hooks::installed(&h, bin_dir).unwrap_or(false),
+                    claude::installed(&h, bin_dir).unwrap_or(false),
+                ));
+                Ok(0)
+            })()
+        }
         ["config", rest @ ..] => config(rest).or_else(|| extra::run(&words, bin_dir))?,
         ["setup", "inspect", flags @ ..] => {
             let lang = match *flags {
@@ -291,11 +309,20 @@ pub fn run(args: &[OsString], bin_dir: &Path) -> Option<ExitCode> {
             storage::home().and_then(|h| health::runtime(&h, bin_dir, mode, true))
         }
         [op @ ("install" | "uninstall"), "codex"] => (|| {
-            let count = hooks::edit(&storage::home()?, bin_dir, *op == "install")?;
+            let count = hooks::connect(&storage::home()?, bin_dir, *op == "install")?;
             if *op == "install" {
                 println!("Installed or refreshed Codex SessionStart and PermissionRequest hooks.")
             } else {
                 println!("Removed {count} Codex hook(s).")
+            }
+            Ok(0)
+        })(),
+        [op @ ("install" | "uninstall"), "claude"] => (|| {
+            let count = claude::edit(&storage::home()?, bin_dir, *op == "install")?;
+            if *op == "install" {
+                println!("Installed or refreshed Claude Code SessionStart, Stop and PermissionRequest hooks.")
+            } else {
+                println!("Removed {count} Claude Code hook(s).")
             }
             Ok(0)
         })(),

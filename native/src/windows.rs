@@ -3,6 +3,8 @@
 #[path = "windows/management/agent.rs"]
 mod agent;
 mod auxiliary;
+#[path = "windows/management/claude.rs"]
+mod claude;
 #[path = "windows/management/commands.rs"]
 mod commands;
 #[path = "setup_contract.rs"]

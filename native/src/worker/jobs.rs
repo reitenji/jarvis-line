@@ -156,7 +156,26 @@ pub(super) fn cancelled(queue: &Value, job: &Value, now: i64) -> bool {
     timestamp(&queue["attention_cancellations"][key]).is_ok_and(|ts| ts >= now - STALE_MS)
 }
 
+pub(super) fn policy_for_job(cfg: &Value, job: &Value) -> Result<(), &'static str> {
+    use jarvis_line_native::integrations;
+    let key = field(job, "session_key");
+    let phase = field(job, "phase");
+    if let Some(src) = integrations::source_of_key(key) {
+        if !integrations::enabled(cfg, src)
+            || ((job["subagent"] == true || key.contains("/agent:"))
+                && !integrations::subagents(cfg, src))
+        {
+            return Err("speak_mode");
+        }
+        policy_mode(cfg, phase, integrations::speech_mode(cfg, src))
+    } else {
+        policy(cfg, phase)
+    }
+}
 pub(super) fn policy(cfg: &Value, phase: &str) -> Result<(), &'static str> {
+    policy_mode(cfg, phase, field(cfg, "speak_mode"))
+}
+fn policy_mode(cfg: &Value, phase: &str, mode: &str) -> Result<(), &'static str> {
     if cfg["speech_enabled"] == false {
         return Err("speech_disabled");
     }
@@ -164,7 +183,7 @@ pub(super) fn policy(cfg: &Value, phase: &str) -> Result<(), &'static str> {
     if p == 2 && cfg["attention_enabled"] != true {
         return Err("attention_disabled");
     }
-    let mode = field(cfg, "speak_mode").trim().to_ascii_lowercase();
+    let mode = mode.trim().to_ascii_lowercase();
     let allowed = match mode.as_str() {
         "off" | "silent" | "disabled" => false,
         _ if p == 2 => true,

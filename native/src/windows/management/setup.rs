@@ -286,6 +286,9 @@ fn perform(p: &Paths, bin: &Path, plan: &Value, steps: &mut Vec<Value>) -> R<()>
     if plan["install_codex_hook"] == true {
         step(steps, "codex_hook", hooks::edit(p, bin, true))?;
     }
+    if plan["install_claude_hook"] == true {
+        step(steps, "claude_hook", super::claude::install(p, bin))?;
+    }
     let start = plan["start_runtime"] == true;
     if start {
         step(steps, "runtime", lifecycle(bin, "start"))?;

@@ -1,7 +1,8 @@
 # Jarvis Line event protocol
 
 Codex is the supported integration. Its session watcher and hooks deliver updates
-automatically. The optional `emit` command accepts versioned events from local
+automatically. Claude Code has the same automatic delivery on macOS and Linux
+([guide](CLAUDE-CODE.md)), with session keys in the `claude` source. The optional `emit` command accepts versioned events from local
 scripts for the same queue and speech runtime. Protocol version `1` supports
 status updates and opt-in attention alerts.
 
