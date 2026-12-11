@@ -55,7 +55,7 @@ fn trace(p: &Paths) -> R<Vec<Value>> {
         else {
             continue;
         };
-        let hash = format!("{:x}", Sha256::digest(id.as_bytes()))[..12].to_owned();
+        let hash = hex::encode(Sha256::digest(id.as_bytes()))[..12].to_owned();
         let ts = v["ts_ms"].as_i64().unwrap_or_default();
         let rec = grouped.entry(hash.clone()).or_insert_with(
             || json!({"message_id":hash,"session_id":"","phase":"unknown","received_ts_ms":ts}),

@@ -137,7 +137,7 @@ fn identity(meta: &std::fs::Metadata, digest: &str) -> String {
 }
 fn digest(b: &[u8]) -> R<String> {
     use sha2::{Digest, Sha256};
-    Ok(format!("{:x}", Sha256::digest(b)))
+    Ok(hex::encode(Sha256::digest(b)))
 }
 pub(super) fn file_id(d: &Dir, n: &str) -> R<Option<String>> {
     d.read(n)?

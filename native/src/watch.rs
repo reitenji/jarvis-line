@@ -24,7 +24,7 @@ const WINDOW: i64 = 8 * 3600 * 1000;
 
 pub(crate) fn digest(parts: &[&str], chars: usize) -> String {
     use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(parts.join("\0").as_bytes()))[..chars.min(64)].into()
+    hex::encode(Sha256::digest(parts.join("\0").as_bytes()))[..chars.min(64)].into()
 }
 
 fn live(record: &Value) -> bool {

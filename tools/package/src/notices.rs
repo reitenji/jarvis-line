@@ -15,7 +15,7 @@ const REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
 mod tests;
 
 pub fn collect(lock: &Path, dest: &Path) -> Result<()> {
-    let lock: toml::Value = fs::read_to_string(lock)?.parse()?;
+    let lock: toml::Table = fs::read_to_string(lock)?.parse()?;
     let packages = lock
         .get("package")
         .and_then(|v| v.as_array())
@@ -97,7 +97,7 @@ fn copy_crate(pkg: &toml::Value, cache: &Path, dest: &Path) -> Result<Value> {
     for entry in fs::read_dir(cache)? {
         let archive = entry?.path().join(format!("{tag}.crate"));
         match fs::read(&archive) {
-            Ok(bytes) if format!("{:x}", Sha256::digest(&bytes)) == checksum => {
+            Ok(bytes) if hex::encode(Sha256::digest(&bytes)) == checksum => {
                 data = Some(bytes);
                 break;
             }
@@ -120,7 +120,7 @@ fn copy_crate(pkg: &toml::Value, cache: &Path, dest: &Path) -> Result<Value> {
             );
             let mut text = String::new();
             entry.read_to_string(&mut text)?;
-            manifest = Some(text.parse::<toml::Value>()?);
+            manifest = Some(text.parse::<toml::Table>()?);
             break;
         }
     }

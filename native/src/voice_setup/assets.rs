@@ -36,9 +36,9 @@ pub fn verified(mut f: File, s: &Asset) -> io::Result<File> {
         return Err(bad(format!("{}: size mismatch", s.name)));
     }
     f.rewind()?;
-    let mut h = Sha256::new();
+    let mut h = digest_io::IoWrapper(Sha256::new());
     let count = io::copy(&mut (&mut f).take(s.bytes + 1), &mut h)?;
-    if count != s.bytes || format!("{:x}", h.finalize()) != s.hash {
+    if count != s.bytes || hex::encode(h.0.finalize()) != s.hash {
         return Err(bad(format!("{}: SHA-256 mismatch", s.name)));
     }
     f.rewind()?;

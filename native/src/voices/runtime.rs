@@ -75,9 +75,9 @@ fn verify_files(
             sealed.rewind()?;
             sealed
         };
-        let mut sha = Sha256::new();
+        let mut sha = digest_io::IoWrapper(Sha256::new());
         std::io::copy(&mut file, &mut sha)?;
-        if Some(format!("{:x}", sha.finalize()).as_str()) != digest.as_str() {
+        if Some(hex::encode(sha.0.finalize()).as_str()) != digest.as_str() {
             return Err(format!("native runtime checksum mismatch: {name}").into());
         }
         files.insert(name.clone(), file);
@@ -87,6 +87,7 @@ fn verify_files(
 
 pub(super) struct Loaded {
     pub espeak: Library,
+    pub environment: ort::environment::Environment,
     // Keep verified DLLs open without write/delete sharing on Windows.
     _files: BTreeMap<String, File>,
 }
@@ -146,10 +147,11 @@ pub(super) fn libraries(root: &Path) -> Result<Loaded> {
     let espeak_path = load_path(LIBRARIES.1)?;
     // Preload with restricted dependency lookup before ort acquires its own handle to this exact path.
     let _ort = unsafe { load(&ort_path)? };
-    ort::init_from(&ort_path)?.commit();
+    let environment = ort::init_from(&ort_path)?.build()?;
     let espeak = unsafe { load(&espeak_path)? };
     Ok(Loaded {
         espeak,
+        environment,
         _files: files,
     })
 }
