@@ -31,7 +31,7 @@ fn rotated(path: &Path, delete: bool) -> Result<Option<u64>> {
     }
     if delete {
         // Delete the inspected, single-link file by handle, not by a second path lookup.
-        let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+        let info = FILE_DISPOSITION_INFO { DeleteFile: 1 };
         if unsafe {
             SetFileInformationByHandle(
                 f.as_raw_handle(),
