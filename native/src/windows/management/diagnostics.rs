@@ -223,6 +223,20 @@ mod tests {
 pub fn run(p: &Paths, bin: &Path, a: &[&str]) -> R<u8> {
     let args: Vec<_> = a.iter().copied().filter(|s| *s != "--json").collect();
     match args.as_slice() {
+        ["file", which] => {
+            let path = match *which {
+                "watcher-file" => p.hooks().join("jarvis_line_watcher.log"),
+                "worker-file" => p.hooks().join("jarvis_line_audio_worker.log"),
+                "config-file" if io::source(&p.primary())?.is_none() => p.legacy(),
+                "config-file" => p.primary(),
+                _ => return Err("Unknown diagnostics file.".into()),
+            };
+            if io::source(&path)?.is_none() {
+                return Err("This file has not been created yet.".into());
+            }
+            println!("{}", path.to_str().ok_or("Invalid file path")?);
+            Ok(0)
+        }
         ["snapshot"] => {
             println!("{}", snapshot(p, bin)?);
             Ok(0)

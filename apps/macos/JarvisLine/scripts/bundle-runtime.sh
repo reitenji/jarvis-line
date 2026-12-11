@@ -19,6 +19,8 @@ install -m 644 "$ROOT/LICENSE" "$RUNTIME/Jarvis-Line-LICENSE"
 install -m 644 "$ROOT/THIRD_PARTY_NOTICES.md" "$RUNTIME/licenses/"
 bash "$APP_ROOT/scripts/bundle-voice-libs.sh" "$RUNTIME" "$APP_ROOT/.build/runtime-cache"
 cargo run --locked --manifest-path "$ROOT/tools/package/Cargo.toml" -- \
+  marketplace "$RUNTIME/codex-plugin"
+cargo run --locked --manifest-path "$ROOT/tools/package/Cargo.toml" -- \
   notices "$ROOT/native/Cargo.lock" "$RUNTIME/licenses/native"
 codesign --force --sign - "$RUNTIME/bin/jarvis-line"
 touch "$RUNTIME/.jarvis-line-bundled" "$RUNTIME/.jarvis-line-native-plugin-hook"

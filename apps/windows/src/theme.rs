@@ -28,6 +28,7 @@ pub enum Page {
     Voice,
     Updates,
     Reliability,
+    Codex,
     Advanced,
 }
 
@@ -106,6 +107,9 @@ unsafe fn rounded(dc: HDC, r: &RECT, radius: i32, color: u32, outline: u32) {
     }
 }
 unsafe fn text(dc: HDC, value: &str, r: &mut RECT, align: u32, color: u32) {
+    if value.is_empty() {
+        return;
+    }
     let chars: Vec<u16> = value.encode_utf16().collect();
     SetBkMode(dc, TRANSPARENT as i32);
     SetTextColor(dc, rgb(color));
@@ -153,11 +157,13 @@ unsafe fn backdrop(hwnd: HWND, dc: HDC, page: Page) {
     );
     waveform_mark(dc, &area([32, 24, 25, 25]), 0x2b323a, CYAN);
     let (sections, rows): (&[i32], &[i32]) = match page {
-        Page::Voice => (&[193, 411, 616], &[246, 293, 344, 468, 524, 677]),
-        Page::Speech => (&[193, 411], &[249, 341, 468]),
-        Page::Updates | Page::General => (&[193, 373], &[249, 309, 442]),
-        Page::Reliability => (&[193, 411], &[249, 299, 350, 491]),
-        Page::Advanced => (&[193, 373], &[322]),
+        Page::Voice => (&[193, 411, 616], &[246, 299, 468, 524, 677]),
+        Page::Speech => (&[193, 524], &[249, 301, 352, 403, 454, 576, 627, 678]),
+        Page::General => (&[193, 373, 540], &[249, 309, 441, 489, 595, 646, 699]),
+        Page::Updates => (&[193, 373, 567], &[249, 309, 442, 515, 625, 697]),
+        Page::Reliability => (&[193, 411, 563], &[249, 299, 350, 466, 613, 657]),
+        Page::Codex => (&[193, 373, 556], &[322]),
+        Page::Advanced => (&[193, 373], &[250, 305, 531]),
     };
     for &y in sections {
         line(y, STROKE);
@@ -404,6 +410,26 @@ pub fn light_hover(button: &nwg::Button) -> Result<nwg::RawEventHandler, nwg::Nw
 }
 
 pub fn bind(window: &nwg::Window, palette: Palette) -> Result<nwg::RawEventHandler, nwg::NwgError> {
+    bind_surface(window, palette, backdrop)
+}
+
+pub fn bind_assistant(
+    window: &nwg::Window,
+    palette: Palette,
+) -> Result<nwg::RawEventHandler, nwg::NwgError> {
+    unsafe fn background(hwnd: HWND, dc: HDC, _: Page) {
+        let mut client = mem::zeroed();
+        GetClientRect(hwnd, &mut client);
+        fill(dc, &client, BG);
+    }
+    bind_surface(window, palette, background)
+}
+
+fn bind_surface(
+    window: &nwg::Window,
+    palette: Palette,
+    paint: unsafe fn(HWND, HDC, Page),
+) -> Result<nwg::RawEventHandler, nwg::NwgError> {
     unsafe {
         let dark: i32 = 1;
         DwmSetWindowAttribute(window.handle.hwnd().unwrap(), 20, &dark as *const _ as _, 4);
@@ -414,12 +440,12 @@ pub fn bind(window: &nwg::Window, palette: Palette) -> Result<nwg::RawEventHandl
             WM_PAINT => {
                 let mut ps = mem::zeroed();
                 let dc = BeginPaint(hwnd, &mut ps);
-                backdrop(hwnd, dc, palette.page.get());
+                paint(hwnd, dc, palette.page.get());
                 EndPaint(hwnd, &ps);
                 Some(0)
             }
             WM_PRINTCLIENT => {
-                backdrop(hwnd, w as HDC, palette.page.get());
+                paint(hwnd, w as HDC, palette.page.get());
                 Some(0)
             }
             WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLORLISTBOX | WM_CTLCOLOREDIT => {

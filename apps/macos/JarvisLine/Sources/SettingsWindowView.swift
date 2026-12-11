@@ -8,6 +8,7 @@ struct SettingsWindowView: View {
     @State private var reviewVoice: String?
     @State private var removingVoice: ManagedVoice?
     @State private var confirmUninstall = false
+    @State private var pluginSetupStatus = ""
 
     init(model: JarvisLineModel, destination: SettingsDestination = .general) {
         self.model = model
@@ -201,7 +202,7 @@ struct SettingsWindowView: View {
                     value: model.status.summary,
                     state: model.status.watcherState == "running" ? .healthy : .inactive
                 )
-                SettingsRow(title: "Codex hook") {
+                SettingsRow(title: "App hooks") {
                     if model.codexHookInstalled {
                         SettingsStatusLabel(text: "Installed", state: .healthy)
                     } else {
@@ -213,6 +214,29 @@ struct SettingsWindowView: View {
                         .buttonStyle(.bordered)
                         .disabled(model.isWorking)
                     }
+                }
+                SettingsRow(title: "Codex plugin", detail: pluginSetupStatus.isEmpty ? nil : pluginSetupStatus) {
+                    Button("Copy plugin setup") {
+                        let runtime = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/runtime")
+                        let source = runtime.appendingPathComponent("codex-plugin")
+                        guard FileManager.default.fileExists(atPath: source.appendingPathComponent(".agents/plugins/marketplace.json").path) else {
+                            pluginSetupStatus = "The marketplace is missing from this copy of Jarvis Line."
+                            return
+                        }
+                        func quote(_ path: String) -> String {
+                            "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+                        }
+                        var commands = [String]()
+                        if Bundle.main.bundlePath != "/Applications/Jarvis Line.app" {
+                            commands.append("export JARVIS_LINE_PLUGIN_CLI=" + quote(runtime.appendingPathComponent("bin/jarvis-line").path))
+                        }
+                        commands.append("codex plugin marketplace add " + quote(source.path) + " && codex plugin add jarvis-line@jarvis-line")
+                        NSPasteboard.general.clearContents()
+                        pluginSetupStatus = NSPasteboard.general.setString(commands.joined(separator: "\n"), forType: .string)
+                            ? "Paste in Terminal, then review /hooks in Codex."
+                            : "The setup commands could not be copied."
+                    }
+                    .buttonStyle(.bordered)
                 }
             }
             SettingsSection(title: "Uninstall") {

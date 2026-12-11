@@ -15,6 +15,20 @@ fn volume_percent(v: &Value) -> Option<u64> {
         .map(|n| (n * 100.).round() as u64)
 }
 
+fn quiet_hours(v: &Value) -> &str {
+    v.as_str()
+        .filter(|s| contract::valid_quiet_hours(s))
+        .unwrap_or("")
+}
+fn command_editor(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::Array(args) if args.is_empty() => String::new(),
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
 pub fn inspect(p: &Paths, bin: &Path, lang: Option<&str>) -> R<Value> {
     inspection(p, bin, lang, false, None)
 }
@@ -52,10 +66,23 @@ fn inspection(
         "system"
     };
     let current = json!({
+        "maintenance": {
+            "update_check_enabled":cfg["update_check_enabled"].as_bool().unwrap_or(defaults["update_check_enabled"] == true),
+            "update_check_interval_hours":cfg["update_check_interval_hours"].as_u64().filter(|n| *n > 0).unwrap_or(24),
+            "cleanup_enabled":cfg["cleanup_enabled"].as_bool().unwrap_or(defaults["cleanup_enabled"] == true),
+            "cleanup_interval_hours":cfg["cleanup_interval_hours"].as_u64().filter(|n| matches!(n, 24 | 168)).unwrap_or(24)
+        },
         "tts": cfg["tts"].as_str().filter(|s| contract::BACKENDS.contains(s)).unwrap_or(default_backend),
         "line_language": current.as_deref().unwrap_or(if path.is_some() { "English" } else { &lang }),
         "speak_mode": cfg["speak_mode"].as_str().filter(|s| contract::MODES.contains(s)).unwrap_or("final_only"),
         "attention_enabled": cfg["attention_enabled"] == true,
+        "speech_enabled": cfg["speech_enabled"] != false,
+        "quiet_hours": quiet_hours(&cfg["quiet_hours"]),
+        "max_queue_size": cfg["max_queue_size"].as_u64().filter(|&n| n > 0).or_else(|| defaults["max_queue_size"].as_u64()),
+        "speak_without_prefix": cfg["speak_without_prefix"] == true,
+        "command_editor": command_editor(&cfg["command"]),
+        "max_spoken_chars": cfg["max_spoken_chars"].as_u64().or_else(|| defaults["max_spoken_chars"].as_u64()),
+        "chime_volume_percent": volume_percent(&cfg["final_chime_volume"]).or_else(|| volume_percent(&defaults["final_chime_volume"])),
         "volume_percent": volume_percent(&cfg["volume"]).or_else(|| volume_percent(&defaults["volume"])),
         "final_chime_enabled": cfg["final_chime_enabled"] != false,
     });
@@ -151,21 +178,79 @@ fn perform(p: &Paths, bin: &Path, plan: &Value, steps: &mut Vec<Value>) -> R<()>
         .as_array()
         .unwrap()
     {
-        cfg.as_object_mut().unwrap().remove(key.as_str().unwrap());
+        let key = key.as_str().unwrap();
+        // Backend options also belong to a fallback voice and can be edited independently.
+        if !matches!(
+            key,
+            "voice"
+                | "lang"
+                | "speed"
+                | "system_voice"
+                | "system_rate"
+                | "model_path"
+                | "voices_path"
+        ) {
+            cfg.as_object_mut().unwrap().remove(key);
+        }
     }
     cfg["tts"] = id.into();
+    if let Some(settings) = plan["maintenance"].as_object() {
+        for (key, value) in settings {
+            cfg[key] = value.clone();
+        }
+    }
     cfg["line_language"] = plan["language"].clone();
     let playback_edit =
         plan.get("volume_percent").is_some() || plan.get("final_chime_enabled").is_some();
-    if !playback_edit || cfg["speak_mode"] != plan["speak_mode"] || plan["speak_mode"] == "off" {
+    if let Some(enabled) = plan["speech_enabled"].as_bool() {
+        cfg["speech_enabled"] = enabled.into();
+    } else if !playback_edit
+        || cfg["speak_mode"] != plan["speak_mode"]
+        || plan["speak_mode"] == "off"
+    {
         cfg["speech_enabled"] = (plan["speak_mode"] != "off").into();
     }
     cfg["speak_mode"] = plan["speak_mode"].clone();
     cfg["attention_enabled"] = plan["attention_enabled"].clone();
-    if let Some(percent) = plan["volume_percent"].as_u64() {
-        // A whole-percent UI must not round a more precise saved value on unrelated edits.
-        if volume_percent(&cfg["volume"]) != Some(percent) {
-            cfg["volume"] = (percent as f64 / 100.).into();
+    if let Some(hours) = plan["quiet_hours"].as_str() {
+        if quiet_hours(&cfg["quiet_hours"]) != hours {
+            cfg["quiet_hours"] = if hours.is_empty() {
+                Value::Null
+            } else {
+                hours.into()
+            };
+        }
+    }
+    if let Some(limit) = plan["max_spoken_chars"].as_u64() {
+        cfg["max_spoken_chars"] = limit.into();
+    }
+    if let Some(size) = plan["max_queue_size"].as_u64() {
+        cfg["max_queue_size"] = size.into();
+    }
+    if let Some(on) = plan["speak_without_prefix"].as_bool() {
+        cfg["speak_without_prefix"] = on.into();
+    }
+    if let Some(editor) = plan["command_editor"].as_str() {
+        if editor != command_editor(&raw["command"]) {
+            let args = if editor.trim().is_empty() {
+                json!([])
+            } else {
+                let args = super::commands::parse_argv(editor)?;
+                super::commands::validate_command(&args)?;
+                args
+            };
+            cfg["command"] = args;
+        }
+    }
+    for (key, input) in [
+        ("volume", "volume_percent"),
+        ("final_chime_volume", "chime_volume_percent"),
+    ] {
+        if let Some(percent) = plan[input].as_u64() {
+            // Keep the full precision of a saved level when only another setting changed.
+            if volume_percent(&cfg[key]) != Some(percent) {
+                cfg[key] = (percent as f64 / 100.).into();
+            }
         }
     }
     if let Some(enabled) = plan["final_chime_enabled"].as_bool() {

@@ -1,9 +1,14 @@
 #![windows_subsystem = "windows"]
 
+mod general;
+mod maintenance;
 mod panel;
+mod reliability;
 mod runtime;
+mod setup;
 mod theme;
 mod view;
+mod voice_settings;
 mod window;
 
 use native_windows_gui as nwg;
@@ -17,9 +22,15 @@ enum Action {
     Refresh,
     Poll(u64),
     Save(Settings, bool),
-    FirstRunPiper(Settings, bool),
+    Setup(serde_json::Value),
+    Voice(voice_settings::Operation),
     Listen(bool),
     Restart,
+    CheckUpdate,
+    Diagnostics(Option<&'static str>),
+    Storage(bool),
+    RemovalReview,
+    RemoveData(general::Removal, serde_json::Value),
     Repair,
     Attention(bool),
     Hook(bool),
@@ -54,10 +65,15 @@ struct Reply {
 }
 
 struct App {
+    maintenance_monitor: maintenance::Monitor,
+    center: reliability::Center,
     ui: View,
     panel: panel::Panel,
+    assistant: setup::Assistant,
+    voice_sheet: voice_settings::Sheet,
     lang: Locale,
-    offer_piper: Cell<bool>,
+    prefer_piper: bool,
+    first_inspection: Cell<bool>,
     runtime: Runtime,
     state: RefCell<Option<Snapshot>>,
     form_base: RefCell<Option<Settings>>,
@@ -80,6 +96,28 @@ fn merge_draft(saved: &Settings, draft: &Settings, incoming: &Settings) -> Setti
         }
     }
     Settings {
+        maintenance: runtime::Maintenance {
+            update_check_enabled: pick(
+                &saved.maintenance.update_check_enabled,
+                &draft.maintenance.update_check_enabled,
+                &incoming.maintenance.update_check_enabled,
+            ),
+            update_check_interval_hours: pick(
+                &saved.maintenance.update_check_interval_hours,
+                &draft.maintenance.update_check_interval_hours,
+                &incoming.maintenance.update_check_interval_hours,
+            ),
+            cleanup_enabled: pick(
+                &saved.maintenance.cleanup_enabled,
+                &draft.maintenance.cleanup_enabled,
+                &incoming.maintenance.cleanup_enabled,
+            ),
+            cleanup_interval_hours: pick(
+                &saved.maintenance.cleanup_interval_hours,
+                &draft.maintenance.cleanup_interval_hours,
+                &incoming.maintenance.cleanup_interval_hours,
+            ),
+        },
         line_language: pick(
             &saved.line_language,
             &draft.line_language,
@@ -87,6 +125,41 @@ fn merge_draft(saved: &Settings, draft: &Settings, incoming: &Settings) -> Setti
         ),
         tts: pick(&saved.tts, &draft.tts, &incoming.tts),
         speak_mode: pick(&saved.speak_mode, &draft.speak_mode, &incoming.speak_mode),
+        speech_enabled: pick(
+            &saved.speech_enabled,
+            &draft.speech_enabled,
+            &incoming.speech_enabled,
+        ),
+        quiet_hours: pick(
+            &saved.quiet_hours,
+            &draft.quiet_hours,
+            &incoming.quiet_hours,
+        ),
+        max_spoken_chars: pick(
+            &saved.max_spoken_chars,
+            &draft.max_spoken_chars,
+            &incoming.max_spoken_chars,
+        ),
+        chime_volume_percent: pick(
+            &saved.chime_volume_percent,
+            &draft.chime_volume_percent,
+            &incoming.chime_volume_percent,
+        ),
+        max_queue_size: pick(
+            &saved.max_queue_size,
+            &draft.max_queue_size,
+            &incoming.max_queue_size,
+        ),
+        speak_without_prefix: pick(
+            &saved.speak_without_prefix,
+            &draft.speak_without_prefix,
+            &incoming.speak_without_prefix,
+        ),
+        command_editor: pick(
+            &saved.command_editor,
+            &draft.command_editor,
+            &incoming.command_editor,
+        ),
         attention_enabled: pick(
             &saved.attention_enabled,
             &draft.attention_enabled,
@@ -122,15 +195,19 @@ impl App {
             self.generation.set(self.generation.get().wrapping_add(1));
             self.enable();
             self.ui.message.set_text(match &action {
-                Action::Save(_, true) | Action::FirstRunPiper(_, true) => self.line(
+                Action::Save(_, true) => self.line(
                     "Downloading and verifying the voice…",
                     "Ses modeli indiriliyor ve doğrulanıyor…",
                 ),
                 Action::Test(_) => self.line("Playing the voice sample…", "Örnek ses oynatılıyor…"),
+                Action::CheckUpdate => {
+                    self.line("Checking for updates…", "Güncellemeler denetleniyor…")
+                }
                 _ => self.line("Working…", "İşlem sürüyor…"),
             });
         }
         let runtime = self.runtime.clone();
+        let locale = self.lang;
         let tx = self.tx.clone();
         let notice = self.ui.notice.sender();
         let baseline = if matches!(action, Action::Poll(_)) {
@@ -142,12 +219,24 @@ impl App {
             let result = match &action {
                 Action::Refresh | Action::Poll(_) => Ok(None),
                 Action::Save(s, consent) => runtime.save(s, *consent).map(|_| None),
-                Action::FirstRunPiper(s, consent) => runtime
-                    .save(s, *consent)
-                    .and_then(|_| runtime.listen(true))
-                    .map(|_| None),
+                Action::Setup(plan) => runtime.apply_setup(plan.clone()).map(Some),
+                Action::Voice(op) => op.run(&runtime).map(Some),
                 Action::Listen(start) => runtime.listen(*start).map(|_| None),
                 Action::Restart => runtime.restart().map(|_| None),
+                Action::Diagnostics(op) => runtime.diagnostics(*op).map(Some),
+                Action::Storage(clean) => runtime.storage(*clean).map(Some),
+                Action::RemovalReview => runtime
+                    .run(&["voice", "uninstall-data", "--review", "--json"], None)
+                    .map(Some),
+                Action::RemoveData(_, review) => runtime
+                    .run(
+                        &["voice", "uninstall-data", "--yes", "--stdin", "--json"],
+                        Some(serde_json::json!({"review":review})),
+                    )
+                    .map(Some),
+                Action::CheckUpdate => runtime.check_update().map(|(latest, available)| {
+                    Some(maintenance::release_label(locale, &latest, available))
+                }),
                 Action::Repair => runtime.repair().map(|_| None),
                 Action::Attention(value) => runtime.set_attention(*value).map(|_| None),
                 Action::Hook(on) => runtime.connect(*on).map(|_| None),
@@ -155,7 +244,11 @@ impl App {
                 Action::Copy(lang) => runtime.instructions(lang).map(Some),
             };
             let snapshot = match action {
-                Action::Copy(_) | Action::Test(_) => None,
+                Action::Copy(_)
+                | Action::Test(_)
+                | Action::CheckUpdate
+                | Action::RemovalReview
+                | Action::RemoveData(..) => None,
                 Action::Poll(_) if baseline.is_some() => {
                     Some(runtime.poll(baseline.as_ref().unwrap()))
                 }
@@ -176,9 +269,24 @@ impl App {
 
     fn values(&self) -> Option<Settings> {
         Some(Settings {
+            maintenance: runtime::Maintenance {
+                update_check_enabled: self.ui.auto_update.check_state()
+                    == nwg::CheckBoxState::Checked,
+                update_check_interval_hours: selection(&self.ui.update_interval)?.parse().ok()?,
+                cleanup_enabled: self.ui.auto_cleanup.check_state() == nwg::CheckBoxState::Checked,
+                cleanup_interval_hours: selection(&self.ui.cleanup_interval)?.parse().ok()?,
+            },
             line_language: selection(&self.ui.language)?,
             tts: selection(&self.ui.voice)?,
             speak_mode: selection(&self.ui.mode)?,
+            speech_enabled: self.ui.speech_enabled.check_state() == nwg::CheckBoxState::Checked,
+            quiet_hours: selection(&self.ui.quiet_hours)?,
+            max_spoken_chars: selection(&self.ui.spoken_length)?.parse().ok()?,
+            chime_volume_percent: self.ui.chime_volume.pos().min(100) as u8,
+            max_queue_size: selection(&self.ui.queue_size)?.parse().ok()?,
+            speak_without_prefix: self.ui.speak_without_prefix.check_state()
+                == nwg::CheckBoxState::Checked,
+            command_editor: self.ui.command_editor.text(),
             attention_enabled: self.ui.attention.check_state() == nwg::CheckBoxState::Checked,
             volume_percent: self.ui.volume_percent(),
             final_chime_enabled: self.ui.chime.check_state() == nwg::CheckBoxState::Checked,
@@ -193,8 +301,22 @@ impl App {
         self.ui.language.set_enabled(editable);
         self.ui.voice.set_enabled(editable);
         self.ui.mode.set_enabled(editable);
-        self.ui.attention.set_enabled(editable);
-        self.ui.chime.set_enabled(editable);
+        let speech = editable
+            && values
+                .as_ref()
+                .is_some_and(|v| v.speech_enabled && v.speak_mode != "off");
+        self.ui.speech_enabled.set_enabled(editable);
+        self.ui.quiet_hours.set_enabled(editable);
+        self.ui.spoken_length.set_enabled(editable);
+        self.ui.queue_size.set_enabled(editable);
+        self.ui.speak_without_prefix.set_enabled(editable);
+        self.ui.command_editor.set_enabled(editable);
+        self.ui.choose_command.set_enabled(editable);
+        self.ui.attention.set_enabled(speech);
+        self.ui.chime.set_enabled(speech);
+        self.ui
+            .chime_volume
+            .set_enabled(speech && self.ui.chime.check_state() == nwg::CheckBoxState::Checked);
         self.ui.volume.set_enabled(editable);
         let saved = state.as_ref().is_some_and(|s| {
             s.inspect.config_exists && values.as_ref() == Some(&s.inspect.current)
@@ -211,10 +333,27 @@ impl App {
         );
         self.ui.set_draft_actions(values.is_some() && !saved);
         self.ui.test.set_enabled(editable && saved);
+        self.ui.voice_options.set_enabled(editable && saved);
         self.ui.runtime.set_enabled(editable && (saved || running));
         self.ui.hook.set_enabled(editable && (saved || hooked));
         self.ui.copy.set_enabled(editable && saved);
         self.ui.refresh.set_enabled(ready);
+        self.ui.setup.set_enabled(editable);
+        let dirty = values.as_ref() != self.form_base.borrow().as_ref();
+        self.ui.remove.set_enabled(ready && !dirty);
+        self.ui.check_update.set_enabled(ready);
+        self.ui.auto_update.set_enabled(editable);
+        self.ui.auto_cleanup.set_enabled(editable);
+        self.ui.update_interval.set_enabled(
+            editable && self.ui.auto_update.check_state() == nwg::CheckBoxState::Checked,
+        );
+        self.ui.cleanup_interval.set_enabled(
+            editable && self.ui.auto_cleanup.check_state() == nwg::CheckBoxState::Checked,
+        );
+        self.ui
+            .reliability_details
+            .set_enabled(ready && state.is_some());
+        self.ui.review_storage.set_enabled(ready && state.is_some());
         self.update_panel(state.as_ref());
     }
 
@@ -264,7 +403,7 @@ impl App {
             .backend_options
             .iter()
             .filter(|b| {
-                b.available
+                (b.available || b.id == "command")
                     && (language == "English" || !matches!(b.id.as_str(), "piper" | "kokoro"))
             })
             .map(|b| {
@@ -287,6 +426,49 @@ impl App {
     }
 
     fn populate(&self, s: &Snapshot, cfg: &Settings) {
+        let m = &cfg.maintenance;
+        let checked = |on| {
+            if on {
+                nwg::CheckBoxState::Checked
+            } else {
+                nwg::CheckBoxState::Unchecked
+            }
+        };
+        self.ui
+            .auto_update
+            .set_check_state(checked(m.update_check_enabled));
+        self.ui
+            .auto_cleanup
+            .set_check_state(checked(m.cleanup_enabled));
+        for (control, value, options) in [
+            (
+                &self.ui.update_interval,
+                m.update_check_interval_hours,
+                &[6, 12, 24, 48, 168][..],
+            ),
+            (
+                &self.ui.cleanup_interval,
+                m.cleanup_interval_hours,
+                &[24, 168][..],
+            ),
+        ] {
+            let mut hours = options.to_vec();
+            if !hours.contains(&value) {
+                hours.push(value);
+            }
+            let rows = hours
+                .into_iter()
+                .map(|n| Choice {
+                    id: n.to_string(),
+                    label: match n {
+                        24 => self.line("Daily", "Her gün").into(),
+                        168 => self.line("Weekly", "Her hafta").into(),
+                        _ => format!("{n} {}", self.line("hours", "saat")),
+                    },
+                })
+                .collect();
+            choices(control, rows, &value.to_string());
+        }
         let lang = cfg.line_language.as_str();
         let mut langs = s.inspect.ui_options.line_language.clone();
         if !langs.iter().any(|x| x == lang) {
@@ -304,6 +486,81 @@ impl App {
             lang,
         );
         self.load_voice_choices(s, lang, &cfg.tts);
+        let options = &s.inspect.ui_options;
+        let mut sizes = options.max_queue_size.clone();
+        if !sizes.contains(&cfg.max_queue_size) {
+            sizes.push(cfg.max_queue_size);
+        }
+        choices(
+            &self.ui.queue_size,
+            sizes
+                .into_iter()
+                .map(|size| Choice {
+                    label: format!("{} {}", size, self.line("lines", "satır")),
+                    id: size.to_string(),
+                })
+                .collect(),
+            &cfg.max_queue_size.to_string(),
+        );
+        self.ui
+            .speak_without_prefix
+            .set_check_state(if cfg.speak_without_prefix {
+                nwg::CheckBoxState::Checked
+            } else {
+                nwg::CheckBoxState::Unchecked
+            });
+        if self.ui.command_editor.text() != cfg.command_editor {
+            self.ui.command_editor.set_text(&cfg.command_editor);
+        }
+        let mut hours: Vec<String> = options
+            .quiet_hours
+            .iter()
+            .map(|s| s.clone().unwrap_or_default())
+            .collect();
+        if !hours.contains(&cfg.quiet_hours) {
+            hours.push(cfg.quiet_hours.clone());
+        }
+        choices(
+            &self.ui.quiet_hours,
+            hours
+                .into_iter()
+                .map(|id| Choice {
+                    label: if id.is_empty() {
+                        self.lang.label("off")
+                    } else {
+                        id.clone()
+                    },
+                    id,
+                })
+                .collect(),
+            &cfg.quiet_hours,
+        );
+        let mut lengths = options.max_spoken_chars.clone();
+        if !lengths.contains(&cfg.max_spoken_chars) {
+            lengths.push(cfg.max_spoken_chars);
+        }
+        choices(
+            &self.ui.spoken_length,
+            lengths
+                .into_iter()
+                .map(|length| Choice {
+                    label: if length == 0 {
+                        self.line("Unlimited", "Sınırsız").to_string()
+                    } else {
+                        format!("{} {}", length, self.line("characters", "karakter"))
+                    },
+                    id: length.to_string(),
+                })
+                .collect(),
+            &cfg.max_spoken_chars.to_string(),
+        );
+        self.ui
+            .speech_enabled
+            .set_check_state(if cfg.speech_enabled {
+                nwg::CheckBoxState::Checked
+            } else {
+                nwg::CheckBoxState::Unchecked
+            });
         choices(
             &self.ui.mode,
             ["final_only", "commentary_and_final", "off"]
@@ -325,7 +582,8 @@ impl App {
         } else {
             nwg::CheckBoxState::Unchecked
         });
-        self.ui.set_volume_percent(cfg.volume_percent);
+        self.ui
+            .set_volume_percents(cfg.volume_percent, cfg.chime_volume_percent);
     }
 
     fn replace(&self, s: Snapshot, apply_form: bool) {
@@ -340,7 +598,7 @@ impl App {
                     .is_some_and(|old| !old.inspect.config_exists)
             }) {
                 incoming = previous.clone();
-            } else if self.offer_piper.get() {
+            } else if self.prefer_piper {
                 incoming.line_language = "English".into();
                 incoming.tts = "piper".into();
             } else {
@@ -382,15 +640,16 @@ impl App {
         });
         let installed = s.status.codex_hook_installed;
         self.ui.connected.set_text(if installed {
-            self.line("Hooks registered", "Kancalar kayıtlı")
+            self.line("App hooks registered", "Uygulama kancaları kayıtlı")
         } else {
-            self.line("Hooks not registered", "Kancalar henüz kayıtlı değil")
+            self.line("No direct app hooks", "Doğrudan uygulama kancası yok")
         });
         self.ui.hook.set_text(if installed {
             self.line("Disconnect Codex", "Bağlantıyı kaldır")
         } else {
             self.line("Connect Codex", "Codex’i bağla")
         });
+        self.ui.general_hook.set_text(&self.ui.connected.text());
         *self.state.borrow_mut() = Some(s);
     }
 
@@ -413,37 +672,122 @@ impl App {
         if let Some(update) = reply.snapshot {
             match update {
                 Ok(s) => {
-                    let apply =
-                        matches!(reply.action, Action::Save(..) | Action::FirstRunPiper(..))
-                            && result.is_ok();
+                    let apply = matches!(reply.action, Action::Save(..)) && result.is_ok();
                     self.replace(s, apply);
                 }
                 Err(e) => {
                     self.unavailable();
-                    if result.is_ok() {
+                    if result.is_ok() && !matches!(reply.action, Action::Setup(..)) {
                         result = Err(e);
                     }
                 }
             }
         }
-        if let Ok(Some(text)) = &result {
+        if matches!(reply.action, Action::CheckUpdate) {
+            self.ui.update_status.set_text(match &result {
+                Ok(Some(summary)) => summary,
+                _ => self.line("Check failed", "Denetim başarısız"),
+            });
+        } else if let (Action::Copy(_), Ok(Some(text))) = (&reply.action, &result) {
             if let Err(e) = clipboard_win::set_clipboard_string(text) {
                 result = Err(e.to_string());
             }
         }
         self.busy.set(false);
+        // Dialog actions may return before the regular completion message.
+        self.ui.message.set_text("");
         self.enable();
+        if matches!(reply.action, Action::RemovalReview) {
+            if !self.ui.window.visible() {
+                self.ui
+                    .message
+                    .set_text(self.line("Removal cancelled.", "Kaldırma iptal edildi."));
+                return;
+            }
+            let review = result.as_ref().ok().and_then(|out| out.as_deref());
+            match general::review(&self.ui.window, self.lang, review) {
+                Ok(Some((target, Some(data)))) => self.launch(Action::RemoveData(target, data)),
+                Ok(Some((target, None))) => self.finish_removal(&target),
+                Ok(None) => self
+                    .ui
+                    .message
+                    .set_text(self.line("Removal cancelled.", "Kaldırma iptal edildi.")),
+                Err(e) => {
+                    nwg::modal_error_message(&self.ui.window, "Jarvis Line", &e.to_string());
+                }
+            }
+            return;
+        }
+        if let Action::RemoveData(target, _) = &reply.action {
+            if let Ok(Some(text)) = &result {
+                if serde_json::from_str::<serde_json::Value>(text).is_ok_and(|v| v["ok"] == true) {
+                    self.finish_removal(target);
+                    return;
+                }
+                result = Err(self
+                    .line(
+                        "Data removal could not be verified.",
+                        "Verilerin kaldırılması doğrulanamadı.",
+                    )
+                    .into());
+            }
+        }
+        if let Action::Diagnostics(_) = reply.action {
+            let report = result.as_ref().map_err(Clone::clone).and_then(|text| {
+                serde_json::from_str::<reliability::Report>(text.as_deref().unwrap_or(""))
+                    .map_err(|e| e.to_string())
+            });
+            match report {
+                Ok(report) => self.center.display(&report),
+                Err(e) => {
+                    self.center.failed();
+                    if self.center.window.visible() {
+                        nwg::modal_error_message(&self.center.window, "Reliability Center", &e);
+                    }
+                }
+            }
+            return;
+        }
+        if let (Action::Storage(clean), Ok(Some(text))) = (&reply.action, &result) {
+            match serde_json::from_str::<reliability::Storage>(text) {
+                Ok(storage) => {
+                    if self.ui.window.visible()
+                        && storage.review(&self.ui.window, *clean, self.lang)
+                    {
+                        self.launch(Action::Storage(true));
+                    }
+                    return;
+                }
+                Err(e) => result = Err(e.to_string()),
+            }
+        }
+        if matches!(reply.action, Action::Voice(..)) {
+            self.voice_sheet.finished(&result);
+            return;
+        }
+        if matches!(reply.action, Action::Setup(..)) {
+            if let Some(s) = self.state.borrow().as_ref() {
+                self.assistant.finished(&result, s);
+            }
+            self.ui.message.set_text(if result.is_ok() {
+                self.line("Setup complete.", "Kurulum tamamlandı.")
+            } else {
+                self.line("Review the setup result.", "Kurulum sonucunu incele.")
+            });
+            return;
+        }
         if result.is_ok()
             && matches!(reply.action, Action::Refresh)
-            && self.offer_piper.replace(false)
-            && self
-                .state
-                .borrow()
-                .as_ref()
-                .is_some_and(|s| !s.inspect.config_exists)
-            && selection(&self.ui.voice).as_deref() == Some("piper")
+            && self.first_inspection.replace(false)
+            && self.ui.window.visible()
+            && self.state.borrow().as_ref().is_some_and(|s| {
+                setup::first_offer(
+                    std::env::var_os("LOCALAPPDATA").map(Into::into),
+                    s.inspect.config_exists,
+                )
+            })
         {
-            self.save(true);
+            self.open_assistant();
             return;
         }
         match result {
@@ -452,7 +796,11 @@ impl App {
                     "Operation failed. Check the details and retry.",
                     "İşlem tamamlanamadı. Ayrıntıyı kontrol edip tekrar dene.",
                 ));
-                nwg::modal_error_message(&self.ui.window, "Jarvis Line", &e);
+                if self.ui.window.visible() {
+                    nwg::modal_error_message(&self.ui.window, "Jarvis Line", &e);
+                } else {
+                    self.ui.message.set_text(&e);
+                }
             }
             Ok(_) => self.ui.message.set_text(match reply.action {
                 Action::Refresh
@@ -476,6 +824,13 @@ impl App {
                     self.line("Listening restarted.", "Oturum takibi yeniden başlatıldı.")
                 }
                 Action::Repair => self.line("Runtime repair finished.", "Çalışma zamanı onarıldı."),
+                Action::CheckUpdate => {
+                    self.line("Update check complete.", "Sürüm denetimi tamamlandı.")
+                }
+                Action::Diagnostics(_)
+                | Action::Storage(_)
+                | Action::RemovalReview
+                | Action::RemoveData(..) => "",
                 Action::Attention(true) => {
                     self.line("Attention alerts enabled.", "Dikkat uyarıları açıldı.")
                 }
@@ -483,10 +838,7 @@ impl App {
                     self.line("Attention alerts disabled.", "Dikkat uyarıları kapatıldı.")
                 }
                 Action::Save(..) => self.line("Settings saved.", "Ayarlar kaydedildi."),
-                Action::FirstRunPiper(..) => self.line(
-                    "Piper is ready. Listening started.",
-                    "Piper hazır. Oturum takibi başlatıldı.",
-                ),
+                Action::Setup(..) | Action::Voice(..) => unreachable!(),
                 Action::Listen(true) => {
                     self.line("Listening started.", "Oturum takibi başlatıldı.")
                 }
@@ -513,6 +865,7 @@ impl App {
             .status
             .set_text(self.line("Status unavailable", "Durum okunamadı"));
         self.ui.connected.set_text("—");
+        self.ui.general_hook.set_text("—");
         self.ui.set_last_delivery("—");
     }
 
@@ -554,7 +907,54 @@ impl App {
         }
     }
 
-    fn save(&self, first_run: bool) {
+    fn open_assistant(&self) {
+        if let (Some(s), Some(initial)) = (
+            self.state.borrow().as_ref(),
+            self.form_base.borrow().as_ref(),
+        ) {
+            self.panel.hide();
+            self.assistant.open(s, initial);
+            self.ui.window.set_enabled(false);
+        }
+    }
+
+    fn finish_removal(&self, target: &general::Removal) {
+        match general::finish(&self.ui.window, self.lang, target) {
+            Ok(()) => nwg::stop_thread_dispatch(),
+            Err(e) => {
+                nwg::modal_error_message(&self.ui.window, "Jarvis Line", &e.to_string());
+            }
+        }
+    }
+
+    fn setup_event(&self, evt: nwg::Event, data: nwg::EventData, h: nwg::ControlHandle) {
+        // Creating, showing and hiding controls can send synchronous messages.
+        // Dispatch only input and let the runtime callback own worker completion.
+        if !matches!(
+            evt,
+            nwg::Event::OnWindowClose
+                | nwg::Event::OnButtonClick
+                | nwg::Event::OnComboxBoxSelection
+                | nwg::Event::OnTextInput
+        ) {
+            return;
+        }
+        let snapshot = self.state.borrow().clone();
+        let action = snapshot
+            .as_ref()
+            .and_then(|s| self.assistant.event(evt, data, h, s));
+        match action {
+            Some(setup::Command::Close) => {
+                self.ui.window.set_enabled(true);
+                self.assistant.window.set_visible(false);
+                self.ui.setup.set_focus();
+            }
+            Some(setup::Command::Apply(plan)) => self.launch(Action::Setup(plan)),
+            None => {}
+        }
+    }
+
+    fn save(&self) {
         let Some(settings) = self.values() else {
             return;
         };
@@ -564,42 +964,14 @@ impl App {
                 .iter()
                 .any(|b| b.id == settings.tts && !b.ready && b.requires_install)
         });
-        if download {
-            let license = if settings.tts == "piper" {
-                "Piper · MIT\nhttps://huggingface.co/vishalrao8/piper-jarvis-high"
-            } else {
-                "Kokoro · Apache-2.0\nhttps://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0"
-            };
-            let question = format!(
-                "{}\n\n{}",
-                license,
-                self.line(
-                    "Accept the model license and download the English voice?",
-                    "Model lisansını kabul edip İngilizce sesi indirmek istiyor musun?"
-                )
-            );
-            let answer = nwg::modal_message(
-                &self.ui.window,
-                &nwg::MessageParams {
-                    title: "Jarvis Line",
-                    content: &question,
-                    buttons: nwg::MessageButtons::YesNo,
-                    icons: nwg::MessageIcons::Question,
-                },
-            );
-            if answer != nwg::MessageChoice::Yes {
-                self.ui.message.set_text(self.line(
-                    "Select Save settings when you are ready to install the voice.",
-                    "Sesi kurmak istediğinde Ayarları kaydet’i seç.",
-                ));
-                return;
-            }
+        if download && !setup::confirm_download(&self.ui.window, &settings.tts, self.lang) {
+            self.ui.message.set_text(self.line(
+                "Select Save settings when you are ready to install the voice.",
+                "Sesi kurmak istediğinde Ayarları kaydet’i seç.",
+            ));
+            return;
         }
-        self.launch(if first_run {
-            Action::FirstRunPiper(settings, download)
-        } else {
-            Action::Save(settings, download)
-        });
+        self.launch(Action::Save(settings, download));
     }
 
     fn event(&self, evt: nwg::Event, data: nwg::EventData, h: nwg::ControlHandle) {
@@ -637,11 +1009,24 @@ impl App {
                 self.enable();
             }
             OnComboxBoxSelection => self.enable(),
-            OnHorizontalScroll if h == u.volume => {
+            OnTextInput if h == u.command_editor => self.enable(),
+            OnButtonClick if h == u.choose_command => {
+                if let Err(message) = u.pick_command() {
+                    nwg::modal_error_message(&u.window, "Jarvis Line", &message);
+                }
+            }
+            OnHorizontalScroll if h == u.volume || h == u.chime_volume => {
                 u.update_volume_label();
                 self.enable();
             }
-            OnButtonClick if h == u.attention || h == u.chime => self.enable(),
+            OnButtonClick
+                if h == u.attention
+                    || h == u.chime
+                    || h == u.speech_enabled
+                    || h == u.speak_without_prefix =>
+            {
+                self.enable()
+            }
             OnButtonClick if h == u.revert => {
                 if let (Some(s), Some(base)) = (
                     self.state.borrow().as_ref(),
@@ -678,7 +1063,45 @@ impl App {
                 }
             }
             OnButtonClick if h == u.refresh => self.launch(Action::Refresh),
-            OnButtonClick if h == u.save => self.save(false),
+            OnButtonClick if h == u.check_update => self.launch(Action::CheckUpdate),
+            OnButtonClick if h == u.reliability_details => {
+                self.center.window.set_visible(true);
+                self.center.loading();
+                self.launch(Action::Diagnostics(None));
+            }
+            OnButtonClick if h == u.review_storage => self.launch(Action::Storage(false)),
+            OnButtonClick if h == u.auto_update || h == u.auto_cleanup => self.enable(),
+            OnButtonClick if h == u.plugin_setup => {
+                match self.runtime.plugin_commands().and_then(|commands| {
+                    clipboard_win::set_clipboard_string(&commands).map_err(|e| e.to_string())
+                }) {
+                    Ok(()) => u.message.set_text(self.line("Paste the plugin setup into PowerShell, then review /hooks in Codex.", "Eklenti kurulumunu PowerShell’e yapıştır, ardından Codex’te /hooks’u incele.")),
+                    Err(e) => { nwg::modal_error_message(&u.window, "Jarvis Line", &e); }
+                }
+            }
+            OnButtonClick if h == u.save => self.save(),
+            OnButtonClick if h == u.setup => self.open_assistant(),
+            OnButtonClick if h == u.voice_options => {
+                self.panel.hide();
+                self.ui.window.set_enabled(false);
+                self.voice_sheet.open();
+                self.launch(Action::Voice(voice_settings::Operation::Read));
+            }
+            OnButtonClick if h == u.taskbar => {
+                let visible = u.taskbar.check_state() == nwg::CheckBoxState::Checked;
+                match general::save_taskbar(visible) {
+                    Ok(()) => window::show_taskbar(&u.window, visible),
+                    Err(e) => {
+                        u.taskbar.set_check_state(if visible {
+                            nwg::CheckBoxState::Unchecked
+                        } else {
+                            nwg::CheckBoxState::Checked
+                        });
+                        nwg::modal_error_message(&u.window, "Jarvis Line", &e.to_string());
+                    }
+                }
+            }
+            OnButtonClick if h == u.remove => self.launch(Action::RemovalReview),
             OnButtonClick => {
                 let action = {
                     let state = self.state.borrow();
@@ -703,8 +1126,8 @@ impl App {
     }
 }
 
-fn start() -> Result<(), String> {
-    if window::activate_existing() {
+fn start(tray_only: bool) -> Result<(), String> {
+    if window::activate_existing(!tray_only) {
         return Ok(());
     }
     // MinGW supplies the executable manifest. Establish system DPI awareness
@@ -719,13 +1142,27 @@ fn start() -> Result<(), String> {
     let lang = Locale::system(preferences.ui_language.as_deref());
     let (tx, rx) = channel();
     let ui = View::new(lang).map_err(|e| e.to_string())?;
+    let show_taskbar = general::shows_taskbar();
+    ui.taskbar.set_check_state(if show_taskbar {
+        nwg::CheckBoxState::Checked
+    } else {
+        nwg::CheckBoxState::Unchecked
+    });
+    window::show_taskbar(&ui.window, show_taskbar);
     let hwnd = ui.window.handle.hwnd().unwrap();
     let panel = panel::Panel::new(hwnd, lang).map_err(|e| e.to_string())?;
+    let assistant = setup::Assistant::new(&ui.window, lang).map_err(|e| e.to_string())?;
+    let voice_sheet = voice_settings::Sheet::new(&ui.window, lang).map_err(|e| e.to_string())?;
     let app = Rc::new(App {
+        maintenance_monitor: maintenance::Monitor::default(),
+        center: reliability::Center::new(&ui.window, lang).map_err(|e| e.to_string())?,
         ui,
         panel,
+        assistant,
+        voice_sheet,
         lang,
-        offer_piper: Cell::new(preferences.first_run_piper),
+        prefer_piper: preferences.first_run_piper,
+        first_inspection: Cell::new(!tray_only),
         runtime: Runtime::bundled()?,
         state: RefCell::new(None),
         form_base: RefCell::new(None),
@@ -740,6 +1177,54 @@ fn start() -> Result<(), String> {
     let handler = nwg::full_bind_event_handler(&app.ui.window.handle, move |evt, data, h| {
         events.event(evt, data, h)
     });
+    let events = Rc::clone(&app);
+    let setup_handler =
+        nwg::full_bind_event_handler(&app.assistant.window.handle, move |evt, data, h| {
+            events.setup_event(evt, data, h);
+        });
+    let events = Rc::clone(&app);
+    let center_handler =
+        nwg::full_bind_event_handler(&app.center.window.handle, move |evt, data, h| {
+            if evt == nwg::Event::OnWindowClose && h == events.center.window.handle {
+                if let nwg::EventData::OnWindowClose(close) = data {
+                    close.close(false);
+                }
+                events.center.window.set_visible(false);
+            } else if evt == nwg::Event::OnButtonClick && !events.busy.get() {
+                if let Some(key) = events.center.button(h) {
+                    if key.ends_with("-file") {
+                        if let Err(e) = events.runtime.open_file(key) {
+                            nwg::modal_error_message(&events.center.window, "Jarvis Line", &e);
+                        }
+                    } else {
+                        events.center.loading();
+                        events.launch(Action::Diagnostics((key != "refresh").then_some(key)));
+                    }
+                }
+            }
+        });
+    let events = Rc::clone(&app);
+    let voice_handler =
+        nwg::full_bind_event_handler(&app.voice_sheet.window.handle, move |evt, data, h| {
+            if !matches!(
+                evt,
+                nwg::Event::OnWindowClose
+                    | nwg::Event::OnButtonClick
+                    | nwg::Event::OnComboxBoxSelection
+            ) {
+                return;
+            }
+            if events.busy.get() && evt != nwg::Event::OnWindowClose {
+                return;
+            }
+            if let Some(op) = events.voice_sheet.event(evt, data, h) {
+                events.voice_sheet.start();
+                events.launch(Action::Voice(op));
+            } else if !events.voice_sheet.window.visible() {
+                events.ui.window.set_enabled(true);
+                events.ui.voice_options.set_focus();
+            }
+        });
     use winapi::um::winuser::{KillTimer, SetTimer, WM_TIMER};
     const STATUS_TIMER: usize = 0x434a;
     let events = Rc::clone(&app);
@@ -764,12 +1249,14 @@ fn start() -> Result<(), String> {
                     Some(0)
                 }
                 WM_TIMER if wp == STATUS_TIMER => {
-                    if events.panel.visible()
-                        || (events.ui.window.visible()
-                            && matches!(
-                                events.ui.page(),
-                                theme::Page::General | theme::Page::Reliability
-                            ))
+                    events.maintenance_monitor.tick(&events);
+                    if !events.assistant.window.visible()
+                        && (events.panel.visible()
+                            || (events.ui.window.visible()
+                                && matches!(
+                                    events.ui.page(),
+                                    theme::Page::General | theme::Page::Reliability
+                                )))
                     {
                         events.launch(Action::Poll(events.generation.get()));
                     }
@@ -782,7 +1269,9 @@ fn start() -> Result<(), String> {
     unsafe {
         SetTimer(hwnd, STATUS_TIMER, 5000, None);
     }
-    app.ui.window.set_visible(true);
+    if !tray_only {
+        app.ui.window.set_visible(true);
+    }
     app.launch(Action::Refresh);
     nwg::dispatch_thread_events();
     unsafe {
@@ -790,12 +1279,21 @@ fn start() -> Result<(), String> {
     }
     let _ = nwg::unbind_raw_event_handler(&tray);
     nwg::unbind_event_handler(&handler);
+    nwg::unbind_event_handler(&setup_handler);
+    nwg::unbind_event_handler(&center_handler);
+    nwg::unbind_event_handler(&voice_handler);
     Ok(())
 }
 
 fn main() {
-    if let Err(e) = start() {
-        nwg::error_message("Jarvis Line", &e);
+    let tray_only = std::env::args_os().skip(1).any(|arg| arg == "--tray");
+    if let Err(e) = start(tray_only) {
+        if tray_only {
+            eprintln!("{e}");
+        } else {
+            nwg::error_message("Jarvis Line", &e);
+        }
+        std::process::exit(1);
     }
 }
 
@@ -806,21 +1304,44 @@ mod tests {
     #[test]
     fn refresh_updates_untouched_fields_and_preserves_local_edits() {
         let saved = Settings {
+            maintenance: Default::default(),
             line_language: "English".into(),
             tts: "piper".into(),
             speak_mode: "final_only".into(),
+            speech_enabled: true,
+            quiet_hours: String::new(),
+            max_spoken_chars: 240,
+            chime_volume_percent: 100,
+            max_queue_size: 8,
+            speak_without_prefix: false,
+            command_editor: String::new(),
             attention_enabled: true,
             volume_percent: 70,
             final_chime_enabled: true,
         };
         let mut draft = saved.clone();
         draft.volume_percent = 65;
+        draft.quiet_hours = "22:00-08:00".into();
+        draft.chime_volume_percent = 25;
+        draft.command_editor = "partial typing".into();
         draft.speak_mode = "commentary_and_final".into();
         let mut external = saved.clone();
         external.attention_enabled = false;
         external.volume_percent = 40;
+        external.speech_enabled = false;
+        external.max_spoken_chars = 120;
+        external.max_queue_size = 4;
+        external.speak_without_prefix = true;
+        external.chime_volume_percent = 50;
         let reconciled = merge_draft(&saved, &draft, &external);
         assert_eq!(reconciled.volume_percent, 65);
+        assert_eq!(reconciled.quiet_hours, "22:00-08:00");
+        assert_eq!(reconciled.chime_volume_percent, 25);
+        assert!(!reconciled.speech_enabled);
+        assert_eq!(reconciled.max_spoken_chars, 120);
+        assert_eq!(reconciled.max_queue_size, 4);
+        assert!(reconciled.speak_without_prefix);
+        assert_eq!(reconciled.command_editor, "partial typing");
         assert_eq!(reconciled.speak_mode, "commentary_and_final");
         assert!(!reconciled.attention_enabled);
         assert_eq!(reconciled.tts, "piper");

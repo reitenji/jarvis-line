@@ -157,7 +157,10 @@ pub fn read(p: &Path) -> R<Option<Vec<u8>>> {
     Ok(Some(b))
 }
 pub fn lock(p: &Path) -> R<File> {
-    let until = Instant::now() + Duration::from_secs(5);
+    lock_for(p, Duration::from_secs(5))
+}
+pub fn lock_for(p: &Path, wait: Duration) -> R<File> {
+    let until = Instant::now() + wait;
     loop {
         match OpenOptions::new()
             .read(true)
@@ -257,9 +260,12 @@ pub fn obj(b: &[u8]) -> R<Value> {
 }
 pub fn dir_id(p: &Path) -> R<String> {
     let guard = guard(p, false)?.ok_or("Missing managed directory")?;
-    let i = info(guard._handles.last().unwrap())?;
+    file_id(guard._handles.last().unwrap())
+}
+pub fn file_id(f: &File) -> R<String> {
+    let i = info(f)?;
     if i.nFileIndexHigh == 0 && i.nFileIndexLow == 0 {
-        return Err("Filesystem does not supply stable directory identities".into());
+        return Err("Filesystem does not supply stable file identities".into());
     }
     Ok(format!(
         "{}:{}:{}",

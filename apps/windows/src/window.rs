@@ -26,7 +26,7 @@ fn instance_property() -> Option<Vec<u16>> {
         .hash(&mut hash);
     Some(wide(&format!("JarvisLine.Window.{:016x}", hash.finish())))
 }
-pub fn activate_existing() -> bool {
+pub fn activate_existing(show_settings: bool) -> bool {
     let Some(key) = instance_property() else {
         return false;
     };
@@ -39,6 +39,9 @@ pub fn activate_existing() -> bool {
                 return false;
             }
             if !GetPropW(after, key.as_ptr()).is_null() {
+                if !show_settings {
+                    return true;
+                }
                 let mut pid = 0;
                 GetWindowThreadProcessId(after, &mut pid);
                 AllowSetForegroundWindow(pid);
@@ -58,6 +61,38 @@ pub fn offset(x: i32, y: i32, dpi: u32, dx: i32, dy: i32) -> (i32, i32) {
             if x >= pixel(205, dpi) { dx / 2 } else { 0 },
             (dy / 4).min(pixel(48, dpi)),
         )
+    }
+}
+
+pub fn show_taskbar(window: &nwg::Window, show: bool) {
+    let hwnd = window.handle.hwnd().unwrap();
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        let new = if show {
+            (style & !WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW
+        } else {
+            (style & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW
+        };
+        if style == new {
+            return;
+        }
+        let visible = IsWindowVisible(hwnd) != 0;
+        if visible {
+            ShowWindow(hwnd, SW_HIDE);
+        }
+        SetWindowLongW(hwnd, GWL_EXSTYLE, new as i32);
+        SetWindowPos(
+            hwnd,
+            ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        if visible {
+            ShowWindow(hwnd, SW_SHOW);
+        }
     }
 }
 
@@ -209,7 +244,7 @@ pub fn bind(
     nwg::bind_raw_event_handler(&w.handle, 0x10019, move |hwnd, msg, wp, lp| unsafe {
         let mut data = tray_data(hwnd, icon);
         let restore = || {
-            if hidden.replace(false) || IsIconic(hwnd) != 0 {
+            if hidden.replace(false) || IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
                 ShowWindow(
                     hwnd,
                     if was_zoomed.get() {
@@ -238,6 +273,10 @@ pub fn bind(
             }
             OPEN_WINDOW => {
                 restore();
+                Some(0)
+            }
+            TRAY if IsWindowEnabled(hwnd) == 0 => {
+                SetForegroundWindow(GetLastActivePopup(hwnd));
                 Some(0)
             }
             TRAY => {

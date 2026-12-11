@@ -24,6 +24,10 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Check {
+    /// Compare an extracted desktop marketplace with the files shipped in this checkout.
+    DesktopMarketplace {
+        directory: PathBuf,
+    },
     PortableCli {
         archive: PathBuf,
         #[arg(long)]
@@ -60,6 +64,9 @@ enum Check {
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 fn main() -> Result<()> {
     let check = Args::parse().check;
+    if let Check::DesktopMarketplace { directory } = &check {
+        return artifact::marketplace(directory);
+    }
     if let Check::PortableCli {
         archive,
         verify_models,
@@ -69,7 +76,7 @@ fn main() -> Result<()> {
     }
     ensure!(cfg!(target_os = "macos"), "this check requires macOS");
     match check {
-        Check::PortableCli { .. } => unreachable!(),
+        Check::PortableCli { .. } | Check::DesktopMarketplace { .. } => unreachable!(),
         Check::MacosSetup { cli } => {
             let mut home = Home::new(&cli)?;
             home.system_path = true;

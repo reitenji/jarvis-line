@@ -80,6 +80,13 @@ pub fn verify(archive: &Path, verify_models: bool) -> Result<()> {
         "expected one packaged CLI, found {}",
         clis.len()
     );
+    if cfg!(windows) {
+        let root = clis[0]
+            .parent()
+            .and_then(Path::parent)
+            .context("missing desktop root")?;
+        artifact::marketplace(&root.join("codex-plugin"))?;
+    }
     let home = Home::new(&clis[0])?;
     let instructions = home.account.join(".codex/AGENTS.md");
     let original = optional(&instructions)?;

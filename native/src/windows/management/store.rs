@@ -194,6 +194,7 @@ impl Paths {
             .unwrap()
             .extend(edits.as_object().unwrap().clone());
         crate::update_settings::validate_repo_setting(&out)?;
+        let tracked = super::uninstall_data::settings_owner(self, path.as_deref());
         let mut backed = false;
         if setup_backup {
             if let Some(b) = &src {
@@ -218,6 +219,15 @@ impl Paths {
         }
         let b = io::bytes(&out);
         io::publish(&p, src.as_deref(), &b)?;
+        if let Ok(Some(owner)) = tracked {
+            // A missing receipt makes cleanup retain the file. Writing settings does not depend on cleanup metadata.
+            let _ = super::uninstall_data::record_settings(
+                self,
+                owner,
+                &b,
+                src.as_deref().filter(|_| backed),
+            );
+        }
         Ok(backed)
     }
 }
