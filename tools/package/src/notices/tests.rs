@@ -18,7 +18,7 @@ fn fixture(
         tar.append_data(&mut header, format!("{tag}/{name}"), *data)?;
     }
     let data = tar.into_inner()?.finish()?;
-    let sha = format!("{:x}", Sha256::digest(&data));
+    let sha = hex::encode(Sha256::digest(&data));
     fs::write(cache.join(format!("registry/{tag}.crate")), data)?;
     Ok(
         format!(
