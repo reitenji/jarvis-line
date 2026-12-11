@@ -1,8 +1,8 @@
 # Privacy
 
-Last updated: December 8, 2026
+Last updated December 11, 2026
 
-Jarvis Line is a local developer tool. It does not require an account and the
+Jarvis Line provides local voice notifications for Codex. It does not require an account and the
 core project does not include analytics, advertising, crash-reporting, or
 telemetry SDKs.
 
@@ -19,8 +19,7 @@ The session watcher recognizes exact structured `request_user_input` calls and
 uses only the first question's bounded header and question. Raw tool arguments,
 question options, user answers, and call IDs are not retained.
 
-Other agent integrations can submit a short normalized event with
-`jarvis-line emit`. Those adapters control what text they provide.
+Scripts can also submit a short event with `jarvis-line emit`. Each script controls which text it passes to the speech runtime.
 
 ## What Jarvis Line Stores Locally
 

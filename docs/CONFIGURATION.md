@@ -116,8 +116,8 @@ permission alerts only when approval is routed to the user. Requests handled by
 Codex `auto_review` or the legacy `guardian_subagent` reviewer remain silent.
 Blocking Plan-mode `request_user_input` calls produce input-required alerts
 through the fail-soft session adapter; questions with an automatic resolution
-timer remain silent. Claude, Gemini, and other integrations must submit an
-explicit `attention` event through the public protocol.
+timer remain silent. To test the same alert manually, submit an explicit
+`attention` event with the CLI. [Event protocol](EVENT-PROTOCOL.md)
 
 Attention uses the same TTS, volume, maximum length, quiet-time, queue, and
 resource settings as status speech. `final_only` still allows enabled attention
