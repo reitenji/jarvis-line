@@ -576,10 +576,23 @@ fn fresh(v: &Value, cut: i64) -> bool {
     tm.tm_mday = date.day.into();
     tm.tm_hour = time.hour.into();
     tm.tm_min = time.minute.into();
-    tm.tm_sec = time.second.into();
+    let Some(second) = time.second else {
+        return false;
+    };
+    tm.tm_sec = second.into();
     let t = unsafe { _mkgmtime64(&mut tm) };
-    t >= 0 && (t - offset) * 1000 + i64::from(time.nanosecond / 1_000_000) >= cut
+    t >= 0 && (t - offset) * 1000 + i64::from(time.nanosecond.unwrap_or(0) / 1_000_000) >= cut
 }
+#[cfg(all(windows, test))]
+#[test]
+fn timestamp_cutoff_preserves_rfc3339_precision() {
+    let check = |value, cut| fresh(&serde_json::json!({"timestamp":value}), cut);
+    assert!(check("2026-01-01T00:00:00Z", 1_767_225_600_000));
+    assert!(!check("2026-01-01T00:00:00Z", 1_767_225_600_001));
+    assert!(check("2026-01-01T01:00:00.123+01:00", 1_767_225_600_123));
+    assert!(!check("2026-01-01T00:00Z", 0));
+}
+
 struct Session {
     file: File,
     key: String,
