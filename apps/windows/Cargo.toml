@@ -1,6 +1,6 @@
 [package]
 name = "jarvis-line-desktop"
-version = "0.1.0"
+version = "0.2.1"
 edition = "2021"
 license = "MIT"
 publish = false
@@ -14,7 +14,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 native-windows-gui = { version = "1.0.13", default-features = false, features = ["combobox", "notice", "embed-resource", "high-dpi"] }
 clipboard-win = "5"
-winapi = { version = "0.3", features = ["winuser", "wingdi", "dwmapi", "uxtheme"] }
+winapi = { version = "0.3", features = ["winuser", "wingdi", "dwmapi", "uxtheme", "shellapi"] }
 
 [build-dependencies]
 embed-resource = "3"

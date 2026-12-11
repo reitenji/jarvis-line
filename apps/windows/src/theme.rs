@@ -29,6 +29,7 @@ pub enum ButtonKind {
     Action,
     Primary,
     Header,
+    Light(u32, char),
 }
 
 pub struct Palette {
@@ -52,8 +53,14 @@ fn rect(x: i32, y: i32, w: i32, h: i32) -> RECT {
 fn scale(n: i32, dpi: u32) -> i32 {
     (n * dpi as i32 + 48) / 96
 }
+pub fn compact(n: i32) -> i32 {
+    (n * 88 + 50) / 100
+}
+pub fn pixel(n: i32, dpi: u32) -> i32 {
+    scale(compact(n), dpi)
+}
 fn scaled(r: [i32; 4], dpi: u32) -> RECT {
-    let [x, y, w, h] = r.map(|n| scale(n, dpi));
+    let [x, y, w, h] = r.map(|n| pixel(n, dpi));
     rect(x, y, w, h)
 }
 
@@ -88,17 +95,26 @@ unsafe fn caption(hwnd: HWND) -> String {
 unsafe fn backdrop(hwnd: HWND, dc: HDC, page: Page) {
     let saved = SaveDC(dc);
     let dpi = GetDpiForWindow(hwnd).max(96);
-    let area = |r| scaled(r, dpi);
-    let line = |x, y, w| fill(dc, &area([x, y, w, 1]), STROKE);
-    let card = |r| rounded(dc, &area(r), scale(16, dpi), CARD, STROKE);
     let mut client = mem::zeroed();
     GetClientRect(hwnd, &mut client);
+    let dx = client.right - pixel(920, dpi);
+    let dy = client.bottom - pixel(586, dpi);
+    let area = |coords| {
+        let mut r = scaled(coords, dpi);
+        let (ox, oy) = crate::window::offset(r.left, r.top, dpi, dx, dy);
+        OffsetRect(&mut r, ox, oy);
+        r
+    };
+    let line = |x, y, w| fill(dc, &area([x, y, w, 1]), STROKE);
+    let card = |r| rounded(dc, &area(r), scale(16, dpi), CARD, STROKE);
     fill(dc, &client, BG);
-    fill(dc, &area([0, 0, 920, 88]), HEADER);
-    fill(dc, &area([0, 89, 204, 421]), SIDE);
-    fill(dc, &area([203, 89, 1, 421]), STROKE);
-    line(0, 88, 920);
-    line(0, 510, 920);
+    let top = pixel(88, dpi);
+    let bottom = pixel(510, dpi) + dy;
+    fill(dc, &rect(0, 0, client.right, top), HEADER);
+    fill(dc, &rect(0, top, pixel(204, dpi), bottom - top), SIDE);
+    fill(dc, &rect(pixel(203, dpi), top, 1, bottom - top), STROKE);
+    fill(dc, &rect(0, top, client.right, 1), STROKE);
+    fill(dc, &rect(0, bottom, client.right, 1), STROKE);
     rounded(
         dc,
         &area([24, 16, 56, 56]),
@@ -123,7 +139,7 @@ unsafe fn backdrop(hwnd: HWND, dc: HDC, page: Page) {
             CYAN,
         );
     }
-    rounded(dc, &area([610, 28, 172, 34]), scale(26, dpi), BADGE, BADGE);
+    rounded(dc, &area([490, 28, 172, 34]), scale(26, dpi), BADGE, BADGE);
     match page {
         Page::General => {
             card([236, 178, 648, 96]);
@@ -149,6 +165,91 @@ unsafe fn backdrop(hwnd: HWND, dc: HDC, page: Page) {
     RestoreDC(dc, saved);
 }
 
+fn blend(bg: u32, fg: u32, amount: f32) -> u32 {
+    let channel = |shift: u32| {
+        let start = ((bg >> shift) & 255) as f32;
+        let end = ((fg >> shift) & 255) as f32;
+        (start + (end - start) * amount.clamp(0.0, 1.0)).round() as u32
+    };
+    channel(16) << 16 | channel(8) << 8 | channel(0)
+}
+
+// Rasterize the small circles and marks together so they stay smooth at fractional DPI.
+unsafe fn window_light(item: &DRAWITEMSTRUCT, color: u32, mark: char, dpi: u32) {
+    let r = item.rcItem;
+    fill(item.hDC, &r, HEADER);
+    let unit = dpi as f32 / 96.;
+    let radius = 7.25 * unit;
+    let half = (radius + 2.5 * unit).ceil() as i32;
+    let side = 2 * half;
+    let mut pt = mem::zeroed();
+    GetCursorPos(&mut pt);
+    ScreenToClient(item.hwndItem, &mut pt);
+    let focus = item.itemState & ODS_FOCUS != 0;
+    let hover = PtInRect(&r, pt) != 0;
+    let pressed = item.itemState & ODS_SELECTED != 0;
+    let face = if pressed {
+        blend(color, SIDE, 0.22)
+    } else {
+        color
+    };
+    let mut pixels = Vec::with_capacity((side * side) as usize);
+    for y in 0..side {
+        for x in 0..side {
+            let px = (x - half) as f32 + 0.5;
+            let py = (y - half) as f32 + 0.5;
+            let distance = px.hypot(py);
+            let mut base = HEADER;
+            if focus {
+                base = blend(base, MUTED, unit - (distance - radius - 1.6 * unit).abs());
+            }
+            let edge = blend(face, SIDE, 0.28);
+            base = blend(base, edge, radius + 0.5 - distance);
+            base = blend(
+                base,
+                blend(
+                    face,
+                    0xffffff,
+                    (0.035 - py / radius * 0.035).clamp(0., 0.07),
+                ),
+                radius - 0.7 * unit + 0.5 - distance,
+            );
+            let (mut a, mut b) = (px.abs(), py.abs());
+            if mark == '×' {
+                a = (px + py).abs() * std::f32::consts::FRAC_1_SQRT_2;
+                b = (px - py).abs() * std::f32::consts::FRAC_1_SQRT_2;
+            }
+            let bar = |along: f32, across: f32| (along - 2.8 * unit).max(0.).hypot(across);
+            let mut stroke = bar(a, b);
+            if mark != '−' {
+                stroke = stroke.min(bar(b, a));
+            }
+            let ink = blend(face, 0x1e232b, if hover || focus { 0.94 } else { 0.64 });
+            pixels.push(blend(base, ink, 0.7 * unit + 0.5 - stroke));
+        }
+    }
+    let mut info: BITMAPINFO = mem::zeroed();
+    info.bmiHeader.biSize = mem::size_of::<BITMAPINFOHEADER>() as u32;
+    info.bmiHeader.biWidth = side;
+    info.bmiHeader.biHeight = -side;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    SetDIBitsToDevice(
+        item.hDC,
+        (r.left + r.right) / 2 - half,
+        (r.top + r.bottom) / 2 - half,
+        side as u32,
+        side as u32,
+        0,
+        0,
+        0,
+        side as u32,
+        pixels.as_ptr() as _,
+        &info,
+        DIB_RGB_COLORS,
+    );
+}
+
 unsafe fn draw_button(item: &DRAWITEMSTRUCT, kind: ButtonKind, page: Page, icons: HFONT) {
     let dc = item.hDC;
     let saved = SaveDC(dc);
@@ -157,6 +258,11 @@ unsafe fn draw_button(item: &DRAWITEMSTRUCT, kind: ButtonKind, page: Page, icons
     let down = item.itemState & ODS_SELECTED != 0;
     let disabled = item.itemState & ODS_DISABLED != 0;
     let (parent, bg, edge, ink) = match kind {
+        ButtonKind::Light(color, symbol) => {
+            window_light(item, color, symbol, dpi);
+            RestoreDC(dc, saved);
+            return;
+        }
         ButtonKind::Nav(p, _) if p == page => (SIDE, ACTIVE, 0x406484, TEXT),
         ButtonKind::Nav(_, _) => (SIDE, SIDE, SIDE, MUTED),
         ButtonKind::Primary => (BG, 0x326aa1, 0x457bad, TEXT),
@@ -237,6 +343,30 @@ pub fn owner_draw(button: &nwg::Button) {
             (style & !(BS_TYPEMASK as i32)) | BS_OWNERDRAW as i32,
         );
     }
+}
+
+pub fn light_hover(button: &nwg::Button) -> Result<nwg::RawEventHandler, nwg::NwgError> {
+    let tracking = Cell::new(false);
+    nwg::bind_raw_event_handler(&button.handle, 0x10020, move |hwnd, msg, _, _| unsafe {
+        match msg {
+            WM_MOUSEMOVE if !tracking.get() => {
+                let mut event = TRACKMOUSEEVENT {
+                    cbSize: mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                tracking.set(TrackMouseEvent(&mut event) != 0);
+                InvalidateRect(hwnd, ptr::null(), 0);
+            }
+            WM_MOUSELEAVE => {
+                tracking.set(false);
+                InvalidateRect(hwnd, ptr::null(), 0);
+            }
+            _ => {}
+        }
+        None
+    })
 }
 
 pub fn bind(window: &nwg::Window, palette: Palette) -> Result<nwg::RawEventHandler, nwg::NwgError> {

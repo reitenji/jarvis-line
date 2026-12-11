@@ -124,6 +124,12 @@ fn package(output: Option<PathBuf>) -> Result<()> {
             build.join("release/JarvisLine.exe"),
             stage.join("JarvisLine.exe"),
         )?;
+        write_json(
+            &stage.join("desktop.json"),
+            &serde_json::json!({
+                "ui_language": "en", "first_run_piper": true
+            }),
+        )?;
         notices::collect(&app.join("Cargo.lock"), &stage.join("licenses/desktop"))?;
     }
     voice::bundle(&target, &stage, None)?;

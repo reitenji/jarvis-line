@@ -3,6 +3,7 @@
 mod runtime;
 mod theme;
 mod view;
+mod window;
 
 use native_windows_gui as nwg;
 use runtime::{Runtime, Settings, Snapshot};
@@ -393,7 +394,7 @@ impl App {
     fn event(&self, evt: nwg::Event, data: nwg::EventData, h: nwg::ControlHandle) {
         use nwg::Event::*;
         let u = &self.ui;
-        if evt == OnButtonClick && u.navigate(h) {
+        if evt == OnButtonClick && (u.window_action(h) || u.navigate(h)) {
             return;
         }
         match evt {
@@ -453,6 +454,9 @@ impl App {
 }
 
 fn start() -> Result<(), String> {
+    if window::activate_existing() {
+        return Ok(());
+    }
     // MinGW supplies the executable manifest. Establish system DPI awareness
     // before NWG creates any windows on older MinGW toolchains.
     #[cfg(target_env = "gnu")]

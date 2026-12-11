@@ -94,6 +94,9 @@ pub struct View {
     pub save: Button,
     pub test: Button,
     pub refresh: Button,
+    minimize: Button,
+    zoom: Button,
+    close: Button,
     pub status: Label,
     pub connected: Label,
     pub message: Label,
@@ -115,6 +118,7 @@ pub struct View {
 
 impl Drop for View {
     fn drop(&mut self) {
+        crate::window::remove_icon(self.window.handle.hwnd().unwrap());
         for handler in self.handlers.drain(..) {
             let _ = nwg::unbind_raw_event_handler(&handler);
         }
@@ -124,13 +128,13 @@ fn font(family: &str, size: u32, weight: u32) -> Result<Font, NwgError> {
     let mut f = Font::default();
     Font::builder()
         .family(family)
-        .size_absolute(size)
+        .size_absolute(theme::compact(size as i32) as u32)
         .weight(weight)
         .build(&mut f)?;
     Ok(f)
 }
 fn label(w: &Window, value: &str, r: [i32; 4], font: &Font) -> Result<Label, NwgError> {
-    let [x, y, width, height] = r;
+    let [x, y, width, height] = r.map(theme::compact);
     let mut control = Label::default();
     nwg::Label::builder()
         .parent(w)
@@ -143,7 +147,7 @@ fn label(w: &Window, value: &str, r: [i32; 4], font: &Font) -> Result<Label, Nwg
     Ok(control)
 }
 fn button(w: &Window, value: &str, r: [i32; 4], font: &Font) -> Result<Button, NwgError> {
-    let [x, y, width, height] = r;
+    let [x, y, width, height] = r.map(theme::compact);
     let mut control = Button::default();
     Button::builder()
         .parent(w)
@@ -159,8 +163,8 @@ fn picker(w: &Window, y: i32) -> Result<Picker, NwgError> {
     let mut control = Picker::default();
     Picker::builder()
         .parent(w)
-        .position((502, y))
-        .size((370, 205))
+        .position((theme::compact(502), theme::compact(y)))
+        .size((theme::compact(370), theme::compact(205)))
         .build(&mut control)?;
     Ok(control)
 }
@@ -188,10 +192,15 @@ impl View {
         let mut window = Window::default();
         Window::builder()
             .title("Jarvis Line")
-            .size((920, 586))
+            .size((theme::compact(920), theme::compact(586)))
             .center(true)
             .icon(Some(&icon))
-            .flags(nwg::WindowFlags::WINDOW | nwg::WindowFlags::MINIMIZE_BOX)
+            .flags(
+                nwg::WindowFlags::POPUP
+                    | nwg::WindowFlags::SYS_MENU
+                    | nwg::WindowFlags::MINIMIZE_BOX
+                    | nwg::WindowFlags::MAXIMIZE_BOX,
+            )
             .build(&mut window)?;
         let w = &window;
         let mut palette = Palette {
@@ -341,8 +350,8 @@ impl View {
         add(
             co,
             l.t(
-                "Review and trust the registered hooks in Codex.",
-                "Kayıtlı kancaları Codex’te inceleyip onayla.",
+                "Open /hooks in Codex to review and trust the two Jarvis hooks.",
+                "İki Jarvis kancasını inceleyip onaylamak için Codex’te /hooks aç.",
             ),
             [236, 266, 640, 36],
             &body,
@@ -363,7 +372,7 @@ impl View {
         )?;
         let title = new_label("", [280, 110, 575, 53], &page_title, TEXT, BG)?;
         let title_icon = new_label("", [238, 122, 35, 32], &icons, CYAN, BG)?;
-        let status = new_label("…", [623, 33, 149, 25], &detail, MUTED, BADGE)?;
+        let status = new_label("…", [503, 33, 149, 25], &detail, MUTED, BADGE)?;
         let message = new_label("", [24, 527, 665, 54], &detail, MUTED, BG)?;
         let current_voice = new_label("…", [262, 190, 385, 42], &heading, TEXT, CARD)?;
         let current_mode = new_label("", [262, 237, 411, 30], &body, MUTED, CARD)?;
@@ -389,8 +398,23 @@ impl View {
         }
         let refresh = make_button(
             l.t("Refresh", "Yenile"),
-            [792, 22, 108, 44],
+            [665, 22, 100, 44],
             ButtonKind::Header,
+        )?;
+        let minimize = make_button(
+            l.t("Minimize to tray", "Bildirim alanına küçült"),
+            [821, 22, 28, 44],
+            ButtonKind::Light(0xffbd44, '−'),
+        )?;
+        let zoom = make_button(
+            l.t("Maximize or restore", "Büyüt veya geri al"),
+            [849, 22, 28, 44],
+            ButtonKind::Light(0x29c940, '+'),
+        )?;
+        let close = make_button(
+            l.t("Close to tray", "Pencereyi tepsiye kapat"),
+            [877, 22, 28, 44],
+            ButtonKind::Light(0xff605c, '×'),
         )?;
         let runtime = make_button(
             l.t("Start listening", "Takibi başlat"),
@@ -423,8 +447,8 @@ impl View {
         let mut attention = nwg::CheckBox::default();
         nwg::CheckBox::builder()
             .parent(w)
-            .position((502, 302))
-            .size((287, 38))
+            .position((theme::compact(502), theme::compact(302)))
+            .size((theme::compact(287), theme::compact(38)))
             .text(l.t("Enable alerts", "Uyarıları aç"))
             .build(&mut attention)?;
         palette
@@ -433,7 +457,19 @@ impl View {
         let mut notice = nwg::Notice::default();
         nwg::Notice::builder().parent(w).build(&mut notice)?;
         let handlers = vec![
+            crate::window::bind(
+                w,
+                icon.handle as _,
+                test.handle.hwnd().unwrap(),
+                runtime.handle.hwnd().unwrap(),
+                l,
+                [&refresh, &minimize, &zoom, &close].map(|b| b.handle.hwnd().unwrap()),
+                Rc::clone(&page),
+            )?,
             theme::bind(w, palette)?,
+            theme::light_hover(&minimize)?,
+            theme::light_hover(&zoom)?,
+            theme::light_hover(&close)?,
             theme::style_picker(&language)?,
             theme::style_picker(&voice)?,
             theme::style_picker(&mode)?,
@@ -451,6 +487,9 @@ impl View {
             save,
             test,
             refresh,
+            minimize,
+            zoom,
+            close,
             status,
             connected,
             message,
@@ -471,6 +510,27 @@ impl View {
         };
         ui.show(Page::General);
         Ok(ui)
+    }
+    pub fn window_action(&self, h: nwg::ControlHandle) -> bool {
+        use winapi::um::winuser::*;
+        let hwnd = self.window.handle.hwnd().unwrap();
+        unsafe {
+            let cmd = if h == self.minimize {
+                SC_MINIMIZE
+            } else if h == self.zoom {
+                if IsZoomed(hwnd) != 0 {
+                    SC_RESTORE
+                } else {
+                    SC_MAXIMIZE
+                }
+            } else if h == self.close {
+                SC_CLOSE
+            } else {
+                return false;
+            };
+            PostMessageW(hwnd, WM_SYSCOMMAND, cmd, 0);
+        }
+        true
     }
     pub fn navigate(&self, h: nwg::ControlHandle) -> bool {
         if let Some((page, _)) = self.nav.iter().find(|(_, b)| b.handle == h) {
@@ -511,11 +571,7 @@ impl View {
         self.attention.set_visible(speech);
         self.save.set_visible(voice || speech);
         self.test.set_visible(general || voice);
-        if voice {
-            self.test.set_position(694, 422);
-        } else {
-            self.test.set_position(682, 203);
-        }
+        crate::window::layout(&self.window);
         theme::repaint(&self.window);
     }
     pub fn update_overview(&self, s: &Snapshot, l: Locale) {

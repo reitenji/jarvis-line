@@ -1,6 +1,8 @@
 # Jarvis Line for Windows
 
-Extract the entire Windows x64 ZIP to a permanent folder and open **JarvisLine.exe**. The manager launches the Rust CLI in the adjacent `bin` folder. Windows systems with Turkish display or regional settings show Turkish controls. Other systems show English controls.
+Run **JarvisLine-Windows-x64-Setup.msi** to install Jarvis Line for your Windows account. Open it from Start or the desktop. Windows Settings → Apps → Installed apps includes its uninstaller.
+
+For portable use, extract the entire x64 ZIP and open **JarvisLine.exe**. Keep its adjacent folders together. Both packages use your Windows account's Codex settings and cached voices. On another machine the English Piper model downloads on first setup after license approval.
 
 An installation can add a UTF-8 `desktop.json` next to `JarvisLine.exe`. For example, `{"ui_language":"en","first_run_piper":true}` opens the English interface and offers to install the English Piper voice when there are no saved speech settings. Accepting the model license downloads and verifies the voice and starts listening. The manager reuses saved settings on later launches. Use `"tr"` for Turkish controls.
 
@@ -10,6 +12,8 @@ An installation can add a UTF-8 `desktop.json` next to `JarvisLine.exe`. For exa
 
 Hooks reference the absolute installation path. Disconnect and stop listening before moving the folder. Reconnect from the new location.
 
+The yellow button in the upper right hides the window in the Windows notification area. One click on the tray icon opens a menu with Open Jarvis Line, listening controls, a voice test and Quit manager. The icon is also available while the window is open. Green toggles maximized size. Red closes the window to the tray. Use Quit manager in the tray menu to exit the desktop manager.
+
 ## Build
 
 On a Windows x64 Rust development machine, run this command from the repository root to produce the complete ZIP under `dist`.
@@ -17,6 +21,12 @@ On a Windows x64 Rust development machine, run this command from the repository 
 ```powershell
 cargo run --locked --manifest-path tools/package/Cargo.toml -- package
 ```
+
+With WiX Toolset 3.14 installed, build the per-user Windows Installer package from that ZIP.
+
+~~~powershell
+.\apps\windows\installer\build.ps1 -PortableZip .\dist\JarvisLine-windows-x86_64.zip -OutputDirectory .\dist
+~~~
 
 For desktop-only development, run the commands below and place the resulting `JarvisLine.exe` in the root of an extracted Windows runtime archive. The desktop needs the Windows resource compiler supplied by the MSVC Windows SDK or MinGW-w64 toolchain.
 
