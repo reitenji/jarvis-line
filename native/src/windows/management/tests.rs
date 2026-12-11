@@ -177,6 +177,38 @@ fn plan(tts: &str) -> serde_json::Value {
     json!({"version":1,"tts":tts,"language":"English","agent_target":"codex","instruction_scope":"global","speak_mode":"final_only","start_runtime":false,"test_voice":false,"install_codex_hook":false})
 }
 #[test]
+fn setup_claude_requires_explicit_opt_in_and_matching_target() {
+    let (temp, paths) = fixture();
+    let bin = temp.path().join("bin");
+    let settings = paths.home.join(".claude/settings.json");
+    let mut request = plan("system");
+    request["install_claude_hook"] = true.into();
+    assert_eq!(setup::apply(&paths, &bin, Ok(request.clone())).0, 2);
+    assert!(!paths.home.exists());
+    request["agent_target"] = "claude".into();
+    request["install_claude_hook"] = false.into();
+    let (status, report) = setup::apply(&paths, &bin, Ok(request.clone()));
+    assert_eq!(status, 0, "{report}");
+    assert_eq!(report["instruction"]["filename"], "CLAUDE.md");
+    assert!(!settings.exists());
+    request["install_claude_hook"] = true.into();
+    let (status, report) = setup::apply(&paths, &bin, Ok(request));
+    assert_eq!(status, 0, "{report}");
+    let steps = report["steps"].as_array().unwrap();
+    assert!(steps
+        .iter()
+        .any(|s| s["name"] == "claude_hook" && s["ok"] == true));
+    let health = &steps.last().unwrap()["result"]["result"];
+    assert_eq!(health["claude_hook_installed"], true);
+    assert_eq!(health["codex_hook_installed"], false);
+    assert_eq!(
+        paths.effective().unwrap()["integration_claude_enabled"],
+        true
+    );
+    assert!(settings.exists());
+    assert!(!paths.codex().join("hooks.json").exists());
+}
+#[test]
 fn maintenance_controls_round_trip_and_reject_unknown_options() {
     let (temp, paths) = fixture();
     let bin = temp.path().join("bin");

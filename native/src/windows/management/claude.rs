@@ -26,7 +26,7 @@ fn command(exe: &str, event: &str) -> Value {
     json!({"command":exe,"args":["claude-hook",event]})
 }
 
-fn registered(p: &Paths, bin: &Path) -> R<bool> {
+pub(super) fn registered(p: &Paths, bin: &Path) -> R<bool> {
     let Some(raw) = io::read(&p.home.join(".claude/settings.json"))? else {
         return Ok(false);
     };

@@ -56,6 +56,7 @@ pub(super) fn parse_argv(value: &str) -> R<Value> {
 pub fn health(p: &Paths, bin: &Path) -> R<Value> {
     let cfg = p.effective()?;
     let mut v = runtime_status(p, bin, &cfg)?;
+    v["claude_hook_installed"] = claude::registered(p, bin).unwrap_or(false).into();
     for (id, k) in [
         ("piper", "piper"),
         ("kokoro", "kokoro"),

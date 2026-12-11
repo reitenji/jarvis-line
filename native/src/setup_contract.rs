@@ -168,13 +168,8 @@ pub(crate) fn plan(mut p: Value) -> R<Value> {
     if p["install_codex_hook"] == true && p["agent_target"] != "codex" {
         return Err("Codex hook installation requires the codex target".into());
     }
-    if p["install_claude_hook"] == true {
-        if cfg!(windows) {
-            return Err("Claude Code hook installation is not available on Windows yet".into());
-        }
-        if p["agent_target"] != "claude" {
-            return Err("Claude Code hook installation requires the claude target".into());
-        }
+    if p["install_claude_hook"] == true && p["agent_target"] != "claude" {
+        return Err("Claude Code hook installation requires the claude target".into());
     }
     if !p["project_path"].is_null() {
         if p["project_path"].as_str().is_none_or(|s| s.contains('\0')) {

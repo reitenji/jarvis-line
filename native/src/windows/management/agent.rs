@@ -244,6 +244,13 @@ pub fn wizard(p: &Paths, bin: &Path, test: bool) -> R<u8> {
         v["install_codex_hook"] = prompt("Install or refresh Codex hooks? Type yes", "no")?
             .eq_ignore_ascii_case("yes")
             .into()
+    } else if target == "claude" {
+        v["install_claude_hook"] = prompt(
+            "Install or refresh Claude Code hooks and enable speech? Type yes",
+            "no",
+        )?
+        .eq_ignore_ascii_case("yes")
+        .into()
     }
     let v = contract::plan(v)?;
     if !prompt(
