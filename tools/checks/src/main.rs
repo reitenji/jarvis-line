@@ -16,7 +16,7 @@ fn check_sbom(data: &Value, name: &str, version: &str) -> bool {
 
 fn run(args: &[String]) -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let cargo: toml::Value = fs::read_to_string(root.join("native/Cargo.toml"))?.parse()?;
+    let cargo: toml::Table = fs::read_to_string(root.join("native/Cargo.toml"))?.parse()?;
     let name = cargo["package"]["name"]
         .as_str()
         .ok_or("missing crate name")?;
