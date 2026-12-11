@@ -103,6 +103,123 @@ fn setup_command_backend_writes_once_without_launch_or_hook() {
     assert!(!p.codex().join("hooks.json").exists());
     assert!(!p.hooks().join(".jarvis_line_state.json").exists());
 }
+
+#[test]
+fn desktop_inspect_reads_sparse_and_legacy_audio_settings() {
+    let (dir, p) = fixture();
+    let bin = dir.path().join("bin");
+    let snapshot = || setup::inspect(&p, &bin, Some("English")).unwrap();
+    let defaults = snapshot();
+    assert_eq!(defaults["current"]["volume_percent"], 70);
+    assert_eq!(defaults["current"]["final_chime_enabled"], true);
+    assert_eq!(defaults["speech_enabled"], true);
+    fs::create_dir_all(p.hooks()).unwrap();
+    fs::write(p.legacy(), br#"{"volume":"0.375","line_language":"Turkish","speech_enabled":false,"final_chime_enabled":false}"#).unwrap();
+    let existing = snapshot();
+    assert_eq!(existing["current"]["line_language"], "Turkish");
+    assert_eq!(existing["current"]["tts"], "kokoro");
+    assert_eq!(existing["current"]["volume_percent"], 38);
+    assert_eq!(existing["current"]["final_chime_enabled"], false);
+    assert_eq!(existing["speech_enabled"], false);
+}
+
+#[test]
+fn desktop_conditional_inspection_is_read_only_on_a_fresh_profile() {
+    let (dir, p) = fixture();
+    let args = [
+        "setup",
+        "inspect",
+        "--language",
+        "English",
+        "--json",
+        "--with-status",
+        "--known-catalog",
+        "stale",
+    ];
+    assert_eq!(
+        super::super::commands::execute(&p, dir.path(), &args).unwrap(),
+        0
+    );
+    assert!(!p.home.exists());
+}
+
+#[test]
+fn desktop_poll_reads_live_changes_and_rechecks_a_changed_voice_file() {
+    let (dir, p) = fixture();
+    let model = dir.path().join("test.onnx");
+    p.save(
+        &json!({"tts":"system", "piper_model_path":model, "volume":0.2}),
+        Some(&json!({})),
+        false,
+    )
+    .unwrap();
+    let inspect = |known| setup::desktop(&p, dir.path(), Some("English"), known).unwrap();
+    let first = inspect(None);
+    assert_eq!(first["backend_options"].as_array().unwrap().len(), 5);
+    let known = first["catalog"].as_str().unwrap();
+    p.save(&json!({"volume":0.4}), None, false).unwrap();
+    fs::write(p.hooks().join("jarvis_line_trace.jsonl"), r#"{"message_id":"private","event":"completed","phase":"final_answer","ts_ms":42,"text":"private"}"#).unwrap();
+    let poll = inspect(Some(known));
+    assert!(poll.get("backend_options").is_none());
+    assert_eq!(poll["current"]["volume_percent"], 40);
+    assert_eq!(
+        poll["status"]["last_delivery"],
+        json!({"phase":"final","state":"completed"})
+    );
+    fs::write(model, b"changed file").unwrap();
+    let changed = inspect(Some(known));
+    assert_ne!(changed["catalog"], known);
+    assert_eq!(changed["backend_options"].as_array().unwrap().len(), 5);
+}
+
+#[test]
+fn desktop_apply_edits_volume_and_chime_in_one_config_write() {
+    let (dir, p) = fixture();
+    let bin = dir.path().join("bin");
+    let exe = dir.path().join("silent.exe");
+    fs::write(&exe, b"fixture; never executed").unwrap();
+    let original = json!({"tts":"command","command":[exe,"{text}"],"volume":0.375,"speech_enabled":false,"keep":17});
+    p.save(&original, Some(&json!({})), false).unwrap();
+    let mut request = plan("command");
+    request["volume_percent"] = 38.into();
+    request["final_chime_enabled"] = false.into();
+    let (code, result) = setup::apply(&p, &bin, Ok(request.clone()));
+    assert_eq!(code, 0, "{result}");
+    let after = p.raw().unwrap().0;
+    assert_eq!(after["volume"], 0.375);
+    assert_eq!(after["final_chime_enabled"], false);
+    assert_eq!(after["speech_enabled"], false);
+    assert_eq!(after["keep"], 17);
+    assert_eq!(
+        io::obj(&fs::read(p.primary().with_extension("json.setup.bak")).unwrap()).unwrap(),
+        original
+    );
+    request["volume_percent"] = 12.into();
+    request["speak_mode"] = "commentary_and_final".into();
+    let (code, result) = setup::apply(&p, &bin, Ok(request));
+    assert_eq!(code, 0, "{result}");
+    assert_eq!(p.raw().unwrap().0["volume"], 0.12);
+    assert_eq!(p.raw().unwrap().0["speech_enabled"], true);
+}
+
+#[test]
+fn desktop_apply_rejects_invalid_audio_settings_before_writing() {
+    let (dir, p) = fixture();
+    for (key, value) in [
+        ("volume_percent", json!(-1)),
+        ("volume_percent", json!(101)),
+        ("volume_percent", json!(1.5)),
+        ("volume_percent", json!(null)),
+        ("final_chime_enabled", json!(0)),
+    ] {
+        let mut request = plan("system");
+        request[key] = value;
+        let (code, result) = setup::apply(&p, dir.path(), Ok(request));
+        assert_eq!(code, 2, "{result}");
+        assert!(result["error"].as_str().unwrap().contains(key));
+        assert!(!p.primary().exists());
+    }
+}
 #[test]
 fn uninstall_keeps_ambiguous_and_foreign_hooks() {
     let (dir, p) = fixture();

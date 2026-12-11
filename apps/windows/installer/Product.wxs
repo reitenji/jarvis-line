@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="Jarvis Line" Language="1033" Version="$(var.Version)"
+           Manufacturer="Jarvis Line" UpgradeCode="{72461C82-B443-47D8-8AEF-604B4E6EF528}">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" Platform="x64" />
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Jarvis Line is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <Icon Id="JarvisIcon" SourceFile="$(var.AppIcon)" />
+    <Property Id="ARPPRODUCTICON" Value="JarvisIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/reitenji/jarvis-line" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+    <UIRef Id="WixUI_Minimal" />
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="UserPrograms" Name="Programs">
+          <Directory Id="INSTALLFOLDER" Name="Jarvis Line" />
+        </Directory>
+      </Directory>
+      <Directory Id="DesktopFolder" />
+      <Directory Id="ProgramMenuFolder" />
+    </Directory>
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="Shortcuts" Guid="{DE1D27A3-32BF-4CE1-AD64-CC7FCDF0125E}">
+        <RemoveFolder Id="EmptyUserPrograms" Directory="UserPrograms" On="uninstall" />
+        <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="Jarvis Line"
+                  Target="[INSTALLFOLDER]JarvisLine.exe" WorkingDirectory="INSTALLFOLDER" Icon="JarvisIcon" />
+        <Shortcut Id="DesktopShortcut" Directory="DesktopFolder" Name="Jarvis Line"
+                  Target="[INSTALLFOLDER]JarvisLine.exe" WorkingDirectory="INSTALLFOLDER" Icon="JarvisIcon" />
+        <RegistryValue Root="HKCU" Key="Software\Jarvis Line\Installer" Name="Shortcuts"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+    <Feature Id="Desktop" Title="Jarvis Line" Level="1">
+      <ComponentRef Id="Shortcuts" />
+      <ComponentGroupRef Id="Payload" />
+    </Feature>
+    <CustomAction Id="DisconnectHooks" FileKey="RuntimeExe" ExeCommand="uninstall codex"
+                  Execute="deferred" Impersonate="yes" Return="check" />
+    <InstallExecuteSequence>
+      <Custom Action="DisconnectHooks" Before="RemoveFiles">Installed AND REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+    </InstallExecuteSequence>
+  </Product>
+</Wix>

@@ -56,6 +56,7 @@ pub(crate) fn plan(mut p: Value) -> R<Value> {
     ];
     if let Some(k) = obj.keys().find(|k| {
         !bools.contains(&k.as_str())
+            && !(cfg!(windows) && matches!(k.as_str(), "volume_percent" | "final_chime_enabled"))
             && ![
                 "version",
                 "language",
@@ -71,6 +72,21 @@ pub(crate) fn plan(mut p: Value) -> R<Value> {
     }
     if p["version"] != 1 {
         return Err("unsupported setup plan version".into());
+    }
+    #[cfg(windows)]
+    {
+        if obj
+            .get("volume_percent")
+            .is_some_and(|v| v.as_u64().is_none_or(|n| n > 100))
+        {
+            return Err("volume_percent must be a whole number between 0 and 100".into());
+        }
+        if obj
+            .get("final_chime_enabled")
+            .is_some_and(|v| !v.is_boolean())
+        {
+            return Err("final_chime_enabled must be boolean".into());
+        }
     }
     p["language"] = language(p["language"].as_str().unwrap_or(""))?.into();
     for (k, opts) in [

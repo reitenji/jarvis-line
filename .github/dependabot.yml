@@ -1,7 +1,7 @@
 version: 2
 updates:
   - package-ecosystem: cargo
-    directories: ["/native", "/tools/checks", "/tools/package", "/tools/verify"]
+    directories: ["/native", "/apps/windows", "/tools/checks", "/tools/package", "/tools/verify"]
     target-branch: develop
     schedule:
       interval: weekly

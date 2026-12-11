@@ -189,7 +189,10 @@ fn wizard(bin: &Path, test: bool) -> R<i32> {
         "Voice (system, kokoro, piper, macos, command)",
         current["tts"].as_str().unwrap_or("system"),
     )?;
-    let target = prompt("Agent (agents, codex, claude, gemini)", "agents")?;
+    let target = prompt(
+        "Instruction template (codex, agents, claude, gemini)",
+        "agents",
+    )?;
     let mode = prompt(
         "Speak mode (final_only or commentary_and_final)",
         current["speak_mode"].as_str().unwrap_or("final_only"),

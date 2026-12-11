@@ -32,7 +32,7 @@ pub fn show(args: &[OsString]) -> Option<ExitCode> {
             println!("Usage: jarvis-line {name} {usage}");
         }
         None => {
-            println!("Voice notifications for AI coding agents.\n\nUsage: jarvis-line COMMAND [OPTIONS]\n");
+            println!("Local voice notifications for Codex.\n\nUsage: jarvis-line COMMAND [OPTIONS]\n");
             for (cmd, usage) in COMMANDS {
                 println!("  {cmd:<15} {usage}");
             }

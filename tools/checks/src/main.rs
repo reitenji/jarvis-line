@@ -16,7 +16,7 @@ fn check_sbom(data: &Value, name: &str, version: &str) -> bool {
 
 fn run(args: &[String]) -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let cargo: toml::Value = fs::read_to_string(root.join("native/Cargo.toml"))?.parse()?;
+    let cargo: toml::Table = fs::read_to_string(root.join("native/Cargo.toml"))?.parse()?;
     let name = cargo["package"]["name"]
         .as_str()
         .ok_or("missing crate name")?;
@@ -40,7 +40,10 @@ fn run(args: &[String]) -> Result<()> {
             let build = string("CFBundleVersion").unwrap_or("");
             let plugin: Value =
                 serde_json::from_slice(&fs::read(root.join("plugins/jarvis-line/plugin.json"))?)?;
+            let windows: toml::Table =
+                fs::read_to_string(root.join("apps/windows/Cargo.toml"))?.parse()?;
             if string("CFBundleShortVersionString") != Some(version)
+                || windows["package"]["version"].as_str() != Some(version)
                 || plugin["version"] != version
                 || build.is_empty()
                 || !build.bytes().all(|b| b.is_ascii_digit())
@@ -48,7 +51,9 @@ fn run(args: &[String]) -> Result<()> {
                     .get(1)
                     .is_some_and(|tag| tag.strip_prefix('v') != Some(version))
             {
-                return Err("crate, plugin, app, bundle build or release tag mismatch".into());
+                return Err(
+                    "runtime, plugin, desktop version, bundle build or release tag mismatch".into(),
+                );
             }
         }
         _ => return Err("expected: version [vX.Y.Z] | sbom FILE".into()),

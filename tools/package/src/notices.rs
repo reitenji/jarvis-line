@@ -15,7 +15,7 @@ const REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
 mod tests;
 
 pub fn collect(lock: &Path, dest: &Path) -> Result<()> {
-    let lock: toml::Value = fs::read_to_string(lock)?.parse()?;
+    let lock: toml::Table = fs::read_to_string(lock)?.parse()?;
     let packages = lock
         .get("package")
         .and_then(|v| v.as_array())
@@ -31,8 +31,10 @@ pub fn collect(lock: &Path, dest: &Path) -> Result<()> {
     let cache = cargo.join("registry/cache");
     let mut crates = Vec::new();
     for pkg in packages {
-        if pkg.get("name").and_then(|v| v.as_str()) == Some("jarvis-line")
-            && pkg.get("source").is_none()
+        if matches!(
+            pkg.get("name").and_then(|v| v.as_str()),
+            Some("jarvis-line" | "jarvis-line-desktop")
+        ) && pkg.get("source").is_none()
         {
             continue;
         }
@@ -97,7 +99,7 @@ fn copy_crate(pkg: &toml::Value, cache: &Path, dest: &Path) -> Result<Value> {
     for entry in fs::read_dir(cache)? {
         let archive = entry?.path().join(format!("{tag}.crate"));
         match fs::read(&archive) {
-            Ok(bytes) if format!("{:x}", Sha256::digest(&bytes)) == checksum => {
+            Ok(bytes) if hex::encode(Sha256::digest(&bytes)) == checksum => {
                 data = Some(bytes);
                 break;
             }
@@ -120,7 +122,7 @@ fn copy_crate(pkg: &toml::Value, cache: &Path, dest: &Path) -> Result<Value> {
             );
             let mut text = String::new();
             entry.read_to_string(&mut text)?;
-            manifest = Some(text.parse::<toml::Value>()?);
+            manifest = Some(text.parse::<toml::Table>()?);
             break;
         }
     }
@@ -169,6 +171,39 @@ fn copy_crate(pkg: &toml::Value, cache: &Path, dest: &Path) -> Result<Value> {
         found |= required.map_or(license, |p| p == rel);
         fs::create_dir_all(dst.parent().unwrap())?;
         io::copy(&mut entry, &mut fs::File::create_new(dst)?)?;
+    }
+    if !found && required.is_none() {
+        // These crates publish the license files only in their source repositories.
+        let notices: &[(&str, &[u8])] = match tag.as_str() {
+            "clipboard-win-5.5.0" => &[(
+                "LICENSE",
+                include_bytes!("../notices/clipboard-win.LICENSE"),
+            )],
+            "native-windows-gui-1.0.13" => &[(
+                "LICENSE",
+                include_bytes!("../notices/native-windows-gui.LICENSE"),
+            )],
+            "winapi-build-0.1.1" => &[(
+                "LICENSE-MIT",
+                include_bytes!("../notices/winapi.LICENSE-MIT"),
+            )],
+            "winapi-i686-pc-windows-gnu-0.4.0" | "winapi-x86_64-pc-windows-gnu-0.4.0" => &[
+                (
+                    "LICENSE-MIT",
+                    include_bytes!("../notices/winapi.LICENSE-MIT"),
+                ),
+                (
+                    "LICENSE-APACHE",
+                    include_bytes!("../notices/winapi.LICENSE-APACHE"),
+                ),
+            ],
+            _ => &[],
+        };
+        for (name, bytes) in notices {
+            fs::create_dir_all(dest.join(&tag))?;
+            fs::write(dest.join(&tag).join(name), bytes)?;
+            found = true;
+        }
     }
     ensure!(
         found,

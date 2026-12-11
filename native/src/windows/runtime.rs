@@ -47,7 +47,7 @@ fn now() -> i64 {
         .as_millis() as i64
 }
 fn digest(parts: &[&str], n: usize) -> String {
-    format!("{:x}", Sha256::digest(parts.join("\0")))[..n.min(64)].to_owned()
+    hex::encode(Sha256::digest(parts.join("\0")))[..n.min(64)].to_owned()
 }
 fn nonce() -> io::Result<String> {
     let mut buf = [0u8; 16];
@@ -576,10 +576,23 @@ fn fresh(v: &Value, cut: i64) -> bool {
     tm.tm_mday = date.day.into();
     tm.tm_hour = time.hour.into();
     tm.tm_min = time.minute.into();
-    tm.tm_sec = time.second.into();
+    let Some(second) = time.second else {
+        return false;
+    };
+    tm.tm_sec = second.into();
     let t = unsafe { _mkgmtime64(&mut tm) };
-    t >= 0 && (t - offset) * 1000 + i64::from(time.nanosecond / 1_000_000) >= cut
+    t >= 0 && (t - offset) * 1000 + i64::from(time.nanosecond.unwrap_or(0) / 1_000_000) >= cut
 }
+#[cfg(all(windows, test))]
+#[test]
+fn timestamp_cutoff_preserves_rfc3339_precision() {
+    let check = |value, cut| fresh(&serde_json::json!({"timestamp":value}), cut);
+    assert!(check("2026-01-01T00:00:00Z", 1_767_225_600_000));
+    assert!(!check("2026-01-01T00:00:00Z", 1_767_225_600_001));
+    assert!(check("2026-01-01T01:00:00.123+01:00", 1_767_225_600_123));
+    assert!(!check("2026-01-01T00:00Z", 0));
+}
+
 struct Session {
     file: File,
     key: String,
@@ -798,12 +811,31 @@ fn supervise(
         }
     }
 }
-fn guard(st: &Store, id: Option<&str>, j: &Value) -> io::Result<Value> {
+fn stop_blocks_playback(state: &Value, preview_after_stop: Option<i64>) -> bool {
+    stopped(state)
+        && !preview_after_stop
+            .is_some_and(|stamp| state["__runtime__"]["updated_ts_ms"].as_i64() == Some(stamp))
+}
+
+#[test]
+fn stopped_runtime_allows_a_new_manual_sample_until_the_next_stop() {
+    let state = json!({"__runtime__": {"stopped": true, "updated_ts_ms": 42}});
+    assert!(stop_blocks_playback(&state, None));
+    assert!(!stop_blocks_playback(&state, Some(42)));
+    assert!(stop_blocks_playback(&state, Some(41)));
+}
+
+fn guard(
+    st: &Store,
+    id: Option<&str>,
+    j: &Value,
+    preview_after_stop: Option<i64>,
+) -> io::Result<Value> {
     let cfg = st.config()?;
     jobs::policy(&cfg, jobs::field(j, "phase")).map_err(io::Error::other)?;
     let _l = st.lock()?;
     let s = st.state()?;
-    if stopped(&s) || id.is_some_and(|id| !active(&s, AUDIO, id)) {
+    if stop_blocks_playback(&s, preview_after_stop) || id.is_some_and(|id| !active(&s, AUDIO, id)) {
         return Err(io::Error::other("retired"));
     }
     if id.is_some() {
@@ -820,7 +852,19 @@ fn guard(st: &Store, id: Option<&str>, j: &Value) -> io::Result<Value> {
     Ok(cfg)
 }
 fn play(st: &Store, id: Option<&str>, j: &Value, preview: Option<&Value>) -> io::Result<()> {
-    let g = || guard(st, id, j).map(drop);
+    // A manually requested sample can play after Stop. A subsequent Stop
+    // cancels that sample as usual, including while it waits for the audio lock.
+    let preview_after_stop = if preview.is_some() && id.is_none() {
+        let _lock = st.lock()?;
+        let state = st.state()?;
+        state["__runtime__"]["updated_ts_ms"]
+            .as_i64()
+            .filter(|_| stopped(&state))
+    } else {
+        None
+    };
+    let check = || guard(st, id, j, preview_after_stop);
+    let g = || check().map(drop);
     let path = st.hooks.join(".jarvis_line_audio.lock");
     let _audio = loop {
         g()?;
@@ -829,7 +873,7 @@ fn play(st: &Store, id: Option<&str>, j: &Value, preview: Option<&Value>) -> io:
             r => break r?,
         }
     };
-    let cfg = guard(st, id, j)?;
+    let cfg = check()?;
     let cfg = preview.unwrap_or(&cfg);
     let text = jobs::field(j, "jarvis_line");
     if text.trim().is_empty() || text.len() > 16384 || text.contains('\0') {
@@ -839,7 +883,7 @@ fn play(st: &Store, id: Option<&str>, j: &Value, preview: Option<&Value>) -> io:
         trace_event(&st.hooks, "speaking", Some(j), json!({}));
         if jobs::priority(jobs::field(j, "phase")) == 1 && cfg["final_chime_enabled"] != false {
             let _ = audio::chime(cfg, &|| {
-                if guard(st, id, j)?["final_chime_enabled"] == false {
+                if check()?["final_chime_enabled"] == false {
                     Err(io::Error::other("chime disabled"))
                 } else {
                     Ok(())

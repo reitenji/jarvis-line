@@ -279,7 +279,7 @@ pub fn retire_file(path: &Path, check: impl FnOnce(&mut File) -> R<()>) -> R<()>
         .map_err(|e| e.to_string())?;
     regular(&f)?;
     check(&mut f)?;
-    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     if unsafe {
         SetFileInformationByHandle(
             f.as_raw_handle(),

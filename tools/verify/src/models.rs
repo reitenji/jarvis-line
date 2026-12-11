@@ -30,10 +30,10 @@ const KOKORO: [Pin; 2] = [
 fn pinned(path: &Path, p: &Pin) -> Result<()> {
     let mut file = fs::File::open(path)?;
     ensure!(file.metadata()?.len() == p.1, "{}: size mismatch", p.0);
-    let mut digest = Sha256::new();
+    let mut digest = digest_io::IoWrapper(Sha256::new());
     io::copy(&mut file, &mut digest)?;
     ensure!(
-        format!("{:x}", digest.finalize()) == p.2,
+        hex::encode(digest.0.finalize()) == p.2,
         "{}: SHA-256 mismatch",
         p.0
     );

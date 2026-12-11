@@ -213,6 +213,7 @@ fn model_key(path: PathBuf) -> Result<ModelKey> {
 static MODEL: Mutex<Option<(ModelKey, Session)>> = Mutex::new(None);
 
 fn with_session<T>(
+    environment: &ort::environment::Environment,
     model: &Path,
     cfg: &Value,
     render: impl FnOnce(&mut Session) -> Result<T>,
@@ -225,7 +226,7 @@ fn with_session<T>(
     if slot.as_ref().is_none_or(|(old, _)| old != &key) {
         // Evict before constructing its successor: even concurrent callers share one model.
         *slot = None;
-        let engine = Session::builder()?
+        let engine = Session::builder(environment)?
             .with_intra_threads(2)?
             .with_inter_threads(1)?
             .commit_from_file(&key.0)?;
@@ -357,8 +358,8 @@ fn kokoro(
     let speed = number(cfg, "speed", 1.08, 0.5, 2.)?;
     let mix = styles(&bank, cfg["voice"].as_str().unwrap_or(MIX))?;
     let lang = cfg["lang"].as_str().unwrap_or("en-gb");
-    let sentences = phonemes::clauses(root, lang, text)?;
-    with_session(&model, cfg, |session| {
+    let (sentences, environment) = phonemes::clauses(root, lang, text)?;
+    with_session(&environment, &model, cfg, |session| {
         let input = session
             .inputs()
             .iter()
@@ -430,8 +431,8 @@ fn piper(
         number(cfg, "piper_length_scale", 1.25, 0.25, 4.)?,
         number(inference, "noise_w", 0.8, 0., 2.)?,
     ];
-    let sentences = phonemes::clauses(root, language, text)?;
-    with_session(&model, cfg, |session| {
+    let (sentences, environment) = phonemes::clauses(root, language, text)?;
+    with_session(&environment, &model, cfg, |session| {
         let mut pcm = Vec::new();
         for chunk in sentences.iter().flat_map(|s| chunks(s)) {
             let mut ids = vec![];

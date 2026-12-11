@@ -48,7 +48,7 @@ jobs:
           mkdir -p dist build/native-catalog
           cp native/Cargo.toml native/Cargo.lock build/native-catalog/
       - name: Generate SPDX catalog for the native crate and locked Rust dependencies
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           path: ./build/native-catalog
           format: spdx-json
@@ -110,6 +110,7 @@ jobs:
           for archive in JarvisLine-linux-{x86_64,aarch64}.tar.gz JarvisLine-windows-x86_64.zip; do
             mv "release-input/$archive/$archive" release-assets/
           done
+          mv release-input/windows-installer/JarvisLine-Windows-x64-Setup.msi release-assets/
           mv release-input/native-rust-sbom/jarvis-line.spdx.json release-assets/
           mv release-input/macos-artifacts/JarvisLine-macOS.dmg{,.sha256} release-assets/
           cd release-assets

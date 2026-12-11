@@ -18,7 +18,11 @@ pub(super) fn same_data_path(expected: &CStr, selected: &CStr) -> bool {
     bytes == expected.to_bytes()
 }
 
-pub(super) fn clauses(root: &Path, lang: &str, text: &str) -> Result<Vec<String>> {
+pub(super) fn clauses(
+    root: &Path,
+    lang: &str,
+    text: &str,
+) -> Result<(Vec<String>, ort::environment::Environment)> {
     let mut guard = ESPEAK.lock().map_err(|_| "eSpeak lock poisoned")?;
     if lang.is_empty()
         || lang.len() > 64
@@ -63,7 +67,8 @@ pub(super) fn clauses(root: &Path, lang: &str, text: &str) -> Result<Vec<String>
             }
             *guard = Some(loaded);
         }
-        let lib = &guard.as_ref().unwrap().espeak;
+        let loaded = guard.as_ref().unwrap();
+        let lib = &loaded.espeak;
         let set_voice: Symbol<Voice> = lib.get(b"espeak_SetVoiceByName\0")?;
         let translate: Symbol<Translate> = lib.get(b"espeak_TextToPhonemes\0")?;
         if set_voice(language.as_ptr()) != 0 {
@@ -115,6 +120,6 @@ pub(super) fn clauses(root: &Path, lang: &str, text: &str) -> Result<Vec<String>
         if sentences.is_empty() {
             return Err("text has no speakable phonemes".into());
         }
-        Ok(sentences)
+        Ok((sentences, loaded.environment.clone()))
     }
 }

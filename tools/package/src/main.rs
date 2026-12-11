@@ -105,6 +105,33 @@ fn package(output: Option<PathBuf>) -> Result<()> {
         build.join("release").join(&exe),
         stage.join("bin").join(exe),
     )?;
+    if cfg!(windows) {
+        let app = root().join("apps/windows");
+        let run = |args: &[&str]| -> Result<()> {
+            let status = Command::new("cargo")
+                .args(args)
+                .arg("--locked")
+                .arg("--manifest-path")
+                .arg(app.join("Cargo.toml"))
+                .status()?;
+            ensure!(status.success(), "Windows desktop cargo {} failed", args[0]);
+            Ok(())
+        };
+        run(&["fetch"])?;
+        let target_dir = build.to_str().context("invalid desktop build path")?;
+        run(&["build", "--release", "--target-dir", target_dir])?;
+        fs::copy(
+            build.join("release/JarvisLine.exe"),
+            stage.join("JarvisLine.exe"),
+        )?;
+        write_json(
+            &stage.join("desktop.json"),
+            &serde_json::json!({
+                "ui_language": "en", "first_run_piper": true
+            }),
+        )?;
+        notices::collect(&app.join("Cargo.lock"), &stage.join("licenses/desktop"))?;
+    }
     voice::bundle(&target, &stage, None)?;
     fs::copy(root().join("LICENSE"), stage.join("LICENSE"))?;
     fs::copy(
