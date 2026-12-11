@@ -44,7 +44,7 @@ fn trim(s: &str, cfg: &Value) -> String {
 fn reviewer(s: &str) -> bool {
     matches!(s, "user" | "auto_review" | "guardian_subagent")
 }
-fn token(v: &Value) -> Option<String> {
+pub(super) fn token(v: &Value) -> Option<String> {
     let s: String = norm(v.as_str()?).chars().take(1024).collect();
     (!s.is_empty()).then(|| digest(&[&s], 20))
 }
@@ -92,7 +92,7 @@ fn marked(body: &str, cfg: &Value) -> Option<String> {
     }
     None
 }
-fn select(body: &str, cfg: &Value) -> Option<String> {
+pub(super) fn select(body: &str, cfg: &Value) -> Option<String> {
     if let Some(line) = marked(body, cfg) {
         return Some(line);
     }

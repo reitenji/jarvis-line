@@ -2,6 +2,8 @@
 
 Jarvis Line uses Codex's `AGENTS.md` to ask for one short spoken update. Choose where Codex should read the block, then print it and paste it into that file.
 
+For Claude Code, print the same block with the `claude` target and paste it into `CLAUDE.md`. [Claude Code guide](CLAUDE-CODE.md)
+
 ## Choose Scope
 
 | Scope | Use When | Example Location |

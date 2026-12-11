@@ -556,6 +556,10 @@ jarvis-line install codex
 Installed or refreshed Codex SessionStart and PermissionRequest hooks.
 ```
 
+On macOS and Linux, `jarvis-line install claude` adds the Claude Code hooks to
+`~/.claude/settings.json`, and `jarvis-line uninstall claude` removes them.
+[Claude Code guide](CLAUDE-CODE.md)
+
 ## `uninstall`
 
 On macOS, use **Settings** in the installed app to remove a downloaded voice or perform a clean uninstall. Moving only the app to the Trash does not remove its downloaded models. The bundled CLI exposes the same data cleanup for advanced use:

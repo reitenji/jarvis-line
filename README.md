@@ -39,6 +39,10 @@ Codex works with the hooks installed from the app. The optional plugin can conne
 
 Codex is the supported integration in v1.0.0. The CLI can play a voice test, start the listener or report its status. [Codex instructions](docs/INSTRUCTIONS.md) · [CLI commands](docs/COMMANDS.md)
 
+### Connecting Claude Code
+
+On macOS and Linux, `jarvis-line install claude` adds hooks to Claude Code so that Jarvis speaks its final replies, progress updates and requests for input. The desktop apps do not include this step yet. [Claude Code guide](docs/CLAUDE-CODE.md)
+
 ## Help and project
 
 If the voice test plays but Codex stays silent, check that Jarvis is listening, both hooks are trusted and the new session loaded your instructions. To report a problem, include reviewed details from the support report and keep raw transcripts private. [Support report](docs/COMMANDS.md#support-report) · [Report an issue](https://github.com/reitenji/jarvis-line/issues/new?template=bug_report.yml)

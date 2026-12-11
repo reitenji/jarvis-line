@@ -177,7 +177,7 @@ pub(super) fn run(h: &Path, bin: &Path, flags: &[&str]) -> i32 {
         }
         bundle(bin)?;
         storage::read(h, false)?;
-        let count = hooks::edit(h, bin, false)?;
+        let count = hooks::edit(h, bin, false)? + super::claude::edit(h, bin, false)?;
         done.push(format!("Disconnected {count} app hooks."));
         retire(h, bin)?;
         let keep = flags.contains(&"--keep-voices");

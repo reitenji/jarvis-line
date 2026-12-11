@@ -225,6 +225,11 @@ fn perform(h: &Path, bin: &Path, p: &Value, steps: &mut Vec<Value>) -> R<()> {
         steps.push(json!({"name":"codex_hook","ok":r.is_ok(),"code":if r.is_ok(){0}else{1}}));
         r?;
     }
+    if p["install_claude_hook"] == true {
+        let r = super::claude::edit(h, bin, true);
+        steps.push(json!({"name":"claude_hook","ok":r.is_ok(),"code":if r.is_ok(){0}else{1}}));
+        r?;
+    }
     let start = p["start_runtime"] == true;
     if start {
         let r = health::watch(bin, "start");
@@ -241,7 +246,7 @@ fn perform(h: &Path, bin: &Path, p: &Value, steps: &mut Vec<Value>) -> R<()> {
     let selected = v[k]["ok"] == true;
     let runtime = v["watcher"]["ok"] == true && v["audio_worker"]["ok"] == true;
     let waiting = start
-        && v["codex_hook_installed"] == true
+        && (v["codex_hook_installed"] == true || v["claude_hook_installed"] == true)
         && v["watcher"]["ok"] == false
         && v["audio_worker"]["running"] == false
         && v["queue_jobs"] == 0

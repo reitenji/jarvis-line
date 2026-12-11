@@ -1,3 +1,5 @@
+#[path = "management/claude.rs"]
+mod claude;
 #[path = "management/extra.rs"]
 mod extra;
 #[path = "management/fs.rs"]
@@ -296,6 +298,15 @@ pub fn run(args: &[OsString], bin_dir: &Path) -> Option<ExitCode> {
                 println!("Installed or refreshed Codex SessionStart and PermissionRequest hooks.")
             } else {
                 println!("Removed {count} Codex hook(s).")
+            }
+            Ok(0)
+        })(),
+        [op @ ("install" | "uninstall"), "claude"] => (|| {
+            let count = claude::edit(&storage::home()?, bin_dir, *op == "install")?;
+            if *op == "install" {
+                println!("Installed or refreshed Claude Code SessionStart, Stop and PermissionRequest hooks.")
+            } else {
+                println!("Removed {count} Claude Code hook(s).")
             }
             Ok(0)
         })(),

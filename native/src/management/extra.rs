@@ -96,11 +96,13 @@ fn init(args: &[&str], bin: &Path, default_only: bool) -> R<i32> {
     let mut target = "agents";
     let mut path = None;
     let (mut codex, mut test, mut write, mut skip, mut apply) = (false, false, false, false, false);
+    let mut claude = false;
     let mut iter = args.iter().copied();
     while let Some(s) = iter.next() {
         match s {
             "--test" => test = true,
             "--codex" if !default_only => codex = true,
+            "--claude" if !default_only => claude = true,
             "--write-instructions" if !default_only => write = true,
             "--no-instructions" if !default_only => skip = true,
             "--apply-tts" if !default_only => apply = true,
@@ -131,6 +133,9 @@ fn init(args: &[&str], bin: &Path, default_only: bool) -> R<i32> {
     }
     if codex {
         super::hooks::edit(&h, bin, true)?;
+    }
+    if claude {
+        super::claude::edit(&h, bin, true)?;
     }
     if !default_only && !skip {
         if apply {
@@ -223,6 +228,12 @@ fn wizard(bin: &Path, test: bool) -> R<i32> {
         p["install_codex_hook"] = prompt("Install or refresh the Codex hooks? Type yes", "no")?
             .eq_ignore_ascii_case("yes")
             .into();
+    }
+    if target == "claude" {
+        p["install_claude_hook"] =
+            prompt("Install or refresh the Claude Code hooks? Type yes", "no")?
+                .eq_ignore_ascii_case("yes")
+                .into();
     }
     if !prompt(
         &format!("Apply {lang}, {tts}, {mode} for {target}? Type yes"),

@@ -3,6 +3,8 @@
 ## Unreleased
 
 - The existing Codex plugin can forward Windows session starts and permission requests to the installed Jarvis Line runtime. Windows desktop users can also keep using the hooks registered by the app.
+- On macOS and Linux, connect Claude Code with `jarvis-line install claude`. Jarvis speaks final replies and progress updates and, when attention alerts are on, permission requests and questions.
+- The installer changes only the `hooks` entry of `~/.claude/settings.json` and keeps a backup of the original file. Windows and the desktop apps do not include the Claude Code integration yet.
 
 ## 1.0.0 - 2026-12-11
 

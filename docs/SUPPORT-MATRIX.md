@@ -30,6 +30,10 @@ The v1.0.0 release contains the Apple silicon DMG, Windows x64 installer and por
 
 Codex is the only supported coding assistant in v1.0.0. Jarvis watches Codex sessions and supports its `SessionStart` and `PermissionRequest` hooks. In Plan mode it also recognizes eligible `request_user_input` events. [Codex setup](INSTRUCTIONS.md) · [Optional Codex plugin](CODEX-PLUGIN.md)
 
+## Claude Code integration
+
+Unreleased. On macOS and Linux, Jarvis watches Claude Code sessions and supports its `SessionStart`, `Stop` and `PermissionRequest` hooks. It also recognizes `AskUserQuestion` prompts in the session transcript. Automated tests cover the hooks, the watcher and the settings installer; they do not run Claude Code itself. Windows and the desktop apps do not include this integration. [Claude Code setup](CLAUDE-CODE.md)
+
 ## TTS Backends
 
 | Backend | Status | Notes |
