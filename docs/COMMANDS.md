@@ -27,8 +27,8 @@ Recommended interactive setup:
 jarvis-line setup
 ```
 
-The native CLI prompts for language, voice, speech mode and agent. Selecting
-Codex offers hook installation. A missing managed English voice requires
+Choose Codex during guided setup to install its hooks. The CLI also asks for
+the language, voice and speech mode. A missing managed English voice requires
 separate download and license consent. Review the settings and type `yes` at
 the final prompt to apply them. Setup prints agent instructions for you to
 review and paste; it does not edit Markdown.
@@ -444,23 +444,23 @@ command.
 
 ## `emit`
 
-Submit a spoken event from any agent adapter:
+To test a Codex status update manually, submit a spoken event.
 
 ```bash
-jarvis-line emit --source claude --session session-123 --phase final --line "The task is complete."
+jarvis-line emit --source codex --session session-123 --phase final --line "The task is complete."
 ```
 
 ```text
-Queued Jarvis Line event for claude.
+Queued Jarvis Line event for codex.
 ```
 
 For the versioned standard-input format, see [EVENT-PROTOCOL.md](EVENT-PROTOCOL.md).
 
-Submit an explicit input-required alert from a third-party adapter:
+To test an input-required alert, enable attention alerts and submit an explicit event.
 
 ```bash
 jarvis-line emit \
-  --source claude \
+  --source codex \
   --session session-123 \
   --phase attention \
   --attention-type input_required \
@@ -468,7 +468,7 @@ jarvis-line emit \
 ```
 
 ```text
-Queued Jarvis Line event for claude.
+Queued Jarvis Line event for codex.
 ```
 
 Attention events are accepted only when `attention_enabled` is true. A valid
@@ -610,7 +610,7 @@ Set final_chime_volume = 0.6
 ## `instructions`
 
 ```bash
-jarvis-line instructions print agents --language "English"
+jarvis-line instructions print codex --language "English"
 ```
 
 ```markdown

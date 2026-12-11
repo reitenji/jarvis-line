@@ -1,57 +1,26 @@
-# Agent Instructions
+# Codex instructions
 
-Jarvis Line only speaks lines that the agent explicitly emits. For it to work, the Jarvis Line instruction block must be present in the Markdown instruction file your agent actually reads.
-
-Jarvis Line does not edit your Markdown instruction files by default. This is intentional: different users keep instructions in different places, and the right scope may be project-level or global/user-level.
+Jarvis Line uses Codex's `AGENTS.md` to ask for one short spoken update. Choose where Codex should read the block, then print it and paste it into that file.
 
 ## Choose Scope
 
 | Scope | Use When | Example Location |
 |---|---|---|
-| Project | You want Jarvis Line only for one repository or workspace | `./AGENTS.md`, `./CLAUDE.md`, `./GEMINI.md` |
-| Global/user | You want the same Jarvis Line instruction across many projects | Your agent's global instruction file |
+| Project | You want Jarvis Line for one repository or workspace | `./AGENTS.md` |
+| Global/user | You want the same instruction across projects | `AGENTS.md` in your Codex home, usually `~/.codex/AGENTS.md` |
 
-Then print the instruction, review it, and paste it into the file you chose:
+Print the instruction and review the text before pasting it.
 
 ```bash
-jarvis-line instructions print agents --language "English"
+jarvis-line instructions print codex --language "English"
 ```
 
-If the block is not pasted into the instruction file your agent uses, Jarvis Line may be installed but the agent will not know to emit `Jarvis line: ...` messages.
+Install the Codex hooks with `jarvis-line install codex` or **Connect Codex** in the desktop app. Review the hooks in Codex, then start a new session to load the instructions.
 
-## Integration Support
-
-| Agent | Instruction file | Hook/runtime install |
-|---|---:|---:|
-| Codex | `AGENTS.md` | Yes, via `jarvis-line install codex` |
-| Claude | `CLAUDE.md` | Not yet |
-| Gemini | `GEMINI.md` | Not yet |
-
-Codex is the only full hook integration today. Claude and Gemini support currently means Jarvis Line can generate the instruction block that tells the agent to emit `Jarvis line: ...`; native Claude/Gemini session watching or hook installation is planned as a separate integration.
-
-Codex:
+For a shorter instruction block, request the minimal style.
 
 ```bash
-jarvis-line instructions print agents --language "English"
-```
-
-Claude:
-
-```bash
-jarvis-line instructions print claude --language "English"
-```
-
-Gemini:
-
-```bash
-jarvis-line instructions print gemini --language "English"
-```
-
-Minimal output:
-
-```bash
-jarvis-line instructions print agents --language "English"
-jarvis-line instructions print agents --language "English" --style minimal
+jarvis-line instructions print codex --language "English" --style minimal
 ```
 
 ## Default Instruction
@@ -73,9 +42,9 @@ The default instruction is strict on purpose:
 The same instruction template can be generated for any spoken language by changing `--language`.
 
 ```bash
-jarvis-line instructions print agents --language "German"
-jarvis-line instructions print agents --language "Japanese"
-jarvis-line instructions print agents --language "Brazilian Portuguese"
+jarvis-line instructions print codex --language "German"
+jarvis-line instructions print codex --language "Japanese"
+jarvis-line instructions print codex --language "Brazilian Portuguese"
 ```
 
 Default English instruction:
@@ -110,13 +79,13 @@ The instruction language and TTS language must match.
 Recommended default:
 
 ```bash
-jarvis-line instructions print agents --language "English"
+jarvis-line instructions print codex --language "English"
 ```
 
 Turkish instructions:
 
 ```bash
-jarvis-line instructions print agents --language "Turkish"
+jarvis-line instructions print codex --language "Turkish"
 ```
 
 Then manually paste the printed `## Jarvis Line` section into the correct instruction file.
@@ -124,13 +93,13 @@ Then manually paste the printed `## Jarvis Line` section into the correct instru
 After editing the file, check the result:
 
 ```bash
-jarvis-line instructions doctor agents
+jarvis-line instructions doctor codex
 ```
 
 `instructions install` still exists for disposable files or advanced users who explicitly want Jarvis Line to edit an instruction file:
 
 ```bash
-jarvis-line instructions install agents --language "English" --replace
+jarvis-line instructions install codex --language "English" --replace
 ```
 
 Replacement is limited to the section marked by a previous install. For a

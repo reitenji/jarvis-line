@@ -1,8 +1,9 @@
 # Changelog
 
-## Windows desktop 1.0.0 - 2026-12-11
+## 1.0.0 - 2026-12-11
 
-- Install the native Rust desktop app with a per-user x64 MSI, or extract the portable ZIP. Both packages include the Jarvis Line 0.1.2 command-line runtime.
+- macOS and Windows now share a release number and download page. The Apple silicon DMG, Windows packages and Linux CLI archives include native runtime 1.0.0.
+- Install the Windows desktop app with a per-user x64 MSI, or extract the portable ZIP and run `JarvisLine.exe`.
 - Left-click the icon beside the clock to test the voice, check the queue or control listening. Right-click for the Windows shortcut menu. Closing Settings keeps the app in the notification area.
 - Set up English Piper on first launch, choose progress or completion announcements, and adjust voice volume and attention alerts in Settings.
 

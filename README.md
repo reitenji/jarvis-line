@@ -6,7 +6,7 @@ Hear when Codex finishes a task or needs your input. Jarvis Line speaks a short 
 
 > “The Windows build is ready. All six desktop tests passed.”
 
-**[Download for Mac (Apple silicon)](https://github.com/reitenji/jarvis-line/releases/download/v0.1.2/JarvisLine-macOS.dmg)** · [Windows desktop preview](apps/windows/README.md) · [Release roadmap](ROADMAP.md)
+**[Download for Windows x64](https://github.com/reitenji/jarvis-line/releases/download/v1.0.0/JarvisLine-Windows-x64-Setup.msi)** · [Portable ZIP](https://github.com/reitenji/jarvis-line/releases/download/v1.0.0/JarvisLine-windows-x86_64.zip) · [Download for Mac (Apple silicon)](https://github.com/reitenji/jarvis-line/releases/download/v1.0.0/JarvisLine-macOS.dmg)
 
 ## A voice that fits your workflow
 
@@ -29,18 +29,18 @@ On Windows, click the icon beside the clock to test your voice, see what’s que
 
 | Platform | Release | Guide |
 | --- | --- | --- |
-| Windows x64 | Desktop 1.0.0 in testing · MSI and portable ZIP | [Windows setup and tray controls](apps/windows/README.md) |
-| macOS on Apple silicon | [v0.1.2 · ad-hoc-signed preview DMG and checksum](https://github.com/reitenji/jarvis-line/releases/tag/v0.1.2) | [Mac setup, signing and upgrades](apps/macos/JarvisLine/README.md) |
-| Linux x64 or ARM64 | [v0.1.2 · native CLI preview](https://github.com/reitenji/jarvis-line/releases/tag/v0.1.2) | [CLI reference](docs/COMMANDS.md) · [Platform support](docs/SUPPORT-MATRIX.md#platforms) |
+| Windows x64 | [Desktop 1.0.0 · MSI and portable ZIP](https://github.com/reitenji/jarvis-line/releases/tag/v1.0.0) | [Windows setup and tray controls](apps/windows/README.md) |
+| macOS on Apple silicon | [v1.0.0 · ad-hoc-signed DMG and checksum](https://github.com/reitenji/jarvis-line/releases/tag/v1.0.0) | [Mac setup, signing and upgrades](apps/macos/JarvisLine/README.md) |
+| Linux x64 or ARM64 | [v1.0.0 · native CLI preview](https://github.com/reitenji/jarvis-line/releases/tag/v1.0.0) | [CLI reference](docs/COMMANDS.md) · [Platform support](docs/SUPPORT-MATRIX.md#platforms) |
 
-### Other ways to connect
+### Connecting Codex
 
 Codex works with the hooks installed from the app. The optional plugin can connect to an existing local runtime. Use one integration per event to avoid duplicate alerts. [Codex plugin guide](docs/CODEX-PLUGIN.md)
 
-For Claude, Gemini or another agent, pair its instruction template with an adapter that sends short events to Jarvis Line. The CLI can also play a voice test, start the listener or report its status. [Agent instructions](docs/INSTRUCTIONS.md) · [Event protocol](docs/EVENT-PROTOCOL.md) · [CLI commands](docs/COMMANDS.md)
+Codex is the supported integration in v1.0.0. The CLI can play a voice test, start the listener or report its status. [Codex instructions](docs/INSTRUCTIONS.md) · [CLI commands](docs/COMMANDS.md)
 
 ## Help and project
 
 If the voice test plays but Codex stays silent, check that Jarvis is listening, both hooks are trusted and the new session loaded your instructions. To report a problem, include reviewed details from the support report and keep raw transcripts private. [Support report](docs/COMMANDS.md#support-report) · [Report an issue](https://github.com/reitenji/jarvis-line/issues/new?template=bug_report.yml)
 
-[Voices and languages](docs/TTS.md) · [Settings and defaults](docs/CONFIGURATION.md) · [Native builds](docs/RUST-RUNTIME.md) · [Discussions](https://github.com/reitenji/jarvis-line/discussions) · [Contributing](CONTRIBUTING.md) · [Privacy](PRIVACY.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
+[Voices and languages](docs/TTS.md) · [Settings and defaults](docs/CONFIGURATION.md) · [Native builds](docs/RUST-RUNTIME.md) · [Roadmap](ROADMAP.md) · [Discussions](https://github.com/reitenji/jarvis-line/discussions) · [Contributing](CONTRIBUTING.md) · [Privacy](PRIVACY.md) · [Security](SECURITY.md) · [MIT license](LICENSE)

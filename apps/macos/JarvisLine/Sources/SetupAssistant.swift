@@ -892,7 +892,7 @@ struct SetupAssistantView: View {
             }
             Toggle("Attention alerts", isOn: $model.plan.attentionEnabled)
                 .disabled(!model.attentionAlertsAvailable)
-            Text("Recommended for Codex. With its hook installed, permission prompts and Plan-mode questions are detected automatically; other agents require attention protocol events.")
+            Text("Hear when Codex needs your input. Connect Codex to enable alerts for permission prompts and eligible Plan-mode questions.")
                 .font(.system(size: 12))
                 .foregroundStyle(JarvisTheme.mutedText)
                 .fixedSize(horizontal: false, vertical: true)
@@ -901,15 +901,15 @@ struct SetupAssistantView: View {
 
     private var agentAndScope: some View {
         VStack(alignment: .leading, spacing: 16) {
-            sectionTitle("Choose agent and instruction scope", detail: "Instructions are generated for manual review. This assistant never writes agent Markdown files.")
-            Picker("Agent", selection: Binding(
+            sectionTitle("Choose an instruction template and scope", detail: "Choose Codex for the built-in integration, then copy the instructions into AGENTS.md. The other templates are available for manual export.")
+            Picker("Instruction template", selection: Binding(
                 get: { model.plan.agentTarget },
                 set: { model.setAgentTarget($0) }
             )) {
-                Text("Generic").tag("agents")
+                Text("Generic AGENTS.md").tag("agents")
                 Text("Codex").tag("codex")
-                Text("Claude").tag("claude")
-                Text("Gemini").tag("gemini")
+                Text("CLAUDE.md").tag("claude")
+                Text("GEMINI.md").tag("gemini")
             }
             .pickerStyle(.segmented)
             Picker("Scope", selection: Binding(

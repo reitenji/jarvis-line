@@ -110,6 +110,7 @@ jobs:
           for archive in JarvisLine-linux-{x86_64,aarch64}.tar.gz JarvisLine-windows-x86_64.zip; do
             mv "release-input/$archive/$archive" release-assets/
           done
+          mv release-input/windows-installer/JarvisLine-Windows-x64-Setup.msi release-assets/
           mv release-input/native-rust-sbom/jarvis-line.spdx.json release-assets/
           mv release-input/macos-artifacts/JarvisLine-macOS.dmg{,.sha256} release-assets/
           cd release-assets

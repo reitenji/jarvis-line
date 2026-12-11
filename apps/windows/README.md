@@ -1,6 +1,6 @@
 # Jarvis Line for Windows
 
-Windows desktop 1.0.0 is in testing for x64 PCs. The quick panel lists both the desktop version and the bundled CLI version, 0.1.2. The MSI and portable ZIP are staged for the shared desktop release. [Release roadmap](../../ROADMAP.md)
+Jarvis Line for Windows speaks Codex updates from the notification area. The x64 installer and portable ZIP include the desktop app and native runtime, both at version 1.0.0. [Download the Windows packages](https://github.com/reitenji/jarvis-line/releases/tag/v1.0.0)
 
 Run **JarvisLine-Windows-x64-Setup.msi** to install Jarvis Line for your Windows account. Open it from Start or the desktop. Windows Settings → Apps → Installed apps includes its uninstaller.
 
