@@ -1,6 +1,8 @@
 pub mod chime;
+pub mod claude_settings;
 pub mod discovery;
 pub mod event;
+pub mod integrations;
 #[cfg(target_os = "linux")]
 pub mod linux_paths;
 pub mod queue;

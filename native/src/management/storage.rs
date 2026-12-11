@@ -177,18 +177,23 @@ pub(super) fn save(h: &Path, edits: &Value, expected: Option<&Value>, backup: bo
     if expected.is_some_and(|v| v != &old) {
         return Err("Settings changed; retry".into());
     }
-    let config = if expected.is_none() {
+    let mut config = if expected.is_none() {
         overlay(
             if path.is_none() {
                 catalog(h)?["patch_defaults"].clone()
             } else {
-                old
+                old.clone()
             },
             edits,
         )?
     } else {
         edits.clone()
     };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    jarvis_line_native::integrations::stamp_activation(&old, &mut config, now);
     crate::update_settings::validate_repo_setting(&config)?;
     let current = file_id(&d, "config.json")?;
     let hooks = parent.walk(&HOOKS, false)?;
