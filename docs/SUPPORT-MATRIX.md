@@ -47,7 +47,7 @@ Codex is the only supported coding assistant in v1.1.0. Jarvis watches Codex ses
 
 ## Claude Code integration
 
-Unreleased. On macOS and Linux, Jarvis watches Claude Code sessions and supports its `SessionStart`, `Stop` and `PermissionRequest` hooks. It also recognizes `AskUserQuestion` prompts in the session transcript. Automated tests cover the hooks, the watcher and the settings installer; they do not run Claude Code itself. Windows and the desktop apps do not include this integration. [Claude Code setup](CLAUDE-CODE.md)
+Development builds on macOS, Windows and Linux support opt-in Claude Code sessions, `SessionStart`, `Stop` and `PermissionRequest` hooks and eligible `AskUserQuestion` prompts. Codex and Claude Code have independent speech modes and subagent controls. Tests use local fixtures for the hooks, watcher and settings installer. [Claude Code setup](CLAUDE-CODE.md)
 
 ## TTS Backends
 

@@ -221,7 +221,7 @@ fn perform(h: &Path, bin: &Path, p: &Value, steps: &mut Vec<Value>) -> R<()> {
         }
     }
     if p["install_codex_hook"] == true {
-        let r = hooks::edit(h, bin, true);
+        let r = hooks::connect(h, bin, true);
         steps.push(json!({"name":"codex_hook","ok":r.is_ok(),"code":if r.is_ok(){0}else{1}}));
         r?;
     }

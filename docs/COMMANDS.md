@@ -563,8 +563,13 @@ jarvis-line install codex
 Installed or refreshed Codex SessionStart and PermissionRequest hooks.
 ```
 
-On macOS and Linux, `jarvis-line install claude` adds the Claude Code hooks to
-`~/.claude/settings.json`, and `jarvis-line uninstall claude` removes them.
+Development builds on macOS, Windows and Linux include `jarvis-line install claude`
+to enable Claude Code and add hooks to `~/.claude/settings.json`. Use
+`jarvis-line uninstall claude` to disconnect it. To inspect both assistants, run
+`jarvis-line integrations get --json`. Pipe a JSON patch such as
+`{"codex":{"subagents":false},"claude":{"speak_mode":"final_only"}}`
+to `jarvis-line integrations patch --stdin --json` to change only those settings.
+Subagent speech starts off for each assistant.
 [Claude Code guide](CLAUDE-CODE.md)
 
 ## `uninstall`

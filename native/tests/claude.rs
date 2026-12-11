@@ -36,6 +36,7 @@ impl Runtime {
             .env_clear()
             .env("HOME", &self.0)
             .env("PATH", self.0.join("no-programs"))
+            .current_dir(&self.0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -119,7 +120,7 @@ fn event(name: &str, extra: Value) -> String {
 #[test]
 fn session_hook_starts_a_watcher_for_a_transcript_that_does_not_exist_yet() {
     let rt = Runtime::new(
-        json!({"speak_mode":"both","attention_enabled":true,"dedupe_window_seconds":0}),
+        json!({"integration_claude_enabled":true,"speak_mode":"both","attention_enabled":true,"dedupe_window_seconds":0}),
     );
     let key = format!("claude:{SESSION}");
     rt.hook(
@@ -207,7 +208,7 @@ fn session_hook_starts_a_watcher_for_a_transcript_that_does_not_exist_yet() {
 
 #[test]
 fn hooks_speak_without_a_transcript_and_ignore_what_they_do_not_own() {
-    let rt = Runtime::new(json!({}));
+    let rt = Runtime::new(json!({"integration_claude_enabled":true}));
     let key = format!("claude:{SESSION}");
     let done = json!({"last_assistant_message":"Done.\n\n`Jarvis line: The change is shipped.`"});
 
@@ -238,7 +239,7 @@ fn hooks_speak_without_a_transcript_and_ignore_what_they_do_not_own() {
     // Attention alerts are opt-in and never carry the command itself.
     fs::write(
         rt.0.join(".codex/hooks/jarvis_line_config.json"),
-        json!({"attention_enabled":true}).to_string(),
+        json!({"attention_enabled":true,"integration_claude_enabled":true}).to_string(),
     )
     .unwrap();
     rt.hook("PermissionRequest", &event("PermissionRequest", push));
@@ -308,4 +309,145 @@ fn install_and_uninstall_edit_only_the_hooks_in_claude_settings() {
     fs::write(&settings, "{ not json").unwrap();
     assert!(!rt.run(&["install", "claude"], None).status.success());
     assert_eq!(text(&settings), "{ not json");
+}
+
+#[test]
+fn consent_and_source_preferences_are_independent_and_apply_to_live_hooks() {
+    let rt = Runtime::new(json!({"speak_mode":"final_only"}));
+    let msg = event(
+        "Stop",
+        json!({"last_assistant_message":"Jarvis line: First."}),
+    );
+    rt.hook("Stop", &msg);
+    assert!(rt.jobs().is_empty());
+    let patch = |v: Value| {
+        let out = rt.run(
+            &["integrations", "patch", "--stdin", "--json"],
+            Some(&v.to_string()),
+        );
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let state =
+        patch(json!({"claude":{"enabled":true,"subagents":true,"speak_mode":"final_only"}}));
+    assert_eq!(state["claude"]["registered"], false);
+    assert_eq!(state["codex"]["speak_mode"], "inherit");
+    rt.hook("Stop", &msg);
+    let child = event(
+        "Stop",
+        json!({"agent_id":"a1","last_assistant_message":"Jarvis line: Child."}),
+    );
+    rt.hook("Stop", &child);
+    assert_eq!(rt.lines(), ["First.", "Child."]);
+    assert_eq!(
+        rt.jobs()[1]["session_key"],
+        format!("claude:{SESSION}/agent:agent-a1")
+    );
+    let out = rt.run(&["uninstall", "claude"], None);
+    assert!(out.status.success(), "{out:?}");
+    rt.hook(
+        "Stop",
+        &event(
+            "Stop",
+            json!({"last_assistant_message":"Jarvis line: Disabled."}),
+        ),
+    );
+    assert_eq!(rt.lines(), ["First.", "Child."]);
+    let bad = rt.run(
+        &["integrations", "patch", "--stdin", "--json"],
+        Some(r#"{"claude":{"registered":true}}"#),
+    );
+    assert!(!bad.status.success());
+}
+
+#[test]
+fn codex_status_survives_unrelated_symlinked_claude_settings() {
+    let rt = Runtime::new(json!({}));
+    fs::create_dir_all(rt.0.join(".claude")).unwrap();
+    fs::write(rt.0.join("settings-target"), "{}").unwrap();
+    std::os::unix::fs::symlink(
+        rt.0.join("settings-target"),
+        rt.0.join(".claude/settings.json"),
+    )
+    .unwrap();
+    let out = rt.run(&["doctor", "--json"], None);
+    assert!(out.status.success(), "{out:?}");
+    let state: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(state["claude_hook_installed"], false);
+}
+
+#[test]
+fn claude_init_writes_the_requested_agents_instruction_file() {
+    let rt = Runtime::new(json!({}));
+    let out = rt.run(
+        &[
+            "init",
+            "--claude",
+            "--write-instructions",
+            "--language",
+            "English",
+        ],
+        None,
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert!(rt.0.join("CLAUDE.md").is_file());
+    assert!(!rt.0.join("AGENTS.md").exists());
+}
+
+#[test]
+fn disconnect_applies_to_a_running_watcher_while_codex_keeps_speaking() {
+    let rt = Runtime::new(json!({"integration_claude_enabled":true}));
+    let codex_dir = rt.0.join(".codex/sessions");
+    let project = rt.0.join(".claude/projects/demo");
+    fs::create_dir_all(&codex_dir).unwrap();
+    fs::create_dir_all(&project).unwrap();
+    let codex = codex_dir.join("bbbbbbbb-1111-4222-8333-444455556666.jsonl");
+    let claude = project.join(format!("{SESSION}.jsonl"));
+    fs::write(&codex, b"").unwrap();
+    fs::write(&claude, b"").unwrap();
+    rt.hook("SessionStart", &event("SessionStart", json!({})));
+    wait(|| {
+        rt.json(STATE)["__watch_offsets__"]
+            .as_object()
+            .is_some_and(|v| v.len() == 2)
+    });
+    append(&claude, text("end_turn", "Jarvis line: Claude first."));
+    wait(|| rt.lines().contains(&"Claude first.".to_owned()));
+    assert!(rt.run(&["uninstall", "claude"], None).status.success());
+    append(
+        &claude,
+        text("end_turn", "Jarvis line: No longer connected."),
+    );
+    append(
+        &codex,
+        json!({"type":"response_item","payload":{"role":"assistant","type":"message","phase":"final_answer","content":[{"type":"output_text","text":"Jarvis line: Codex second."}]}}),
+    );
+    wait(|| rt.lines().contains(&"Codex second.".to_owned()));
+    assert_eq!(rt.lines(), ["Claude first.", "Codex second."]);
+}
+
+#[test]
+fn codex_notify_observes_the_child_session_preference() {
+    let rt = Runtime::new(json!({}));
+    let sessions = rt.0.join(".codex/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let transcript = sessions.join(format!("rollout-{SESSION}.jsonl"));
+    append(
+        &transcript,
+        json!({"type":"session_meta","payload":{
+            "id":SESSION, "source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent"}}}
+        }}),
+    );
+    let notification = json!({"type":"agent-turn-complete","thread-id":SESSION,
+        "last-assistant-message":"Jarvis line: Delegated final."})
+    .to_string();
+    assert!(rt.run(&["notify"], Some(&notification)).status.success());
+    assert!(rt.jobs().is_empty());
+    let patch = r#"{"codex":{"subagents":true}}"#;
+    assert!(rt
+        .run(&["integrations", "patch", "--stdin", "--json"], Some(patch))
+        .status
+        .success());
+    assert!(rt.run(&["notify"], Some(&notification)).status.success());
+    assert_eq!(rt.lines(), ["Delegated final."]);
 }

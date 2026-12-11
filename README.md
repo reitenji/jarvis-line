@@ -39,11 +39,11 @@ On Windows, click the icon beside the clock to test your voice, see what’s que
 
 **Use the same Codex plugin on Mac and Windows.** Both apps include the [optional plugin](docs/CODEX-PLUGIN.md#install-from-a-desktop-package). If your direct hooks already work, keep them. Use one connection per event to avoid duplicate alerts.
 
-Jarvis Line supports Codex only. [Codex instructions](docs/INSTRUCTIONS.md) · [CLI commands](docs/COMMANDS.md) · [Release notes and checksums](https://github.com/reitenji/jarvis-line/releases/tag/v1.1.0)
+The v1.1.0 downloads support Codex. [Codex instructions](docs/INSTRUCTIONS.md) · [CLI commands](docs/COMMANDS.md) · [Release notes and checksums](https://github.com/reitenji/jarvis-line/releases/tag/v1.1.0)
 
 ### Connecting Claude Code
 
-On macOS and Linux, `jarvis-line install claude` adds hooks to Claude Code so that Jarvis speaks its final replies, progress updates and requests for input. The desktop apps do not include this step yet. [Claude Code guide](docs/CLAUDE-CODE.md)
+In the development build, `jarvis-line install claude` connects Claude Code on macOS, Windows and Linux. Choose which updates to hear for each assistant. Claude Code and speech from subagents start disabled. [Claude Code guide](docs/CLAUDE-CODE.md)
 
 ## Help and project
 

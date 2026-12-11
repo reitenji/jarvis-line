@@ -1,6 +1,6 @@
 # Jarvis Line for Claude Code
 
-Jarvis Line can speak when Claude Code finishes a turn or needs you. The integration is part of the native runtime on macOS and Linux. Windows does not support it yet.
+Jarvis Line can speak when Claude Code finishes a turn or needs your input. The native runtime supports Claude Code on Windows, macOS and Linux.
 
 ## Connect Claude Code
 
@@ -14,7 +14,7 @@ Jarvis Line can speak when Claude Code finishes a turn or needs you. The integra
    Installed or refreshed Claude Code SessionStart, Stop and PermissionRequest hooks.
    ```
 
-2. Print the instruction block and paste it into the `CLAUDE.md` that Claude Code reads: `./CLAUDE.md` for one project, or `~/.claude/CLAUDE.md` for every project.
+2. Print the instruction block and paste it into the `CLAUDE.md` that Claude Code reads. Use `./CLAUDE.md` for one project or `~/.claude/CLAUDE.md` for every project.
 
    ```bash
    jarvis-line instructions print claude --language "English"
@@ -23,6 +23,17 @@ Jarvis Line can speak when Claude Code finishes a turn or needs you. The integra
 3. Start a new Claude Code session. Hooks and instructions load when a session starts.
 
 `jarvis-line init --claude --language "English"` performs the first two steps and prints the block for you to paste.
+
+## Choose which updates you hear
+
+Claude speech starts disabled. Installing the Claude hooks enables it. You can also enable transcript speech through the integration settings while leaving hooks unregistered. Codex and Claude have separate controls.
+
+```bash
+jarvis-line integrations get --json
+echo '{"claude":{"enabled":true,"speak_mode":"final_only","subagents":false}}' | jarvis-line integrations patch --stdin --json
+```
+
+`inherit` uses the global speech mode. Each assistant can instead use `final_only`, `commentary_and_final` or `off`. The global speech switch, global off mode, attention setting and quiet hours still apply. Both assistants start with subagent speech off. Enable it for the assistant whose delegated sessions you want to hear.
 
 ## What you hear
 
@@ -34,7 +45,7 @@ Jarvis Line can speak when Claude Code finishes a turn or needs you. The integra
 | Question from Claude (`AskUserQuestion`) | Session transcript | `attention_enabled` is on. An answer given before playback cancels the alert. |
 | Plan ready for approval | `PermissionRequest` hook | `attention_enabled` is on |
 
-A reply is spoken once even though the hook and the transcript both report it. Subagents stay silent; the session you started announces the result. Permission alerts name the kind of action, never the command, path or URL.
+The hook and transcript use the same session key to deduplicate a final reply. Permission alerts describe the kind of action and omit raw commands, paths and URLs.
 
 ## What the installer changes
 
@@ -52,11 +63,10 @@ jarvis-line uninstall claude
 Removed 3 Claude Code hook(s).
 ```
 
-`jarvis-line doctor` reports whether the hooks are installed.
+`jarvis-line uninstall claude` also disables Claude transcript speech for the running watcher. `jarvis-line integrations get --json` reports the independent speech and hook registration states for both assistants.
 
 ## Limits
 
 - Jarvis reads `~/.claude` only. A custom `CLAUDE_CONFIG_DIR` is not followed.
 - The transcript reader is a fail-soft adapter over the format Claude Code writes today. If that format changes, progress updates and question alerts may be skipped; the `Stop` and `PermissionRequest` hooks keep working.
-- The desktop apps do not offer a Claude Code button yet. Use the commands above.
 - Runtime state stays in `~/.codex/hooks/`, the same place the Codex integration uses.

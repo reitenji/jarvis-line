@@ -117,23 +117,26 @@ pub fn init(p: &Paths, bin: &Path, a: &[&str], default_only: bool) -> R<u8> {
     let c = p.effective()?;
     let mut language = c["line_language"].as_str().unwrap_or("English");
     let (mut test, mut hook, mut write, mut skip, mut apply) = (false, false, false, false, false);
+    let mut claude = false;
     let mut path = None;
-    let mut target = "agents";
+    let mut target = None;
     let mut i = a.iter();
     while let Some(opt) = i.next() {
         match *opt {
             "--test" => test = true,
             "--codex" if !default_only => hook = true,
+            "--claude" if !default_only => claude = true,
             "--write-instructions" if !default_only => write = true,
             "--no-instructions" if !default_only => skip = true,
             "--apply-tts" if !default_only => apply = true,
             "--language" if !default_only => language = i.next().ok_or("missing language")?,
-            "--target" if !default_only => target = i.next().ok_or("missing target")?,
+            "--target" if !default_only => target = Some(*i.next().ok_or("missing target")?),
             "--path" if !default_only => path = Some(*i.next().ok_or("missing path")?),
             _ => return Err("Unsupported setup option".into()),
         }
     }
     let lang = contract::language(language)?;
+    let target = target.unwrap_or(if claude { "claude" } else { "agents" });
     let mut args = vec![target, "--language", &lang];
     crate::instructions::snippet(&args.iter().map(OsString::from).collect::<Vec<_>>())
         .ok_or("invalid instructions target")?;
@@ -148,6 +151,9 @@ pub fn init(p: &Paths, bin: &Path, a: &[&str], default_only: bool) -> R<u8> {
     }
     if hook {
         hooks::edit(p, bin, true)?;
+    }
+    if claude {
+        super::claude::install(p, bin)?;
     }
     if !default_only && !skip {
         if apply {

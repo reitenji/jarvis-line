@@ -3,8 +3,12 @@
 mod attention;
 #[path = "runtime/audio.rs"]
 mod audio;
+#[path = "../watch/claude_events.rs"]
+mod claude_events;
 #[path = "../watch/events.rs"]
 mod events;
+#[path = "runtime/integration.rs"]
+mod integration;
 #[path = "../worker/jobs.rs"]
 mod jobs;
 #[cfg(windows)]
@@ -12,6 +16,8 @@ mod jobs;
 mod resident;
 #[path = "../watch/retention.rs"]
 mod retention;
+use integration::Source;
+use jarvis_line_native::integrations;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -40,7 +46,7 @@ mod store {
 fn invalid(s: &'static str) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, s)
 }
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -509,17 +515,22 @@ fn session_key(p: &Path) -> String {
             return format!("codex:{}", String::from_utf8_lossy(id).to_ascii_lowercase());
         }
     }
-    p.to_string_lossy().into_owned()
+    // Nonstandard filenames must still obey the Codex speech policy without
+    // exposing the absolute path in the queue and session cache.
+    format!("codex:file-{}", digest(&[&p.to_string_lossy()], 32))
 }
 fn candidates(st: &Store, _: &Value, only: Option<&str>) -> Vec<PathBuf> {
     let root = st.home.join(".codex/sessions");
+    discover(&root, only, 32)
+}
+fn discover(root: &Path, only: Option<&str>, depth: u32) -> Vec<PathBuf> {
     let Ok(base) = root.canonicalize() else {
         return vec![];
     };
     let ids: Vec<_> = only.into_iter().collect();
     let mut paths = Vec::new();
     jarvis_line_native::discovery::walk(
-        &root,
+        root,
         &ids,
         if only.is_some() {
             f64::INFINITY
@@ -527,7 +538,7 @@ fn candidates(st: &Store, _: &Value, only: Option<&str>) -> Vec<PathBuf> {
             (now() - WINDOW) as f64 / 1000.0
         },
         &mut 100_000,
-        32,
+        depth,
         &mut |p, t, _| {
             if let Ok(p) = p.canonicalize() {
                 if p.starts_with(&base) {
@@ -620,14 +631,22 @@ fn timestamp_cutoff_preserves_rfc3339_precision() {
 struct Session {
     file: File,
     key: String,
+    source: Source,
     mark: String,
     ids: (u64, u64),
     offset: u64,
+    initial_end: u64,
     discard: bool,
     pending: Vec<u8>,
 }
 impl Session {
-    fn open(p: &Path, s: &Value, existing: bool) -> io::Result<Self> {
+    fn open(
+        p: &Path,
+        s: &Value,
+        existing: bool,
+        key: String,
+        mut source: Source,
+    ) -> io::Result<Self> {
         let mut file = read_file(p)?;
         let ids = identity(&file)?;
         let mark = digest(&[&p.to_string_lossy()], 32);
@@ -646,36 +665,23 @@ impl Session {
             let (start, b) = recent(&file, 256 * 1024)?;
             let last = b.iter().rposition(|v| *v == b'\n');
             let complete = last.map_or(0, |i| i + 1);
-            let prev = b[..last.unwrap_or(0)]
-                .iter()
-                .rposition(|v| *v == b'\n')
-                .map_or(0, |i| i + 1);
-            let can_recover = (prev != 0 || start == 0)
-                && serde_json::from_slice::<Value>(&b[prev..complete])
-                    .ok()
-                    .is_some_and(|v| {
-                        fresh(&v, now() - 300_000)
-                            && matches!(
-                                v["payload"]["phase"].as_str(),
-                                Some("final" | "final_answer" | "final_response")
-                            )
-                    });
             if complete == 0 && start != 0 {
                 (end, true)
             } else {
-                (
-                    start + (if can_recover { prev } else { complete }) as u64,
-                    false,
-                )
+                let resume = source.recovery_start(&b[..complete], start == 0);
+                (start + resume as u64, false)
             }
         };
         file.seek(SeekFrom::Start(offset))?;
+        source.resume(&mut file)?;
         Ok(Self {
             file,
-            key: session_key(p),
+            key,
+            source,
             mark,
             ids,
             offset,
+            initial_end: end,
             discard,
             pending: vec![],
         })
@@ -705,10 +711,9 @@ impl Session {
             if part.last() == Some(&b'\n') {
                 if !self.discard {
                     if let Ok(v) = serde_json::from_slice::<Value>(&self.pending) {
-                        if v["timestamp"].is_null() || fresh(&v, now() - 90_000) {
-                            if let Some(a) = events::action(&v, cfg) {
-                                actions.push((self.offset, a))
-                            }
+                        let backfill = self.offset - (self.pending.len() as u64) < self.initial_end;
+                        if let Some(a) = self.source.action(&v, cfg, backfill) {
+                            actions.push((self.offset, a))
                         }
                     }
                 }
@@ -745,38 +750,29 @@ fn supervise(
             if !active(&snap, WATCH, id) {
                 return Ok(());
             }
-            let paths = if let Some(p) = file {
-                let p = p.canonicalize()?;
-                if !p.starts_with(st.home.join(".codex/sessions").canonicalize()?)
-                    || p.extension().is_none_or(|x| x != "jsonl")
-                {
-                    return Err(invalid("expected a session transcript"));
-                }
-                vec![p]
-            } else {
-                candidates(st, &snap, None)
-            };
+            let paths = integration::transcripts(st, &st.config()?, file)?;
             sessions.retain(|p, h| {
-                paths.contains(p)
+                paths.contains_key(p)
                     && read_file(p).is_ok_and(|f| {
                         identity(&f).ok() == Some(h.ids)
                             && f.metadata().is_ok_and(|m| m.len() >= h.offset)
                     })
             });
-            for p in paths {
+            for (p, (key, source)) in paths {
                 if sessions.contains_key(&p) {
                     continue;
                 }
+                // Reading a long fork's metadata must not block the queue or a hook.
+                let h = match Session::open(&p, &snap, existing, key, source) {
+                    Ok(v) => v,
+                    Err(e) if file.is_some() => return Err(e),
+                    Err(_) => continue,
+                };
                 let _l = st.lock()?;
                 let mut s = st.state()?;
                 if !active(&s, WATCH, id) {
                     return Ok(());
                 }
-                let h = match Session::open(&p, &s, existing) {
-                    Ok(v) => v,
-                    Err(e) if file.is_some() => return Err(e),
-                    Err(_) => continue,
-                };
                 h.checkpoint(&mut s);
                 st.save(STATE, &s)?;
                 st.log("watch-add", &h.key);
@@ -825,7 +821,12 @@ fn supervise(
                 }
                 // Admission publishes the job and its recovery receipt together before saving this offset.
                 h.checkpoint_at(&mut s, offset, false);
-                events::admit_record(st, bin, &mut s, &h.key, a, &cfg, &h.mark)?;
+                let admit = if h.source.is_child() {
+                    events::admit_child_record
+                } else {
+                    events::admit_record
+                };
+                admit(st, bin, &mut s, &h.key, a, &cfg, &h.mark)?;
             }
             h.checkpoint(&mut s);
             st.save(STATE, &s)?;
@@ -856,7 +857,7 @@ fn guard(
     preview_after_stop: Option<i64>,
 ) -> io::Result<Value> {
     let cfg = st.config()?;
-    jobs::policy(&cfg, jobs::field(j, "phase")).map_err(io::Error::other)?;
+    jobs::policy_for_job(&cfg, j).map_err(io::Error::other)?;
     let _l = st.lock()?;
     let s = st.state()?;
     if stop_blocks_playback(&s, preview_after_stop) || id.is_some_and(|id| !active(&s, AUDIO, id)) {
@@ -1013,6 +1014,12 @@ pub fn run(args: &[OsString], bin: &Path) -> Option<ExitCode> {
 }
 pub(super) fn dispatch(args: &[OsString], bin: &Path, driver: Driver) -> Option<ExitCode> {
     let a: Vec<_> = args.iter().map(|s| s.to_str().unwrap_or("")).collect();
+    if let ["claude-hook", event @ ("SessionStart" | "Stop" | "PermissionRequest")] = a.as_slice() {
+        // Claude's exit status controls the requesting tool. Never block a user
+        // action or write tool input to stdout/stderr, including on malformed input.
+        let _ = integration::hook(bin, driver, event, io::stdin().lock());
+        return Some(ExitCode::SUCCESS);
+    }
     if a == ["native-play", "--stdin"] {
         return Some(if audio::native_play().is_ok() {
             ExitCode::SUCCESS
@@ -1029,6 +1036,12 @@ pub(super) fn dispatch(args: &[OsString], bin: &Path, driver: Driver) -> Option<
         _ => None,
     };
     if plugin_event.is_some_and(|e| !super::plugin_event_unclaimed(e).unwrap_or(false)) {
+        return Some(ExitCode::SUCCESS);
+    }
+    if (plugin_event.is_some()
+        || matches!(a.as_slice(), ["session-start"] | ["permission-request"]))
+        && super::load_config().is_ok_and(|cfg| !integrations::enabled(&cfg, "codex"))
+    {
         return Some(ExitCode::SUCCESS);
     }
     let mode = match a.as_slice() {

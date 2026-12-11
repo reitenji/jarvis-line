@@ -11,6 +11,168 @@ fn fixture() -> (tempfile::TempDir, Paths) {
     };
     (temp, p)
 }
+
+#[test]
+fn claude_install_and_remove_only_own_exec_form_hooks() {
+    use super::super::{claude, commands};
+    let (temp, paths) = fixture();
+    let bin = temp.path().join("Jarvis ' A & B").join("bin");
+    let other = temp.path().join("another").join("bin");
+    let dir = paths.home.join(".claude");
+    let file = dir.join("settings.json");
+    let operation = |op, bin: &Path| commands::execute(&paths, bin, &[op, "claude"]);
+    assert_eq!(operation("uninstall", &bin).unwrap(), 0);
+    assert!(!paths.home.exists());
+    fs::create_dir_all(&dir).unwrap();
+    let before = r#"{"model":"opus", "env" : {"OTHER":"untouched"}, "hooks":{"Stop":[{"hooks":[{"type":"command","command":"another.exe"}]}]}}"#;
+    fs::write(&file, before).unwrap();
+    paths
+        .save(
+            &json!({"integration_codex_enabled":false,"tts":"system"}),
+            None,
+            false,
+        )
+        .unwrap();
+    operation("install", &bin).unwrap();
+    let installed = fs::read_to_string(&file).unwrap();
+    assert!(installed.contains(r#""env" : {"OTHER":"untouched"}"#));
+    let settings = io::obj(installed.as_bytes()).unwrap();
+    for event in ["SessionStart", "Stop", "PermissionRequest"] {
+        let hook = &settings["hooks"][event].as_array().unwrap().last().unwrap()["hooks"][0];
+        assert_eq!(hook["command"], json!(bin.join("jarvis-line.exe")));
+        assert_eq!(hook["args"], json!(["claude-hook", event]));
+        assert!(hook.get("shell").is_none());
+    }
+    assert_eq!(
+        fs::read(dir.join("settings.json.jarvis-line.bak")).unwrap(),
+        before.as_bytes()
+    );
+    let report = claude::snapshot(&paths, &bin).unwrap();
+    assert_eq!(report["claude"]["registered"], true);
+    assert_eq!(report["claude"]["enabled"], true);
+    assert_eq!(report["codex"]["enabled"], false);
+    assert!(!paths.codex().join("hooks.json").exists());
+    operation("install", &bin).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), installed);
+    commands::execute(&paths, &other, &["uninstall", "claude", "--if-owned"]).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), installed);
+    assert_eq!(
+        paths.effective().unwrap()["integration_claude_enabled"],
+        true
+    );
+    operation("uninstall", &bin).unwrap();
+    operation("uninstall", &bin).unwrap();
+    assert_eq!(
+        io::obj(&fs::read(&file).unwrap()).unwrap(),
+        io::obj(before.as_bytes()).unwrap()
+    );
+    assert_eq!(
+        paths.effective().unwrap()["integration_claude_enabled"],
+        false
+    );
+    assert_eq!(
+        paths.effective().unwrap()["integration_codex_enabled"],
+        false
+    );
+    assert_eq!(paths.effective().unwrap()["tts"], "system");
+}
+
+#[test]
+fn claude_msi_removal_ignores_foreign_settings_and_leaves_speech_preferences() {
+    use super::super::{claude, commands};
+    let (temp, paths) = fixture();
+    let bin = temp.path().join("bin");
+    let cleanup = || commands::execute(&paths, &bin, &["uninstall", "claude", "--if-owned"]);
+    let dir = paths.home.join(".claude");
+    let file = dir.join("settings.json");
+    fs::create_dir_all(&dir).unwrap();
+    for text in ["malformed", r#"{"model":"opus"}"#] {
+        fs::write(&file, text).unwrap();
+        cleanup().unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        assert!(!paths.primary().exists());
+    }
+    commands::execute(&paths, &bin, &["install", "claude"]).unwrap();
+    let user_config = fs::read(paths.primary()).unwrap();
+    cleanup().unwrap();
+    cleanup().unwrap();
+    assert_eq!(
+        claude::snapshot(&paths, &bin).unwrap()["claude"]["registered"],
+        false
+    );
+    assert_eq!(fs::read(paths.primary()).unwrap(), user_config);
+    assert_eq!(io::obj(&fs::read(file).unwrap()).unwrap()["model"], "opus");
+}
+
+#[test]
+fn claude_refuses_malformed_or_linked_settings_and_invalid_patches() {
+    use super::super::{claude, commands};
+    let (temp, paths) = fixture();
+    let dir = paths.home.join(".claude");
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("settings.json");
+    let bin = temp.path().join("bin");
+    for s in ["not json", "[]", r#"{"hooks":{"Stop":true}}"#] {
+        fs::write(&file, s).unwrap();
+        assert!(commands::execute(&paths, &bin, &["install", "claude"]).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), s);
+        assert!(!paths.primary().exists());
+    }
+    fs::write(&file, "{}").unwrap();
+    fs::hard_link(&file, temp.path().join("unrelated.json")).unwrap();
+    assert!(commands::execute(&paths, &bin, &["install", "claude"]).is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "{}");
+    assert!(claude::patch(
+        &paths,
+        &bin,
+        &json!({"codex":{"subagents":false},"claude":{"registered":true}})
+    )
+    .is_err());
+    assert!(!paths.primary().exists());
+}
+
+#[test]
+fn claude_preferences_roundtrip_independently_and_instructions_are_read_only() {
+    use super::super::claude;
+    let (temp, paths) = fixture();
+    let bin = temp.path().join("bin");
+    agent::instructions(&paths, "print", &["claude", "--language", "English"]).unwrap();
+    let initial = claude::snapshot(&paths, &bin).unwrap();
+    assert_eq!(initial["claude"]["enabled"], false);
+    assert_eq!(initial["codex"]["enabled"], true);
+    assert_eq!(initial["codex"]["subagents"], false);
+    assert_eq!(initial["claude"]["subagents"], false);
+    assert!(!paths.home.exists());
+    let prefs = json!({"codex":{"subagents":false,"speak_mode":"off"},"claude":{"enabled":true,"speak_mode":"final_only","subagents":true}});
+    let updated = claude::patch(&paths, &bin, &prefs).unwrap();
+    let stored = paths.raw().unwrap().0;
+    let activation = jarvis_line_native::integrations::active_since(&stored, "claude", false);
+    assert!(activation > 0);
+    assert_eq!(
+        jarvis_line_native::integrations::active_since(&stored, "claude", true),
+        activation
+    );
+    assert_eq!(
+        jarvis_line_native::integrations::active_since(&stored, "codex", false),
+        0
+    );
+    assert_eq!(updated["codex"]["subagents"], false);
+    assert_eq!(updated["codex"]["speak_mode"], "off");
+    assert_eq!(updated["claude"]["registered"], false);
+    assert_eq!(updated["claude"]["speak_mode"], "final_only");
+    assert_eq!(updated["claude"]["subagents"], true);
+    assert_eq!(updated, claude::snapshot(&paths, &bin).unwrap());
+    assert!(!paths.home.join(".claude").exists());
+    super::super::commands::execute(&paths, &bin, &["uninstall", "claude", "--if-owned"]).unwrap();
+    assert_eq!(updated, claude::snapshot(&paths, &bin).unwrap());
+    super::super::commands::execute(&paths, &bin, &["uninstall", "claude"]).unwrap();
+    assert_eq!(
+        claude::snapshot(&paths, &bin).unwrap()["claude"]["enabled"],
+        false
+    );
+    assert!(!paths.home.join(".claude").exists());
+}
 fn plan(tts: &str) -> serde_json::Value {
     json!({"version":1,"tts":tts,"language":"English","agent_target":"codex","instruction_scope":"global","speak_mode":"final_only","start_runtime":false,"test_voice":false,"install_codex_hook":false})
 }
