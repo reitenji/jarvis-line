@@ -1,5 +1,11 @@
 # Changelog
 
+## Windows desktop 1.0.0 - 2026-12-11
+
+- Install the native Rust desktop app with a per-user x64 MSI, or extract the portable ZIP. Both packages include the Jarvis Line 0.1.2 command-line runtime.
+- Left-click the icon beside the clock to test the voice, check the queue or control listening. Right-click for the Windows shortcut menu. Closing Settings keeps the app in the notification area.
+- Set up English Piper on first launch, choose progress or completion announcements, and adjust voice volume and attention alerts in Settings.
+
 ## 0.1.2 - 2026-12-10
 
 - On macOS, Piper gives sleeping audio outputs a 750 ms silent lead-in before the first line and after at least four seconds without a completed Piper playback. Lines played closer together start without the added silence.

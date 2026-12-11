@@ -1,8 +1,10 @@
 # Jarvis Line for Windows
 
+Windows desktop 1.0.0 is available for x64 PCs. The quick panel lists both the desktop version and the bundled CLI version, 0.1.2. [Download the Windows 1.0.0 release](https://github.com/reitenji/jarvis-line/releases/tag/windows-v1.0.0).
+
 Run **JarvisLine-Windows-x64-Setup.msi** to install Jarvis Line for your Windows account. Open it from Start or the desktop. Windows Settings → Apps → Installed apps includes its uninstaller.
 
-For portable use, extract the entire x64 ZIP and open **JarvisLine.exe**. Keep its adjacent folders together. Both packages use your Windows account's Codex settings and cached voices. On another machine the English Piper model downloads on first setup after license approval.
+For portable use, extract **JarvisLine-windows-x86_64.zip** and open **JarvisLine.exe**. Keep its adjacent folders together. Both packages use your Windows account's Codex settings and cached voices. On another machine the English Piper model downloads on first setup after license approval.
 
 An installation can add a UTF-8 `desktop.json` next to `JarvisLine.exe`. For example, `{"ui_language":"en","first_run_piper":true}` opens the English interface and offers to install the English Piper voice when there are no saved speech settings. Accepting the model license downloads and verifies the voice and starts listening. The manager reuses saved settings on later launches. Use `"tr"` for Turkish controls.
 

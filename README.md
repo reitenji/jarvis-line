@@ -1,41 +1,46 @@
-<p align="center"><img src="apps/macos/JarvisLine/Resources/AppIcon.png" width="128" alt="Jarvis Line app icon"></p>
+<p align="center"><img src="apps/macos/JarvisLine/Resources/AppIcon.png" width="96" height="96" alt="Jarvis Line app icon"></p>
 
 # Jarvis Line
 
-Hear what your coding agent is doing without switching back to its window. Jarvis Line speaks a short status line, not the whole transcript. Choose completion updates only, or hear progress as well. One audio worker handles all sessions so their voices don't overlap.
+Hear when Codex finishes a task or needs your input. Jarvis Line speaks a short sentence while you stay in your editor. Choose completion updates for quiet work, or turn on progress updates to follow a longer task.
 
-> **Example:** “The tests passed. The branch is ready for review.”
+> “The Windows build is ready. All six desktop tests passed.”
 
-**[Download for Mac (Apple silicon)](https://github.com/reitenji/jarvis-line/releases/download/v0.1.2/JarvisLine-macOS.dmg)** · [Release and SHA-256 checksum](https://github.com/reitenji/jarvis-line/releases/tag/v0.1.2)
+**[Download for Windows x64](https://github.com/reitenji/jarvis-line/releases/download/windows-v1.0.0/JarvisLine-Windows-x64-Setup.msi)** · [Portable ZIP](https://github.com/reitenji/jarvis-line/releases/download/windows-v1.0.0/JarvisLine-windows-x86_64.zip) · [Download for Mac (Apple silicon)](https://github.com/reitenji/jarvis-line/releases/download/v0.1.2/JarvisLine-macOS.dmg)
 
-## Quick start
+## A voice that fits your workflow
 
-1. **Install.** Open the DMG, drag **Jarvis Line** to **Applications**, eject the disk and open the installed app. No Terminal, Python or Homebrew needed. This preview is ad-hoc signed, not Apple-notarized.
-2. **Choose a voice.** Use **System voice** for an immediate start, or let **Setup Assistant** download a local English **Piper** or **Kokoro** voice. Select **Play a voice test** to check your speakers.
-3. **Connect Codex.** Select **Connect Codex** during setup. Use **Copy Instructions** and paste the block into the project or global `AGENTS.md` you want Codex to read. Review and trust the hooks in Codex, then start a new session and ask for a short task.
+- **Hear when it’s your turn.** Enable attention alerts when you want to hear permission requests and questions from Codex.
+- **Keep speech on your machine.** Download the English Piper voice once and it can speak offline. Jarvis Line runs without an account or an API key.
+- **Follow more than one session.** If two tasks finish together, Jarvis plays their updates one at a time.
 
-**Already installed?** Quit the old app and choose **Replace** in Applications. Don't run clean uninstall: your settings, voice models and profiles are stored outside the app.
+On Windows, click the icon beside the clock to test your voice, see what’s queued or pause listening. Right-click for Windows shortcuts. On Mac, open the waveform icon in the menu bar.
 
-## Choose your integration
+<p align="center"><img src="docs/windows-quick-panel.png" width="420" alt="Windows quick panel showing Piper, listening status, the speech queue and attention alerts"></p>
 
-| Using | What to do |
-| --- | --- |
-| Codex on macOS | Start with the steps above. The [Codex plugin](docs/CODEX-PLUGIN.md) is optional; don't register it alongside a working hook for the same event. |
-| Claude, Gemini or another agent | Use the [instruction guide](docs/INSTRUCTIONS.md) and [event protocol](docs/EVENT-PROTOCOL.md). Instructions define what to say; an adapter must deliver the event. |
-| Terminal | Use the [CLI reference](docs/COMMANDS.md). With the CLI on your path, `jarvis-line setup --default` applies non-interactive defaults. |
-| Windows | The [Rust desktop manager](apps/windows/README.md) is available in Windows x64 builds from this branch. The [v0.1.2 release](https://github.com/reitenji/jarvis-line/releases/tag/v0.1.2) has the CLI. |
-| Linux | Download the native CLI preview from the [release assets](https://github.com/reitenji/jarvis-line/releases/tag/v0.1.2). See [platform support](docs/SUPPORT-MATRIX.md#platforms) for testing details. |
+## Hear your first update
 
-## Guides
+1. **Open the app.** On Windows, run the MSI or extract the entire portable ZIP and open `JarvisLine.exe`. On Mac, open the DMG and drag Jarvis Line into Applications.
+2. **Pick a voice.** Windows offers to download English Piper on first launch. Review the model license, let the download finish, then play a voice test. On Mac, the Setup Assistant also offers an installed system voice.
+3. **Connect Codex.** Choose **Connect Codex** under **Settings → Advanced** on Windows or in the Mac Setup Assistant. Select **Copy instructions** and paste the block into your project or global `AGENTS.md`. Review and trust the two Jarvis hooks in Codex.
+4. **Try it.** With Jarvis listening, open a new Codex session and ask it to run a test. When its reply includes `Jarvis line: The tests passed.`, you’ll hear “The tests passed.”
 
-- [Mac app: setup, upgrades and troubleshooting](apps/macos/JarvisLine/README.md)
-- [Voice selection and other languages](docs/TTS.md) · [Settings and defaults](docs/CONFIGURATION.md)
-- [Attention alerts](docs/CONFIGURATION.md#attention-alerts): optionally speak permission requests and structured `request_user_input` questions.
-- [CLI commands and example output](docs/COMMANDS.md) · [Platform and agent support](docs/SUPPORT-MATRIX.md)
-- [Native runtime and builds](docs/RUST-RUNTIME.md): how the Rust CLI is packaged and how CI tests Piper and Kokoro on macOS, Windows and Linux.
+## Downloads and guides
 
-## Help and community
+| Platform | Release | Guide |
+| --- | --- | --- |
+| Windows x64 | [Desktop 1.0.0 · MSI and portable ZIP](https://github.com/reitenji/jarvis-line/releases/tag/windows-v1.0.0) | [Windows setup and tray controls](apps/windows/README.md) |
+| macOS on Apple silicon | [v0.1.2 · ad-hoc-signed preview DMG and checksum](https://github.com/reitenji/jarvis-line/releases/tag/v0.1.2) | [Mac setup, signing and upgrades](apps/macos/JarvisLine/README.md) |
+| Linux x64 or ARM64 | [v0.1.2 · native CLI preview](https://github.com/reitenji/jarvis-line/releases/tag/v0.1.2) | [CLI reference](docs/COMMANDS.md) · [Platform support](docs/SUPPORT-MATRIX.md#platforms) |
 
-If a voice test works but an agent stays silent, check that the watcher is running, the hooks are trusted and the session has the instructions. If you're still stuck, [open an issue](https://github.com/reitenji/jarvis-line/issues/new?template=bug_report.yml) with the relevant, reviewed text from a [support report](docs/COMMANDS.md#support-report). Don't attach raw session transcripts.
+### Other ways to connect
 
-[Discussions](https://github.com/reitenji/jarvis-line/discussions) · [Contributing](CONTRIBUTING.md) · [Privacy](PRIVACY.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
+Codex works with the hooks installed from the app. The optional plugin can connect to an existing local runtime. Use one integration per event to avoid duplicate alerts. [Codex plugin guide](docs/CODEX-PLUGIN.md)
+
+For Claude, Gemini or another agent, pair its instruction template with an adapter that sends short events to Jarvis Line. The CLI can also play a voice test, start the listener or report its status. [Agent instructions](docs/INSTRUCTIONS.md) · [Event protocol](docs/EVENT-PROTOCOL.md) · [CLI commands](docs/COMMANDS.md)
+
+## Help and project
+
+If the voice test plays but Codex stays silent, check that Jarvis is listening, both hooks are trusted and the new session loaded your instructions. To report a problem, include reviewed details from the support report and keep raw transcripts private. [Support report](docs/COMMANDS.md#support-report) · [Report an issue](https://github.com/reitenji/jarvis-line/issues/new?template=bug_report.yml)
+
+[Voices and languages](docs/TTS.md) · [Settings and defaults](docs/CONFIGURATION.md) · [Native builds](docs/RUST-RUNTIME.md) · [Discussions](https://github.com/reitenji/jarvis-line/discussions) · [Contributing](CONTRIBUTING.md) · [Privacy](PRIVACY.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
