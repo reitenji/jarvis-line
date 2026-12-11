@@ -129,17 +129,14 @@ impl Drop for Sheet {
 }
 impl Sheet {
     pub fn new(parent: &nwg::Window, l: Locale) -> Result<Self, nwg::NwgError> {
-        let mut window = nwg::Window::default();
-        nwg::Window::builder()
-            .title(l.t(
+        let window = view::dialog(
+            parent,
+            l.t(
                 "Jarvis Line · Voice options",
                 "Jarvis Line · Ses seçenekleri",
-            ))
-            .parent(Some(parent))
-            .flags(nwg::WindowFlags::WINDOW)
-            .size((compact(680), compact(615)))
-            .center(true)
-            .build(&mut window)?;
+            ),
+            [680, 615],
+        )?;
         let w = &window;
         let font = view::font("Segoe UI", 18, 400)?;
         let title = view::font("Segoe UI", 26, 600)?;

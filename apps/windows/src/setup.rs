@@ -218,17 +218,14 @@ fn check(c: &nwg::CheckBox, on: bool) {
 
 impl Assistant {
     pub fn new(parent: &nwg::Window, l: Locale) -> Result<Self, nwg::NwgError> {
-        let mut window = nwg::Window::default();
-        nwg::Window::builder()
-            .title(l.t(
+        let window = view::dialog(
+            parent,
+            l.t(
                 "Jarvis Line Setup Assistant",
                 "Jarvis Line Kurulum Asistanı",
-            ))
-            .parent(Some(parent))
-            .flags(nwg::WindowFlags::WINDOW)
-            .size((compact(680), compact(560)))
-            .center(true)
-            .build(&mut window)?;
+            ),
+            [680, 560],
+        )?;
         let w = &window;
         let body = view::font("Segoe UI", 18, 400)?;
         let strong = view::font("Segoe UI", 18, 600)?;
@@ -875,7 +872,23 @@ mod tests {
             .flags(nwg::WindowFlags::WINDOW)
             .build(&mut parent)
             .unwrap();
-        let a = Assistant::new(&parent, Locale::system(Some("en"))).unwrap();
+        let locale = Locale::system(Some("en"));
+        let a = Assistant::new(&parent, locale).unwrap();
+        let center = crate::reliability::Center::new(&parent, locale).unwrap();
+        let voice = crate::voice_settings::Sheet::new(&parent, locale).unwrap();
+        // The bottom action row and its margin must fit inside the client area.
+        for (window, bottom) in [
+            (&a.window, 536),
+            (&center.window, 656),
+            (&voice.window, 571),
+        ] {
+            assert!(
+                window.size().1 >= compact(bottom + 10) as u32,
+                "{} clips its action row at {:?}",
+                window.text(),
+                window.size()
+            );
+        }
         let s = snapshot();
         let click = |control: &nwg::Button| {
             a.event(

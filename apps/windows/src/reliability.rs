@@ -104,14 +104,11 @@ pub struct Center {
 }
 impl Center {
     pub fn new(parent: &nwg::Window, l: Locale) -> Result<Self, nwg::NwgError> {
-        let mut window = nwg::Window::default();
-        nwg::Window::builder()
-            .parent(Some(parent))
-            .title(l.t("Reliability Center", "Durum merkezi"))
-            .flags(nwg::WindowFlags::WINDOW)
-            .size((theme::compact(730), theme::compact(674)))
-            .center(true)
-            .build(&mut window)?;
+        let window = view::dialog(
+            parent,
+            l.t("Reliability Center", "Durum merkezi"),
+            [730, 674],
+        )?;
         let body = view::font("Segoe UI", 17, 400)?;
         let strong = view::font("Segoe UI", 19, 600)?;
         let mut palette = Palette {

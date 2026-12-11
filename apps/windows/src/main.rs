@@ -694,10 +694,14 @@ impl App {
             }
         }
         self.busy.set(false);
+        // Dialog actions may return before the regular completion message.
+        self.ui.message.set_text("");
         self.enable();
         if matches!(reply.action, Action::RemovalReview) {
             if !self.ui.window.visible() {
-                self.ui.message.set_text(self.line("Removal cancelled.", "Kaldırma iptal edildi."));
+                self.ui
+                    .message
+                    .set_text(self.line("Removal cancelled.", "Kaldırma iptal edildi."));
                 return;
             }
             let review = result.as_ref().ok().and_then(|out| out.as_deref());
@@ -747,7 +751,9 @@ impl App {
         if let (Action::Storage(clean), Ok(Some(text))) = (&reply.action, &result) {
             match serde_json::from_str::<reliability::Storage>(text) {
                 Ok(storage) => {
-                    if self.ui.window.visible() && storage.review(&self.ui.window, *clean, self.lang) {
+                    if self.ui.window.visible()
+                        && storage.review(&self.ui.window, *clean, self.lang)
+                    {
                         self.launch(Action::Storage(true));
                     }
                     return;
@@ -757,7 +763,6 @@ impl App {
         }
         if matches!(reply.action, Action::Voice(..)) {
             self.voice_sheet.finished(&result);
-            self.ui.message.set_text("");
             return;
         }
         if matches!(reply.action, Action::Setup(..)) {

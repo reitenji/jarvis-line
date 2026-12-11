@@ -162,6 +162,21 @@ pub fn font(family: &str, size: u32, weight: u32) -> Result<Font, NwgError> {
         .build(&mut f)?;
     Ok(f)
 }
+pub fn dialog(parent: &Window, title: &str, size: [i32; 2]) -> Result<Window, NwgError> {
+    let [width, height] = size.map(theme::compact);
+    let mut window = Window::default();
+    Window::builder()
+        .title(title)
+        .parent(Some(parent))
+        .flags(nwg::WindowFlags::WINDOW)
+        .size((width, height))
+        .center(true)
+        .build(&mut window)?;
+    // NWG builds owned windows using outer bounds. Reserve the whole requested
+    // client area for controls before showing the dialog, including at high DPI.
+    window.set_size(width as u32, height as u32);
+    Ok(window)
+}
 pub fn label(w: &Window, value: &str, r: [i32; 4], font: &Font) -> Result<Label, NwgError> {
     let [x, y, width, height] = r.map(theme::compact);
     let mut control = Label::default();
