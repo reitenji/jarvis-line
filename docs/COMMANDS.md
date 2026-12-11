@@ -1,6 +1,6 @@
 # Jarvis Line Command Reference
 
-Jump to [setup](#setup), [agent instructions](#instructions), [voice testing](#tts),
+Jump to [setup](#setup), [integrations](#integrations), [agent instructions](#instructions), [voice testing](#tts),
 [status](#status), [diagnosis](#doctor), or [support reports](#support-report).
 Outputs are examples. Paths, voices and process IDs will vary.
 
@@ -48,7 +48,7 @@ without downloading a voice.
 ### Machine Setup Interface
 
 The following commands are for native apps and automation. For guided setup,
-open **General → Open Setup Assistant** in the [Mac](../apps/macos/JarvisLine/README.md)
+open **General → Setup Assistant** in the [Mac](../apps/macos/JarvisLine/README.md)
 or [Windows](../apps/windows/README.md) desktop app.
 
 Inspect choices for a full language name:
@@ -130,10 +130,11 @@ jarvis-line setup apply --stdin --json < plan.json
 Setup plan input is limited to `65,536` UTF-8 bytes, rejects unknown fields,
 and validates backend compatibility before config or network mutation. Failure
 responses remain versioned JSON on stdout with a non-zero exit code. The machine
-interface returns instruction text for manual paste; it does not create or edit
-agent Markdown files. Inspection returns only the current TTS, language, speech
-mode, and attention-alert switch; it never echoes custom commands, command
-environments, working directories, model paths, or secrets.
+interface returns instruction text for manual paste and leaves Markdown files
+untouched. Windows inspection includes extra desktop settings such as
+`current.command_editor`, which can contain your custom executable and
+arguments. Keep raw inspection output private. Use a reviewed
+[support report](#support-report) for issue reports.
 
 For an English Piper download, both `install_piper` and
 `accept_piper_license` must be `true` with `"tts": "piper"`.
@@ -246,7 +247,8 @@ successful deletion. The `errors` field contains at most 50 redacted error
 names. Human-readable output says `Cleanup already running; no action taken.`
 for the safe no-op.
 
-Cleanup only considers fixed Jarvis Line locations: generated audio older than
+Windows cleanup covers eligible rotated logs only. On Mac and Linux,
+cleanup considers fixed Jarvis Line locations with generated audio older than
 10 minutes for a manual run, recognized temporary artifacts older than one
 hour, rotated logs older than seven days, and stale locks only when their owner
 is proven dead. It skips symlinks, unknown names, nested content, and active
@@ -258,13 +260,17 @@ needed if that recovery cannot complete.
 
 ## `update`
 
+On Windows and Mac, **Updates → Check now** in the desktop app checks the latest stable GitHub release. After confirmation, Jarvis verifies the download against the release asset’s size and SHA-256 digest. [Desktop upgrade steps](../apps/desktop/README.md#updates) vary by package.
+
+The CLI offers a separate version check.
+
 ```bash
 jarvis-line update check
 ```
 
 ```text
-Current version: 1.1.0
-Latest version: 1.1.0
+Current version: 1.2.0
+Latest version: 1.2.0
 Jarvis Line is up to date.
 ```
 
@@ -285,10 +291,7 @@ default. An invalid stored URL is hidden from effective settings and rejected
 before Git runs. Replace or clear it before saving other settings.
 Windows checks the official GitHub release for the Windows archive regardless
 of this setting and does not support a repository override.
-`update apply` and `update install` print manual update instructions and exit
-with status 1. To upgrade, stop the runtime and quit the desktop app. Replace
-the app from the DMG on macOS or run the new MSI on Windows. For a portable
-Windows or Linux installation, replace the entire extracted archive.
+The CLI commands `update apply` and `update install` print manual upgrade instructions and exit with status 1. For a manual upgrade, stop the runtime, quit the desktop app if open, and install the new package. For a portable archive, extract the whole package into a new folder and reconnect any hooks that refer to the previous path.
 
 ## `start`
 
@@ -371,7 +374,7 @@ Jarvis Line trace
 - 1715520005200 completed message_id=abc phase=commentary duration_ms=3800
 ```
 
-Use `--json` for the macOS app or other tools, and `--clear` to remove the trace file.
+Use `--json` for structured output and `--clear` to remove the trace file.
 
 ## `diagnostics`
 
@@ -550,6 +553,22 @@ The shareable report includes aggregate queue counts and known diagnostic events
 not spoken-line previews, custom command arguments, or environment values.
 It is never uploaded automatically.
 
+## `integrations`
+
+Read speech preferences and direct hook registration for Codex and Claude Code on Windows, macOS or Linux.
+
+```sh
+jarvis-line integrations get --json
+```
+
+Patch only the settings you want to change. This example keeps Codex completions audible, silences delegated sessions, and sets the mode to use if you enable Claude Code later.
+
+```sh
+echo '{"codex":{"speak_mode":"final_only","subagents":false},"claude":{"speak_mode":"commentary_and_final"}}' | jarvis-line integrations patch --stdin --json
+```
+
+`enabled` and `subagents` take booleans. `speak_mode` accepts `inherit`, `final_only`, `commentary_and_final` or `off`. `registered` is read-only. A patch returns the resulting state of both assistants. It leaves the hook registrations alone. See [assistant settings](CONFIGURATION.md#assistant-settings).
+
 ## `install`
 
 Use this command for direct Codex hooks. If you already use the
@@ -563,18 +582,20 @@ jarvis-line install codex
 Installed or refreshed Codex SessionStart and PermissionRequest hooks.
 ```
 
-Development builds on macOS, Windows and Linux include `jarvis-line install claude`
-to enable Claude Code and add hooks to `~/.claude/settings.json`. Use
-`jarvis-line uninstall claude` to disconnect it. To inspect both assistants, run
-`jarvis-line integrations get --json`. Pipe a JSON patch such as
-`{"codex":{"subagents":false},"claude":{"speak_mode":"final_only"}}`
-to `jarvis-line integrations patch --stdin --json` to change only those settings.
-Subagent speech starts off for each assistant.
-[Claude Code guide](CLAUDE-CODE.md)
+For [Claude Code](CLAUDE-CODE.md), register its hooks and opt in to spoken updates. Review the printed block and paste it into `CLAUDE.md`.
+
+```sh
+jarvis-line install claude
+jarvis-line instructions print claude --language "English"
+```
+
+Start a new local session after changing hooks or instructions. Use `jarvis-line start` if the watcher is stopped.
 
 ## `uninstall`
 
-On macOS, use **Settings** in the installed app to remove a downloaded voice or perform a clean uninstall. Moving only the app to the Trash does not remove its downloaded models. The bundled CLI exposes the same data cleanup for advanced use:
+Remove Claude Code hooks and disable transcript speech for Claude Code with `jarvis-line uninstall claude`. This leaves Codex settings in place.
+
+Use **Voice → Voice options** on either desktop to remove an eligible download. On macOS, the bundled CLI also offers explicit app-data cleanup. Review the list first. The last command requests removal of all eligible app-managed data, including settings and models.
 
 ```bash
 jarvis-line voice list --json
@@ -582,7 +603,7 @@ jarvis-line voice uninstall piper --yes --json
 jarvis-line voice uninstall-app --yes --json
 ```
 
-The list reports which app-managed voices are removable. The two removal commands return an `ok` flag and a `detail` message; neither trashes the running app. Use the app for the final move to Trash. Unmanaged CLI installs, custom model paths and agent instructions are preserved.
+The list reports which app-managed voices are removable. Check the `ok` flag and `detail` in the result, then quit the Mac app and move it to Trash. Unmanaged CLI installs, custom model paths and agent instructions are preserved. On Windows, use [Windows Settings or the portable removal steps](../apps/windows/README.md#remove-jarvis-line).
 
 To disconnect the standalone Codex integration only:
 
@@ -625,8 +646,11 @@ Set final_chime_volume = 0.6
 
 ## `instructions`
 
+Choose the matching target and paste the printed block into `AGENTS.md` for Codex or `CLAUDE.md` for Claude Code.
+
 ```bash
 jarvis-line instructions print codex --language "English"
+jarvis-line instructions print claude --language "English"
 ```
 
 ```markdown

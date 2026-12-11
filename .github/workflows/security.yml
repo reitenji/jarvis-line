@@ -4,12 +4,14 @@ on:
   pull_request:
     branches: [develop, main]
     paths:
+      - "apps/desktop/Cargo.*"
       - "native/**"
       - "tools/**"
       - ".github/workflows/security.yml"
   push:
     branches: [develop, main]
     paths:
+      - "apps/desktop/Cargo.*"
       - "native/**"
       - "tools/**"
       - ".github/workflows/security.yml"
@@ -32,8 +34,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install locked dependency auditor
         run: cargo install cargo-audit --version 0.23.0 --locked
-      - name: Audit runtime and maintainer lockfiles
+      - name: Audit runtime, desktop and maintainer lockfiles
         run: |
-          for lock in native/Cargo.lock tools/*/Cargo.lock; do
+          for lock in native/Cargo.lock apps/desktop/Cargo.lock tools/*/Cargo.lock; do
             cargo audit --file "$lock"
           done

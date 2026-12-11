@@ -1,0 +1,493 @@
+//! The native tray outlives all GPUI windows. Only user requests open a window.
+use crate::{runtime::Action, ui::Desktop};
+use async_channel::Sender;
+use gpui::{
+    AnyWindowHandle, App, AppContext, Bounds, Entity, Global, QuitMode, TitlebarOptions, Window,
+    WindowBounds, WindowKind, WindowOptions, px, size,
+};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tray_icon::{
+    Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
+};
+
+mod placement;
+#[cfg(windows)]
+#[path = "shell/windows.rs"]
+mod platform;
+#[cfg(target_os = "macos")]
+#[path = "shell/macos.rs"]
+mod platform;
+
+enum Request {
+    Toggle(tray_icon::Rect),
+    Settings,
+    Listen,
+    Test,
+    Quit,
+}
+
+struct Tray {
+    icon: TrayIcon,
+    settings: MenuItem,
+    listen: MenuItem,
+}
+
+struct Shell {
+    tray: Option<Tray>,
+    listening: Option<bool>,
+    taskbar: bool,
+    // Keep the draft and any ongoing actions alive when Settings is closed.
+    desktop: Entity<Desktop>,
+    settings: Option<AnyWindowHandle>,
+    settings_opening: bool,
+    panel: Option<AnyWindowHandle>,
+    panel_opening: bool,
+    blurred: Option<Instant>,
+}
+
+impl Global for Shell {}
+
+pub fn run() {
+    let tray_only = std::env::args_os().skip(1).any(|arg| arg == "--tray");
+    let (tx, rx) = async_channel::unbounded();
+    #[cfg(windows)]
+    if platform::reopened(&tx, tray_only) {
+        return;
+    }
+
+    let app = gpui_platform::application().with_quit_mode(QuitMode::Explicit);
+    let reopen = tx.clone();
+    app.on_reopen(move |cx| {
+        if cx.has_global::<Shell>() {
+            let _ = reopen.try_send(Request::Settings);
+        }
+    });
+    app.run(move |cx| {
+        let mut tray_error = None;
+        let tray = match Tray::new(tx) {
+            Ok(tray) => Some(tray),
+            Err(error) => {
+                eprintln!("Could not create the Jarvis Line tray icon: {error}");
+                if tray_only {
+                    cx.quit();
+                    return;
+                }
+                cx.set_quit_mode(QuitMode::LastWindowClosed);
+                tray_error = Some(format!(
+                    "Tray unavailable. Closing Settings will quit Jarvis Line. {error}"
+                ));
+                None
+            }
+        };
+        let taskbar = platform::load_taskbar(cx);
+        let desktop = cx.new(|cx| Desktop::new(false, cx));
+        if let Some(error) = tray_error {
+            desktop.update(cx, |app, _| app.message(error, true));
+        }
+        cx.set_global(Shell {
+            tray,
+            listening: None,
+            taskbar,
+            desktop,
+            settings: None,
+            settings_opening: false,
+            panel: None,
+            panel_opening: false,
+            blurred: None,
+        });
+        cx.on_window_closed(|cx, id| {
+            let shell = cx.global_mut::<Shell>();
+            if shell.panel.is_some_and(|w| w.window_id() == id) {
+                shell.panel = None;
+            }
+            if shell.settings.is_some_and(|w| w.window_id() == id) {
+                shell.settings = None;
+            }
+        })
+        .detach();
+        cx.observe_keystrokes(|event, window, cx| {
+            if event.keystroke.key == "escape"
+                && cx
+                    .global::<Shell>()
+                    .panel
+                    .is_some_and(|panel| panel.window_id() == window.window_handle().window_id())
+            {
+                close(window, cx);
+            }
+        })
+        .detach();
+        cx.spawn(async move |cx| {
+            while let Ok(request) = rx.recv().await {
+                cx.update(|cx| match request {
+                    Request::Toggle(rect) => toggle(rect, cx),
+                    Request::Settings => settings(cx),
+                    Request::Test => dispatch(Action::TestVoice, cx),
+                    Request::Listen => {
+                        if let Some(on) = cx.global::<Shell>().listening {
+                            dispatch(Action::Listen(!on), cx);
+                        }
+                    }
+                    Request::Quit => quit(cx),
+                });
+            }
+        })
+        .detach();
+        schedule_refresh(cx);
+        if !tray_only {
+            show_settings(false, cx);
+        }
+    });
+}
+
+fn dispatch(action: Action, cx: &mut App) {
+    let desktop = cx.global::<Shell>().desktop.clone();
+    desktop.update(cx, |view, cx| view.dispatch(action, cx));
+}
+
+pub fn refresh_tray(cx: &mut App) {
+    dispatch(Action::Inspect, cx);
+}
+
+fn schedule_refresh(cx: &App) {
+    cx.spawn(async |cx| {
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_secs(10))
+                .await;
+            cx.update(|cx| {
+                // The main desktop exists before the first window is opened.
+                // Keep its native menu in sync even with --tray or all windows closed.
+                refresh_tray(cx);
+                if let Some(handle) = cx.global::<Shell>().panel
+                    && let Some(window) = handle.downcast::<Desktop>()
+                {
+                    let _ = window.update(cx, |view, window, cx| {
+                        if window.is_visible() {
+                            view.dispatch(Action::Inspect, cx);
+                        }
+                    });
+                }
+            });
+        }
+    })
+    .detach();
+    // The native runtime owns the schedule. Stagger its tick and the UI refresh
+    // so an in-flight read cannot starve maintenance.
+    cx.spawn(async |cx| {
+        cx.background_executor().timer(Duration::from_secs(5)).await;
+        loop {
+            cx.update(|cx| dispatch(Action::Maintenance, cx));
+            cx.background_executor()
+                .timer(Duration::from_secs(60))
+                .await;
+        }
+    })
+    .detach();
+}
+
+pub fn settings(cx: &mut App) {
+    // A panel click comes from inside a GPUI window update. Release that
+    // borrow before removing the popup and activating Settings.
+    cx.defer(|cx| show_settings(true, cx));
+}
+
+fn show_settings(refresh: bool, cx: &mut App) {
+    // Keep the new Settings window on the same monitor as its launcher.
+    let panel = cx.global::<Shell>().panel;
+    let display_id = panel.and_then(|panel| {
+        panel
+            .update(cx, |_, window, cx| {
+                let display = window.display(cx);
+                window.remove_window();
+                display.map(|display| display.id())
+            })
+            .ok()
+            .flatten()
+    });
+    if refresh {
+        dispatch(Action::Inspect, cx);
+    }
+    if let Some(handle) = cx.global::<Shell>().settings
+        && handle
+            .update(cx, |_, window, cx| platform::activate(window, cx))
+            .is_ok()
+    {
+        return;
+    }
+    if cx.global::<Shell>().settings_opening {
+        return;
+    }
+    cx.global_mut::<Shell>().settings_opening = true;
+    let options = WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some("Jarvis Line".into()),
+            appears_transparent: cfg!(windows),
+            ..Default::default()
+        }),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            display_id,
+            size(px(824.), px(696.)),
+            cx,
+        ))),
+        display_id,
+        window_min_size: Some(size(px(700.), px(565.))),
+        is_minimizable: !cfg!(windows),
+        ..Default::default()
+    };
+    let task = cx.open_window(options, |window, cx| {
+        let shell = cx.global_mut::<Shell>();
+        shell.settings = Some(window.window_handle());
+        let desktop = shell.desktop.clone();
+        #[cfg(windows)]
+        if !shell.taskbar {
+            window.defer(cx, |window, cx| {
+                if let Err(error) = platform::set_style(window, false) {
+                    let desktop = cx.global::<Shell>().desktop.clone();
+                    desktop.update(cx, |view, cx| {
+                        view.message(format!("Unable to apply taskbar preference. {error}"), true);
+                        cx.notify()
+                    });
+                }
+            });
+        }
+        desktop
+    });
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        cx.update(|cx| {
+            cx.global_mut::<Shell>().settings_opening = false;
+            if let Err(error) = result {
+                eprintln!("Unable to open Jarvis Line settings: {error}");
+                tray_message("Settings failed · Retry", cx);
+                if cx.global::<Shell>().tray.is_none() {
+                    cx.quit();
+                }
+            }
+        });
+    })
+    .detach();
+    #[cfg(target_os = "macos")]
+    cx.activate(true);
+}
+
+fn toggle(rect: tray_icon::Rect, cx: &mut App) {
+    if let Some(panel) = cx.global::<Shell>().panel
+        && panel
+            .update(cx, |_, window, _| window.remove_window())
+            .is_ok()
+    {
+        return;
+    }
+    let shell = cx.global_mut::<Shell>();
+    // Clicking the tray while a panel is active may send blur before mouse-up.
+    if shell.panel_opening
+        || shell
+            .blurred
+            .take()
+            .is_some_and(|when| when.elapsed() < Duration::from_millis(300))
+    {
+        return;
+    }
+    shell.panel_opening = true;
+    let tray = cx
+        .global::<Shell>()
+        .tray
+        .as_ref()
+        .expect("tray event requires a tray");
+    let (display_id, bounds) = placement::panel(&tray.icon, rect, cx);
+    let options = WindowOptions {
+        kind: WindowKind::PopUp,
+        titlebar: None,
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id,
+        is_movable: false,
+        is_minimizable: false,
+        is_resizable: false,
+        ..Default::default()
+    };
+    let task = cx.open_window(options, |window, cx| {
+        cx.global_mut::<Shell>().panel = Some(window.window_handle());
+        cx.new(|cx| {
+            cx.observe_window_activation(window, |_, window, cx| {
+                if !window.is_window_active() {
+                    cx.global_mut::<Shell>().blurred = Some(Instant::now());
+                    window.remove_window();
+                }
+            })
+            .detach();
+            Desktop::new(true, cx)
+        })
+    });
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        cx.update(|cx| cx.global_mut::<Shell>().panel_opening = false);
+        if let Err(error) = result {
+            eprintln!("Unable to open the Jarvis Line quick panel: {error}");
+            cx.update(|cx| tray_message("Panel failed · Open settings", cx));
+        }
+    })
+    .detach();
+}
+
+pub fn close(window: &mut Window, _cx: &mut App) {
+    window.remove_window();
+}
+
+pub fn quit(cx: &mut App) {
+    cx.quit();
+}
+
+pub fn shows_taskbar(cx: &App) -> bool {
+    cx.try_global::<Shell>().is_none_or(|s| s.taskbar)
+}
+
+pub fn has_tray(cx: &App) -> bool {
+    cx.try_global::<Shell>()
+        .is_none_or(|shell| shell.tray.is_some())
+}
+
+pub fn set_taskbar(show: bool, window: &mut Window, cx: &mut App) -> Result<(), String> {
+    platform::save_taskbar(show, window, cx)?;
+    cx.global_mut::<Shell>().taskbar = show;
+    Ok(())
+}
+
+fn tray_message(label: &str, cx: &App) {
+    if let Some(tray) = cx.try_global::<Shell>().and_then(|s| s.tray.as_ref()) {
+        tray.settings.set_text(label);
+        if let Err(error) = tray.icon.set_tooltip(Some(label)) {
+            eprintln!("Could not update the tray tooltip: {error}");
+        }
+    }
+}
+
+pub fn report_runtime_error(action: &Action, cx: &App) {
+    let label = match action {
+        Action::Listen(true) => "Start failed · Open settings",
+        Action::Listen(false) => "Stop failed · Open settings",
+        Action::TestVoice => "Voice test failed · Open settings",
+        Action::Inspect => "Runtime unavailable · Open settings",
+        _ => "Action failed · Open settings",
+    };
+    tray_message(label, cx);
+}
+
+pub fn clear_runtime_error(cx: &App) {
+    tray_message("Open Jarvis Line", cx);
+}
+
+fn listen_label(on: Option<bool>) -> (&'static str, bool) {
+    match on {
+        Some(true) => ("Stop listening", true),
+        Some(false) => ("Start listening", true),
+        None => ("Runtime unavailable", false),
+    }
+}
+
+pub fn set_listening(on: Option<bool>, cx: &mut App) {
+    if !cx.has_global::<Shell>() {
+        return;
+    }
+    let shell = cx.global_mut::<Shell>();
+    if shell.listening == on && on.is_some() {
+        return;
+    }
+    let recovered = shell.listening.is_none() && on.is_some();
+    shell.listening = on;
+    if let Some(tray) = &shell.tray {
+        let (label, enabled) = listen_label(on);
+        tray.listen.set_text(label);
+        tray.listen.set_enabled(enabled);
+    }
+    if recovered {
+        clear_runtime_error(cx);
+    }
+}
+
+impl Tray {
+    fn new(tx: Sender<Request>) -> Result<Self, Box<dyn std::error::Error>> {
+        let listen = MenuItem::with_id("listen", "Listening status…", false, None);
+        let settings = MenuItem::with_id("settings", "Open Jarvis Line", true, None);
+        let menu = Menu::with_items(&[
+            &settings,
+            &PredefinedMenuItem::separator(),
+            &listen,
+            &MenuItem::with_id("test", "Test voice", true, None),
+            &PredefinedMenuItem::separator(),
+            &MenuItem::with_id("quit", "Quit manager", true, None),
+        ])?;
+        let builder = TrayIconBuilder::new()
+            .with_tooltip("Jarvis Line")
+            .with_menu(Box::new(menu))
+            .with_menu_on_left_click(false)
+            .with_menu_on_right_click(true);
+        #[cfg(target_os = "macos")]
+        let builder = builder.with_icon_templated(waveform()?);
+        #[cfg(windows)]
+        let builder = builder.with_icon(waveform()?);
+        let icon = builder.build()?;
+        let menu_tx = tx.clone();
+        let _ = MenuEvent::set_event_handler(Some(Arc::new(move |event| {
+            let request = match event.id.0.as_str() {
+                "settings" => Request::Settings,
+                "listen" => Request::Listen,
+                "test" => Request::Test,
+                "quit" => Request::Quit,
+                _ => return,
+            };
+            let _ = menu_tx.try_send(request);
+        })));
+        TrayIconEvent::set_event_handler(Some(move |event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                rect,
+                ..
+            } = event
+            {
+                let _ = tx.try_send(Request::Toggle(rect));
+            }
+        }));
+        Ok(Self {
+            icon,
+            settings,
+            listen,
+        })
+    }
+}
+
+// Draw the waveform at 2x for Retina and let macOS tint its alpha mask.
+// Windows uses the same silhouette with the app's cyan accent.
+fn waveform() -> Result<Icon, tray_icon::BadIcon> {
+    let mut rgba = Vec::with_capacity(32 * 32 * 4);
+    for y in 0..32 {
+        for x in 0..32 {
+            let distance = [4., 8., 13., 7., 4.]
+                .iter()
+                .enumerate()
+                .map(|(i, &half_height)| {
+                    let dx = x as f32 + 0.5 - (4. + 6. * i as f32);
+                    let dy = ((y as f32 + 0.5 - 16.).abs() - half_height).max(0.);
+                    dx.hypot(dy)
+                })
+                .fold(f32::INFINITY, f32::min);
+            let alpha = (255. * (2.4 - distance).clamp(0., 1.)) as u8;
+            rgba.extend([76, 183, 248, alpha]);
+        }
+    }
+    Icon::from_rgba_with_scale(rgba, 32, 32, 2.)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn an_unavailable_runtime_cannot_leave_an_active_tray_action() {
+        assert_eq!(super::listen_label(Some(true)), ("Stop listening", true));
+        assert_eq!(super::listen_label(Some(false)), ("Start listening", true));
+        assert_eq!(super::listen_label(None), ("Runtime unavailable", false));
+    }
+}

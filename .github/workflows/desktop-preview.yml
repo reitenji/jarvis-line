@@ -1,0 +1,51 @@
+name: GPUI desktop preview
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - apps/desktop/**
+      - scripts/desktop-preview*
+      - .github/workflows/desktop-preview.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-preview-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: macos-latest
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the shared interface and verify the packaged runtime
+        shell: pwsh
+        run: ./scripts/desktop-preview.ps1 -Target ${{ matrix.target }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: JarvisLine-GPUI-${{ matrix.target }}
+          path: |
+            dist/desktop-preview/*.zip
+            dist/desktop-preview/*.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

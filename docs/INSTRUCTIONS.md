@@ -2,7 +2,7 @@
 
 Jarvis Line uses Codex's `AGENTS.md` to ask for one short spoken update. Choose where Codex should read the block, then print it and paste it into that file.
 
-For Claude Code, print the same block with the `claude` target and paste it into `CLAUDE.md`. [Claude Code guide](CLAUDE-CODE.md)
+On Windows or Mac, choose **Integrations → Codex → Copy instructions**. For [Claude Code](CLAUDE-CODE.md), choose the matching section and paste its block into `CLAUDE.md`. Each assistant has its own speech mode and **Include subagents** preference.
 
 ## Choose Scope
 
@@ -17,7 +17,7 @@ Print the instruction and review the text before pasting it.
 jarvis-line instructions print codex --language "English"
 ```
 
-Install the Codex hooks with `jarvis-line install codex` or **Connect Codex** in the desktop app. Review the hooks in Codex, then start a new session to load the instructions.
+Install the Codex hooks with `jarvis-line install codex` or **Integrations → Codex → Connect** in the desktop app. Review the hooks in Codex, then start a new session to load the instructions.
 
 For a shorter instruction block, request the minimal style.
 

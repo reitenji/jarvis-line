@@ -1,8 +1,12 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 - 2026-12-12
 
-- Connect Claude Code independently of Codex. On supported platforms Jarvis Line can speak replies, questions and permission requests after you opt in.
+- The Windows installer, Windows portable ZIP and Apple silicon DMG now ship one Rust desktop built with GPUI. The quick panel, setup flow, settings and diagnostics use the same controls on both systems.
+- Claude Code is available by opt-in on Windows, macOS and Linux. Choose **Integrations → Claude Code → Connect** on desktop or use `jarvis-line install claude`. The Codex plugin remains optional and separate.
+- Each assistant has its own speech switch, mode and **Include subagents** setting. Both inherit the global mode and keep delegated sessions silent by default. Existing explicit preferences are preserved.
+- Desktop updates check stable GitHub releases and verify the package digest. After confirmation, Jarvis opens the MSI wizard, launches a separate portable copy or replaces and reopens the Mac app. Resume listening in the new version.
+- The tray menu refreshes while Settings is closed. Settings keep unsaved edits during refresh, warn about conflicting writes and preserve fallback voice choices when changing engines.
 
 ## 1.1.0 - 2026-12-12
 

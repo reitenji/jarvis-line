@@ -42,21 +42,16 @@ For queue or worker changes on macOS/Linux, run the longer native soak:
 cargo test --locked --manifest-path native/Cargo.toml --test worker_soak extended_multi_session -- --ignored --exact
 ```
 
-For changes to the macOS app or bundle, use Xcode and the native executable
-from the development setup above:
+For [shared desktop](apps/desktop/README.md#development) changes on Windows or Mac, format and test the Rust and GPUI application.
 
-```bash
-JARVIS_TEST_NATIVE_CLI="$PWD/native/target/debug/jarvis-line" swift test --package-path apps/macos/JarvisLine
-bash scripts/verify-macos-artifacts.sh
+```sh
+cargo fmt --manifest-path apps/desktop/Cargo.toml --check
+cargo test --locked --manifest-path apps/desktop/Cargo.toml
 ```
 
-See the [runtime notes](docs/RUST-RUNTIME.md) for native CLI integration and optional real-model checks.
+On Apple silicon, add `--features gpui_platform/runtime_shaders` to the test command. Use Xcode and PowerShell to verify the bundle with `bash scripts/verify-macos-artifacts.sh`. The old SwiftUI and Win32 interfaces are legacy source. Changes to current desktop controls belong in `apps/desktop`.
 
-The Swift test target uses Apple's Swift Testing runtime. A Command Line Tools
-only installation may compile the app without exposing that test module. In
-that environment, run `swift build --package-path apps/macos/JarvisLine`, note
-the limitation in the pull request, and let the full-Xcode macOS CI runner
-execute the test suite.
+See the [runtime notes](docs/RUST-RUNTIME.md) for native CLI integration and optional real-model checks.
 
 Explain in the pull request which platform-specific checks you could not run.
 

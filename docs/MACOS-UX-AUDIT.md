@@ -1,4 +1,6 @@
-# macOS native UX audit: voice setup, management and removal
+# Legacy macOS interface audit
+
+This record covers the SwiftUI interface through v1.1.0. For v1.2.0, see the [shared desktop guide](../apps/desktop/README.md).
 
 **Verdict:** The Setup Assistant, Settings and menu panel read as a native Mac utility. The most consequential baseline defect was the approval itself: a Piper capability supplied to the existing wizard displayed Kokoro's download and license. Both entry points now review the selected voice before any installation. The Mac voice remains the first-run default.
 

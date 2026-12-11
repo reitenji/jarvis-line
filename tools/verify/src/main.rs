@@ -35,6 +35,9 @@ enum Check {
     },
     MacosSetup {
         cli: PathBuf,
+        /// A separate preview bundle must reject stable app removal.
+        #[arg(long)]
+        preview: bool,
     },
     BundledSessions {
         cli: PathBuf,
@@ -77,10 +80,10 @@ fn main() -> Result<()> {
     ensure!(cfg!(target_os = "macos"), "this check requires macOS");
     match check {
         Check::PortableCli { .. } | Check::DesktopMarketplace { .. } => unreachable!(),
-        Check::MacosSetup { cli } => {
+        Check::MacosSetup { cli, preview } => {
             let mut home = Home::new(&cli)?;
             home.system_path = true;
-            setup::verify(&home)
+            setup::verify_bundle(&home, preview)
         }
         Check::InspectDmg { mount, plist } => artifact::inspect(&mount, &plist),
         Check::BundledSessions { cli } => setup::sessions(&Home::new(&cli)?),

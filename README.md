@@ -2,51 +2,55 @@
 
 # Jarvis Line
 
-Hear when Codex finishes a task or needs your input. Jarvis Line speaks a short sentence while you stay in your editor. Choose completion updates for quiet work, or turn on progress updates to follow a longer task.
+**Hear when Codex or Claude Code finishes a task or needs your input.** Stay in your editor while Jarvis Line reads one short sentence. If two sessions finish together, you hear their updates one at a time.
 
-> “The Windows build is ready. All six desktop tests passed.”
+> “The build passed. I need your approval to publish it.”
 
-**[Download for Windows x64](https://github.com/reitenji/jarvis-line/releases/download/v1.1.0/JarvisLine-Windows-x64-Setup.msi)** · [Portable ZIP](https://github.com/reitenji/jarvis-line/releases/download/v1.1.0/JarvisLine-windows-x86_64.zip) · [Download for Mac (Apple silicon)](https://github.com/reitenji/jarvis-line/releases/download/v1.1.0/JarvisLine-macOS.dmg)
+**[Download for Windows x64](https://github.com/reitenji/jarvis-line/releases/download/v1.2.0/JarvisLine-Windows-x64-Setup.msi)** · [Portable ZIP](https://github.com/reitenji/jarvis-line/releases/download/v1.2.0/JarvisLine-windows-x86_64.zip) · **[Download for Mac](https://github.com/reitenji/jarvis-line/releases/download/v1.2.0/JarvisLine-macOS.dmg)** · [Linux CLI](#downloads-and-guides)
 
-## A voice that fits your workflow
+<p align="center"><img src="docs/desktop-settings.png" width="824" alt="Jarvis Line settings on the shared Windows and Mac desktop"></p>
 
-- **Hear when it’s your turn.** Enable attention alerts when you want to hear permission requests and questions from Codex.
-- **Keep speech on your machine.** Download the English Piper voice once and it can speak offline. Jarvis Line runs without an account or an API key.
-- **Follow more than one session.** If two tasks finish together, Jarvis plays their updates one at a time.
+## Choose what you hear
 
-On Windows, click the icon beside the clock to test your voice, see what’s queued or pause listening. Right-click for Windows shortcuts. On Mac, open the waveform icon in the menu bar.
+- **Choose a speech mode per assistant.** Hear only final replies from Codex while following Claude Code’s progress, or the other way around. Both keep subagent updates silent by default.
+- **Hear questions when you step away.** Turn on attention alerts for permission requests and questions. Review the request in your assistant and answer it there.
+- **Keep speech local.** Use an installed system voice immediately, or download English Piper or Kokoro after reviewing the model license. These voices work offline without a Jarvis account or API key.
+- **Keep the window closed.** Click the waveform beside the Windows clock or in the Mac menu bar to see the queue, test the voice or stop listening. Right-click for the native shortcut menu.
 
-<p align="center"><img src="docs/windows-quick-panel.png" width="420" alt="Windows quick panel showing Piper, listening status, the speech queue and attention alerts"></p>
+<p align="center"><img src="docs/windows-quick-panel.png" width="368" alt="Windows quick panel with voice, queue, listening and attention controls"></p>
 
 ## Hear your first update
 
-1. **Open the app.** On Windows, run the MSI or extract the entire portable ZIP and open `JarvisLine.exe`. On Mac, open the DMG and drag Jarvis Line into Applications.
-2. **Pick a voice.** In the Setup Assistant, choose an installed system voice or download English Piper after reviewing the model license. Play a sample to check the volume.
-3. **Connect Codex.** Enable the direct Codex hooks and start listening in the Setup Assistant. Select **Copy instructions** and paste the block into your project or global `AGENTS.md`. Review the two Jarvis commands in Codex under `/hooks` and trust them to enable the connection.
-4. **Try it.** With Jarvis listening, open a new Codex session and ask it to run a test. When its reply includes `Jarvis line: The tests passed.`, you’ll hear “The tests passed.”
+1. **Install the app.** Run the Windows installer or extract the entire portable ZIP and open `JarvisLine.exe`. On Apple silicon, drag Jarvis Line from the DMG into Applications and open it there.
+2. **Choose a voice.** In **Setup Assistant**, select a voice and **Start listening after setup**. Review your choices and select **Apply setup**. You can play a sample from **General → Test voice**.
+3. **Connect an assistant.** Open **Integrations** and follow the row below for each assistant you use. Claude Code starts disabled.
+4. **Start a new local session.** Ask the assistant to run a test. When its reply includes `Jarvis line: The tests passed.`, you’ll hear “The tests passed.”
+
+| Assistant | Connection | Where to paste **Copy instructions** |
+| --- | --- | --- |
+| [Codex](docs/INSTRUCTIONS.md) | Select **Connect** and review both Jarvis commands in Codex under `/hooks`. If you use the [optional Codex plugin](docs/CODEX-PLUGIN.md), keep a single handler for each event. | Your project’s `AGENTS.md` or `~/.codex/AGENTS.md` |
+| [Claude Code](docs/CLAUDE-CODE.md) | Select **Connect** and confirm that you want to register the Claude hooks and enable speech. | Your project’s `CLAUDE.md` or `~/.claude/CLAUDE.md` |
+
+To hear a delegated task finish, turn on **Include subagents** for that assistant and select **Apply**. Global mute and quiet hours still apply to both assistants.
 
 ## Downloads and guides
 
-| Platform | Release | Guide |
+**[Jarvis Line v1.2.0](https://github.com/reitenji/jarvis-line/releases/tag/v1.2.0)** brings the same Rust and [GPUI](https://gpui.rs/) desktop to Windows and Mac. The interface is in English. Set the spoken language separately in **Speech** and choose a matching voice.
+
+| Platform | Download | Guide |
 | --- | --- | --- |
-| Windows x64 | [v1.1.0 · MSI and portable ZIP](https://github.com/reitenji/jarvis-line/releases/tag/v1.1.0) | [Windows setup and tray controls](apps/windows/README.md) |
-| macOS on Apple silicon | [v1.1.0 · ad-hoc-signed DMG and checksum](https://github.com/reitenji/jarvis-line/releases/tag/v1.1.0) | [Mac setup, signing and upgrades](apps/macos/JarvisLine/README.md) |
-| Linux x64 or ARM64 | [v1.1.0 · native CLI preview](https://github.com/reitenji/jarvis-line/releases/tag/v1.1.0) | [CLI reference](docs/COMMANDS.md) · [Platform support](docs/SUPPORT-MATRIX.md#platforms) |
+| Windows x64 | [Installer](https://github.com/reitenji/jarvis-line/releases/download/v1.2.0/JarvisLine-Windows-x64-Setup.msi) · [Portable ZIP](https://github.com/reitenji/jarvis-line/releases/download/v1.2.0/JarvisLine-windows-x86_64.zip) | [Install and use the tray](apps/windows/README.md) |
+| macOS on Apple silicon | [DMG](https://github.com/reitenji/jarvis-line/releases/download/v1.2.0/JarvisLine-macOS.dmg) | [Install, signing and upgrades](apps/macos/JarvisLine/README.md) |
+| Linux CLI preview | [x64](https://github.com/reitenji/jarvis-line/releases/download/v1.2.0/JarvisLine-linux-x86_64.tar.gz) · [ARM64](https://github.com/reitenji/jarvis-line/releases/download/v1.2.0/JarvisLine-linux-aarch64.tar.gz) | [Commands](docs/COMMANDS.md) · [Platform support](docs/SUPPORT-MATRIX.md#platforms) |
 
-## What’s new in 1.1.0
+[SHA-256 checksums](https://github.com/reitenji/jarvis-line/releases/download/v1.2.0/SHA256SUMS) · [Release notes](CHANGELOG.md) · [Shared desktop guide](apps/desktop/README.md)
 
-**Choose when Jarvis speaks.** The [Windows desktop controls](apps/windows/README.md#desktop-controls) now include quiet hours, separate voice and chime volumes, and a limit on how much text Jarvis reads. If you miss an update, open **Reliability Center** to check recent deliveries and recover the queue.
+## Upgrading
 
-**Use the same Codex plugin on Mac and Windows.** Both apps include the [optional plugin](docs/CODEX-PLUGIN.md#install-from-a-desktop-package). If your direct hooks already work, keep them. Use one connection per event to avoid duplicate alerts.
-
-The v1.1.0 downloads support Codex. [Codex instructions](docs/INSTRUCTIONS.md) · [CLI commands](docs/COMMANDS.md) · [Release notes and checksums](https://github.com/reitenji/jarvis-line/releases/tag/v1.1.0)
-
-### Connecting Claude Code
-
-In the development build, `jarvis-line install claude` connects Claude Code on macOS, Windows and Linux. Choose which updates to hear for each assistant. Claude Code and speech from subagents start disabled. [Claude Code guide](docs/CLAUDE-CODE.md)
+From v1.2.0, open **Updates → Check now**. If a newer stable version is available, choose **Install update…** and confirm. Jarvis verifies the package against GitHub’s SHA-256 digest, then opens the Windows installer, launches a new portable copy or replaces and reopens the Mac app. Your settings and downloaded voices stay in place. Resume listening in the new version. [Upgrade steps for each package](apps/desktop/README.md#updates)
 
 ## Help and project
 
-If the voice test plays but Codex stays silent, check that Jarvis is listening, both hooks are trusted and the new session loaded your instructions. To report a problem, include reviewed details from the support report and keep raw transcripts private. [Support report](docs/COMMANDS.md#support-report) · [Report an issue](https://github.com/reitenji/jarvis-line/issues/new?template=bug_report.yml)
+If **Test voice** plays but a session stays silent, check **General → Start listening**, that assistant’s settings under **Integrations**, and the instructions loaded by the new session. **Reliability** shows recent deliveries and the queue. Review a [support report](docs/COMMANDS.md#support-report) before [filing an issue](https://github.com/reitenji/jarvis-line/issues/new?template=bug_report.yml). Keep transcripts private.
 
-[Voices and languages](docs/TTS.md) · [Settings and defaults](docs/CONFIGURATION.md) · [Native builds](docs/RUST-RUNTIME.md) · [Roadmap](ROADMAP.md) · [Discussions](https://github.com/reitenji/jarvis-line/discussions) · [Contributing](CONTRIBUTING.md) · [Privacy](PRIVACY.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
+[Voices and languages](docs/TTS.md) · [Settings](docs/CONFIGURATION.md) · [Native builds](docs/RUST-RUNTIME.md) · [Roadmap](ROADMAP.md) · [Discussions](https://github.com/reitenji/jarvis-line/discussions) · [Contributing](CONTRIBUTING.md) · [Privacy](PRIVACY.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
