@@ -235,7 +235,7 @@ fn runtime_process() {
         return;
     };
     let args: Vec<String> = serde_json::from_str(&words).unwrap();
-    if args[0] == "sink" {
+    if args[0] == "sink" || args[0] == "failing-sink" {
         use io::Write;
         fs::OpenOptions::new()
             .create(true)
@@ -244,6 +244,9 @@ fn runtime_process() {
             .unwrap()
             .write_all(format!("{}\n", std::env::args().next_back().unwrap()).as_bytes())
             .unwrap();
+        if args[0] == "failing-sink" {
+            std::process::exit(7);
+        }
         return;
     }
     let args: Vec<_> = args.into_iter().map(Into::into).collect();
@@ -251,6 +254,78 @@ fn runtime_process() {
         runtime::dispatch(&args, Path::new("."), subprocess),
         Some(ExitCode::SUCCESS)
     );
+}
+#[test]
+fn fallback_only_before_playback_keeps_one_job_outcome() {
+    for (primary, fallback, mode, sink, outcome) in [
+        ("piper", " ComMand ", "direct", "sink", "completed"),
+        ("command", "piper", "direct", "failing-sink", "failed"),
+        ("command", "piper", "file", "failing-sink", "completed"),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let mut cfg = silent_config();
+        cfg["tts"] = primary.into();
+        cfg["fallback_tts"] = fallback.into();
+        cfg["command_mode"] = mode.into();
+        cfg["piper_model_path"] = json!(root.join("missing-voice.onnx"));
+        cfg["command_env"]["JL_WINDOWS_TEST_ARGS"] = json!([sink]).to_string().into();
+        if primary == "command" {
+            // A muted Piper succeeds silently. Only a failed file generator may use it.
+            cfg["volume"] = 0.into();
+        }
+        fs::write(root.join("config"), cfg.to_string()).unwrap();
+        let _stop = StopOnDrop(fixture_command(root, &["stop"]));
+        captured(
+            root,
+            &[
+                "emit",
+                "--source",
+                "codex",
+                "--session",
+                "test",
+                "--phase",
+                "final",
+                "--line",
+                "Fallback sample.",
+            ],
+        );
+        let trace = root.join(".codex/hooks/jarvis_line_trace.jsonl");
+        let end = Instant::now() + Duration::from_secs(12);
+        let events = loop {
+            let events: Vec<Value> = fs::read_to_string(&trace)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|s| serde_json::from_str(s).ok())
+                .collect();
+            if events
+                .iter()
+                .any(|e| e["event"] == "completed" || e["event"] == "failed")
+            {
+                break events;
+            }
+            assert!(Instant::now() < end, "no terminal event for {primary}");
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        let playback: Vec<_> = events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e["event"].as_str(),
+                    Some("speaking" | "completed" | "failed")
+                )
+            })
+            .collect();
+        assert_eq!(playback.len(), 2, "{events:?}");
+        assert_eq!(playback[0]["event"], "speaking");
+        assert_eq!(playback[1]["event"], outcome, "{events:?}");
+        assert!(playback[0]["message_id"].is_string());
+        assert_eq!(playback[0]["message_id"], playback[1]["message_id"]);
+        assert_eq!(
+            fs::read_to_string(root.join("sink")).unwrap(),
+            "Fallback sample.\n"
+        );
+    }
 }
 #[test]
 fn queue_preview_remains_one_plain_row() {

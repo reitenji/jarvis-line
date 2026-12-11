@@ -53,7 +53,7 @@ try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path $PortableZip).Path,$scratch)
     $payload = Get-Item -LiteralPath (Join-Path $scratch 'JarvisLine-windows-x86_64')
-    foreach ($file in 'JarvisLine.exe','bin/jarvis-line.exe','desktop.json','.jarvis-line-native-plugin-hook') {
+    foreach ($file in 'JarvisLine.exe','bin/jarvis-line.exe','desktop.json','.jarvis-line-native-plugin-hook','codex-plugin/.agents/plugins/marketplace.json') {
         if (!(Test-Path -LiteralPath (Join-Path $payload.FullName $file) -PathType Leaf)) { throw "Incomplete portable build, missing $file" }
     }
     Add-Directory $xml.Wix.Fragment.DirectoryRef $payload ''

@@ -21,6 +21,10 @@ pub(crate) mod runtime;
 mod setup;
 #[path = "windows/management/store.rs"]
 mod store;
+#[path = "windows/management/uninstall_data.rs"]
+mod uninstall_data;
+#[path = "windows/management/voice_preferences.rs"]
+mod voice_preferences;
 use serde_json::Value;
 use std::{
     ffi::OsString,

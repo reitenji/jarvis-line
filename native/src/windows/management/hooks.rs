@@ -3,6 +3,7 @@ use super::{
     store::Paths,
 };
 use serde_json::{json, Value};
+use std::os::windows::process::CommandExt;
 use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -163,6 +164,7 @@ fn enable(p: &Paths) -> R<()> {
             continue;
         }
         let mut c = Command::new(&exe)
+            .creation_flags(0x08000000) // CREATE_NO_WINDOW
             .env("CODEX_HOME", p.codex())
             .args(["features", action, flag])
             .stdin(Stdio::null())

@@ -10,6 +10,7 @@ use args::{invalid, Args, Result};
 mod cleanup;
 #[path = "../auxiliary/logs.rs"]
 mod logs;
+mod maintenance;
 #[path = "../auxiliary/report.rs"]
 mod report;
 mod update;
@@ -95,6 +96,9 @@ pub(super) fn run(args: &[OsString]) -> Option<ExitCode> {
         "trace" => logs::trace(rest).map(|()| 0),
         "support-report" => report::run(rest).map(|()| 0),
         "cleanup" => cleanup::run(rest),
+        "maintenance" if rest == [OsString::from("tick"), OsString::from("--json")] => {
+            maintenance::tick()
+        }
         "update" => update::run(rest),
         _ => return None,
     };
