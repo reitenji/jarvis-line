@@ -1,33 +1,43 @@
 # Jarvis Line for Windows
 
-Jarvis Line for Windows speaks Codex updates from the notification area. The x64 installer and portable ZIP include the desktop app and native runtime, both at version 1.0.0. [Download the Windows packages](https://github.com/reitenji/jarvis-line/releases/tag/v1.0.0)
+Jarvis Line reads Codex updates aloud while you work. The Windows x64 app, native runtime and optional Codex plugin share version 1.1.0.
 
-Run **JarvisLine-Windows-x64-Setup.msi** to install Jarvis Line for your Windows account. Open it from Start or the desktop. Windows Settings → Apps → Installed apps includes its uninstaller.
+[Download the installer](https://github.com/reitenji/jarvis-line/releases/download/v1.1.0/JarvisLine-Windows-x64-Setup.msi) · [Download the portable ZIP](https://github.com/reitenji/jarvis-line/releases/download/v1.1.0/JarvisLine-windows-x86_64.zip) · [Release notes and checksums](https://github.com/reitenji/jarvis-line/releases/tag/v1.1.0)
 
-For portable use, extract **JarvisLine-windows-x86_64.zip** and open **JarvisLine.exe**. Keep its adjacent folders together. Both packages use your Windows account's Codex settings and cached voices. On another machine the English Piper model downloads on first setup after license approval.
+## Install or upgrade
 
-The Setup Assistant opens once when there are no saved settings. Choose **Quick start with English Piper**, use the installed Windows voice offline, or customize the language, voice, speech mode and agent. Review the actions before applying. A missing Piper model downloads after you accept its license. You can start listening, play a sample, or register direct Codex hooks during setup. Leave direct hooks off when using the Codex plugin. The assistant gives you the instructions to paste into the selected global or project file.
+- **Installer** — Run the MSI for your Windows account. Open Jarvis Line from Start or the desktop.
+- **Portable ZIP** — Extract the entire archive and open `JarvisLine.exe`. Keep its adjacent folders together.
+- **Upgrading** — Stop listening and choose **Quit manager** before running the new MSI or replacing the extracted folder. Both packages use the same account settings and downloaded voices. If you move a portable copy, disconnect any direct hooks before moving it and reconnect them from the new location.
 
-Return to **General → Open Setup Assistant** to review an existing configuration. **Show in taskbar** controls the settings window while it is open. Closing or minimizing it still leaves Jarvis in the notification area. **Uninstall Jarvis Line…** opens Windows Installer for an installed copy or the extracted folder for a portable copy. The default keeps shared settings and voices. Optional account-wide cleanup lists eligible and retained items before asking for separate confirmation.
+## Hear your first Codex update
 
-The packaged `desktop.json` beside `JarvisLine.exe` uses `{"ui_language":"en","first_run_piper":true}` for English controls and the initial Piper selection. Use `"tr"` for Turkish controls. Saved voice and language settings take precedence when you reopen the manager.
+The Setup Assistant opens on a normal first launch with no saved settings. Reopen it any time from **General → Open Setup Assistant**.
 
-1. In **Voice**, select a backend, adjust the volume and apply your changes. Play a voice test to hear the result. Piper and Kokoro offer English model downloads after license approval. Use **Speech** to choose which updates to hear and whether to play a completion chime. Refreshing the status preserves your pending edits.
-2. In **Advanced**, select **Connect Codex**. Review the two Jarvis hooks in Codex. Select **Copy instructions**, paste the block into your project or global `AGENTS.md`, and open a new Codex session.
-3. Open the quick panel from the notification area, start listening and give Codex a short task. **Reliability** shows the watcher, audio worker, queue and most recent delivery. Use **Stop** to stop listening and **Disconnect Codex** to remove this installation’s hooks.
+1. Choose **Quick start with English Piper**, **Use the installed Windows voice** for offline setup, or **Customize…** to choose a language, speech mode and instruction file. Quick start uses your global `AGENTS.md`.
+2. For a direct connection, turn on **Install or refresh direct Codex hooks**. If you prefer the [bundled plugin](../../docs/CODEX-PLUGIN.md#install-from-a-desktop-package), leave direct hooks off and follow the plugin instructions after setup.
+3. Choose **Start listening after setup** and optionally **Play a voice test after setup**. Review your choices and select **Apply**. A missing Piper or Kokoro model downloads after you approve its license.
+4. Choose **Copy instructions** and paste the block into the indicated `AGENTS.md` if needed. Review the two Jarvis commands in Codex `/hooks`, trust the ones you intend to use and start a new session.
 
-Hooks reference the absolute installation path. Disconnect and stop listening before moving the folder. Reconnect from the new location.
+## Desktop controls
 
-Left-click the icon beside the clock to open the quick panel. It shows the active voice, listening status, queue and attention alerts. Select **Settings** to open the full window. Right-click the icon for the Windows shortcut menu. The yellow and red window buttons hide Settings in the tray. Green toggles maximized size. **Quit manager** exits the desktop manager.
+Left-click the icon beside the clock to see the voice, listening status, queue and attention alerts. Choose **Settings** for the full window. Right-click for the Windows shortcut menu. Yellow and red hide Settings in the notification area. Green toggles maximized size. To start directly in the notification area, run `JarvisLine.exe --tray`.
 
-## Next desktop update
+- **General** lets you test the voice, start or stop listening, reopen setup and choose **Show in taskbar** for the open settings window.
+- **Speech** controls which updates you hear, the spoken language, length, quiet hours, attention alerts and final chime. You can mute speech without changing your mode.
+- **Voice** controls the engine and voice volume independently of the chime. Choose **Voice options & downloads…** for local models, fallback playback and Windows voice settings.
+- **Updates → Check now** compares your version with the latest GitHub release. You can schedule automatic checks. **View releases** opens GitHub so you can download the MSI or portable ZIP. Jarvis Line does not install updates automatically.
+- **Reliability** shows the watcher, audio worker and queue. Open **Reliability Center** for delivery history, recovery actions and logs. **Review storage** estimates the space you can reclaim.
+- **Advanced** sets the queue size and whether to speak updates without a Jarvis prefix. For a custom voice, choose an executable and edit its JSON arguments. Use `{text}` for the spoken text or `{text_json}` for its JSON string representation. Select **Voice → Custom voice** and apply your changes.
+- **Codex** contains **Connect Codex**, **Copy instructions** and **Copy plugin setup**. Use **Disconnect Codex** to remove the app’s direct hooks.
 
-The following controls are in the 1.1.0 development build. Launch `JarvisLine.exe --tray` to start it in the notification area without opening Settings.
+Choose **Apply** to save changes across pages or **Revert** to discard them. Refreshing status keeps pending edits.
 
-- **General** opens the Setup Assistant. Review the selected voice and speech settings, where to put the Codex instructions and whether to install hooks or start listening.
-- **Speech** sets the spoken language, length and quiet hours. Its main switch remembers the selected speak mode. Voice volume and final-chime volume have separate controls.
-- **Advanced** sets the queue size and whether to speak updates without a Jarvis prefix. To set up a custom voice, choose an executable and edit its JSON arguments. An argument containing `{text}` receives the spoken text, and `{text_json}` receives its JSON string representation. Select **Custom voice** in Voice and apply the changes.
-- **Codex** contains **Connect Codex**, **Copy instructions** and **Copy plugin setup**. The MSI and portable ZIP include the local marketplace. Copy the plugin command, run it in PowerShell and review the hooks in Codex. [Codex plugin setup](../../docs/CODEX-PLUGIN.md#install-from-a-desktop-package)
+The packaged `desktop.json` beside `JarvisLine.exe` uses `{"ui_language":"en","first_run_piper":true}`. Set `ui_language` to `"tr"` for Turkish controls. Saved voice and language settings take precedence when you reopen the manager.
+
+## Remove Jarvis Line
+
+**General → Uninstall Jarvis Line…** opens Windows Installer for an installed copy or the extracted folder for a portable copy. The default keeps shared settings and voices. Optional account-wide cleanup lists eligible and retained items before asking for separate confirmation. A [separately installed plugin](../../docs/CODEX-PLUGIN.md#support-and-removal) has its own removal command.
 
 ## Build
 
