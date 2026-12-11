@@ -3,5 +3,6 @@ dist/
 build/
 .build/
 /native/target/
+/apps/windows/target/
 /tools/*/target/
 .superpowers/

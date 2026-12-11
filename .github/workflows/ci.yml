@@ -31,6 +31,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - if: matrix.suite == 'runtime'
         run: cargo test --locked --manifest-path native/Cargo.toml
+      - if: matrix.os == 'windows-latest' && matrix.suite == 'runtime'
+        run: cargo test --locked --manifest-path apps/windows/Cargo.toml
       - if: matrix.suite == 'tools'
         shell: bash
         run: |

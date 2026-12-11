@@ -25,6 +25,7 @@ and SHA-256 checksums. See [build verification](RUST-RUNTIME.md#verify-a-build).
 | macOS manager app | Preview | Swift tests and DMG smoke checks run in CI; the public DMG is ad-hoc signed and not notarized |
 | Windows x64 CLI, watcher, and queue | Preview | Native ZIP includes model inference and phonemization; the package check uses a disposable Windows account. Sustained Windows sessions and physical audio require real-device reports. |
 | Windows system TTS | Preview | PowerShell integration is implemented, but playback is not exercised in CI and still needs real-device reports |
+| Windows x64 desktop manager | Preview | Rust/Win32 manager for speech settings, runtime control and Codex hooks. Included in Windows packages built from this branch. |
 | Linux x86-64 and arm64 CLI, watcher, and queue | Preview | Native Linux (glibc) archives include inference and phonemization; headless delivery checks do not certify the host audio stack. Other Linux distributions require separate validation. |
 | Linux system TTS | Preview | Supports `spd-say`, `espeak-ng`, or `espeak`; playback is not exercised in CI, and availability/voice quality depend on the host |
 

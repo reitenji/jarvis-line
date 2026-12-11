@@ -1,0 +1,4 @@
+1 ICON "app.ico"
+#ifndef __GNUC__
+1 24 "app.manifest"
+#endif

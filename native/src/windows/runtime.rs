@@ -811,12 +811,31 @@ fn supervise(
         }
     }
 }
-fn guard(st: &Store, id: Option<&str>, j: &Value) -> io::Result<Value> {
+fn stop_blocks_playback(state: &Value, preview_after_stop: Option<i64>) -> bool {
+    stopped(state)
+        && !preview_after_stop
+            .is_some_and(|stamp| state["__runtime__"]["updated_ts_ms"].as_i64() == Some(stamp))
+}
+
+#[test]
+fn stopped_runtime_allows_a_new_manual_sample_until_the_next_stop() {
+    let state = json!({"__runtime__": {"stopped": true, "updated_ts_ms": 42}});
+    assert!(stop_blocks_playback(&state, None));
+    assert!(!stop_blocks_playback(&state, Some(42)));
+    assert!(stop_blocks_playback(&state, Some(41)));
+}
+
+fn guard(
+    st: &Store,
+    id: Option<&str>,
+    j: &Value,
+    preview_after_stop: Option<i64>,
+) -> io::Result<Value> {
     let cfg = st.config()?;
     jobs::policy(&cfg, jobs::field(j, "phase")).map_err(io::Error::other)?;
     let _l = st.lock()?;
     let s = st.state()?;
-    if stopped(&s) || id.is_some_and(|id| !active(&s, AUDIO, id)) {
+    if stop_blocks_playback(&s, preview_after_stop) || id.is_some_and(|id| !active(&s, AUDIO, id)) {
         return Err(io::Error::other("retired"));
     }
     if id.is_some() {
@@ -833,7 +852,19 @@ fn guard(st: &Store, id: Option<&str>, j: &Value) -> io::Result<Value> {
     Ok(cfg)
 }
 fn play(st: &Store, id: Option<&str>, j: &Value, preview: Option<&Value>) -> io::Result<()> {
-    let g = || guard(st, id, j).map(drop);
+    // A manually requested sample can play after Stop. A subsequent Stop
+    // cancels that sample as usual, including while it waits for the audio lock.
+    let preview_after_stop = if preview.is_some() && id.is_none() {
+        let _lock = st.lock()?;
+        let state = st.state()?;
+        state["__runtime__"]["updated_ts_ms"]
+            .as_i64()
+            .filter(|_| stopped(&state))
+    } else {
+        None
+    };
+    let check = || guard(st, id, j, preview_after_stop);
+    let g = || check().map(drop);
     let path = st.hooks.join(".jarvis_line_audio.lock");
     let _audio = loop {
         g()?;
@@ -842,7 +873,7 @@ fn play(st: &Store, id: Option<&str>, j: &Value, preview: Option<&Value>) -> io:
             r => break r?,
         }
     };
-    let cfg = guard(st, id, j)?;
+    let cfg = check()?;
     let cfg = preview.unwrap_or(&cfg);
     let text = jobs::field(j, "jarvis_line");
     if text.trim().is_empty() || text.len() > 16384 || text.contains('\0') {
@@ -852,7 +883,7 @@ fn play(st: &Store, id: Option<&str>, j: &Value, preview: Option<&Value>) -> io:
         trace_event(&st.hooks, "speaking", Some(j), json!({}));
         if jobs::priority(jobs::field(j, "phase")) == 1 && cfg["final_chime_enabled"] != false {
             let _ = audio::chime(cfg, &|| {
-                if guard(st, id, j)?["final_chime_enabled"] == false {
+                if check()?["final_chime_enabled"] == false {
                     Err(io::Error::other("chime disabled"))
                 } else {
                     Ok(())
