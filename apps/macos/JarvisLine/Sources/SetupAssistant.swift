@@ -950,7 +950,7 @@ struct SetupAssistantView: View {
             reviewValue("Speech", speechLabel(model.plan.speakMode))
             reviewValue("Attention alerts", model.plan.attentionEnabled ? "Enabled" : "Disabled")
             if !model.quickReview {
-                reviewValue("Agent", agentLabel(model.plan.agentTarget))
+                reviewValue("Instruction template", instructionTemplateLabel(model.plan.agentTarget))
                 reviewValue("Instructions", model.plan.instructionScope == "project" ? "Project folder, manual paste" : "Global instructions, manual paste")
             }
             if model.quickReview && model.selectedBackend?.requiresInstall == true { VoiceInstallConsent(model: model) }
@@ -1153,9 +1153,11 @@ struct SetupAssistantView: View {
         }
     }
 
-    private func agentLabel(_ target: String) -> String {
+    private func instructionTemplateLabel(_ target: String) -> String {
         switch target {
         case "agents": return "Generic AGENTS.md"
+        case "claude": return "CLAUDE.md"
+        case "gemini": return "GEMINI.md"
         default: return target.capitalized
         }
     }

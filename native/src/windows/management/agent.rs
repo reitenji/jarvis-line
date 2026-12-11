@@ -211,7 +211,10 @@ pub fn wizard(p: &Paths, bin: &Path, test: bool) -> R<u8> {
         "Speak mode (final_only, commentary_and_final, off)",
         c["speak_mode"].as_str().unwrap_or("final_only"),
     )?;
-    let target = prompt("Agent target (codex, agents, claude, gemini)", "codex")?;
+    let target = prompt(
+        "Instruction template (codex, agents, claude, gemini)",
+        "codex",
+    )?;
     let mut v = json!({"version":1,"language":lang,"tts":id,"agent_target":target,"instruction_scope":"global","speak_mode":mode,"attention_enabled":c["attention_enabled"].as_bool().unwrap_or(false),"start_runtime":true,"test_voice":test});
     if matches!(id.as_str(), "kokoro" | "piper") && backend(p, bin, &id, &c).is_err() {
         let license = if id == "kokoro" {
