@@ -2,6 +2,26 @@
 //! The Windows CLI provides these operations in a single request.
 use super::{Command, Result, Runtime, Stdio, SystemTime, UNIX_EPOCH, Value, due, json};
 
+/// Gate path-dependent actions on the official DMG (including macOS's
+/// numbered mounts) and in Gatekeeper's temporary app relocation folder.
+pub(super) fn needs_move(runtime: &std::path::Path) -> bool {
+    if runtime.iter().any(|part| part == "AppTranslocation") {
+        return true;
+    }
+    let Some(volume) = runtime
+        .strip_prefix("/Volumes")
+        .ok()
+        .and_then(|path| path.iter().next())
+        .and_then(|v| v.to_str())
+    else {
+        return false;
+    };
+    volume == "Jarvis Line"
+        || volume
+            .strip_prefix("Jarvis Line ")
+            .is_some_and(|suffix| suffix.parse::<u32>().is_ok())
+}
+
 impl Runtime {
     pub(super) fn mac_maintenance(&self) -> Result<Value> {
         let mut report = json!({"release":null,"cleanup_ran":false});
@@ -34,7 +54,20 @@ impl Runtime {
                 cfg["update_check_interval_hours"].as_u64().unwrap_or(24),
             )
         {
-            report["release"] = self.check_update()?;
+            if cfg["update_source"] != "pypi"
+                && cfg["update_git_repo"]
+                    .as_str()
+                    .is_none_or(|r| r == "https://github.com/reitenji/jarvis-line.git")
+            {
+                // A public tag can appear before its signed bundle finishes building.
+                self.invoke(
+                    &["config", "patch"],
+                    Some(&json!({"last_update_check_ts":now})),
+                )?;
+                report["release"] = crate::updater::check()?;
+            } else {
+                report["release"] = self.check_update()?;
+            }
         }
         Ok(report)
     }

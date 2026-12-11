@@ -42,7 +42,10 @@ fn run(args: &[String]) -> Result<()> {
                 serde_json::from_slice(&fs::read(root.join("plugins/jarvis-line/plugin.json"))?)?;
             let windows: toml::Table =
                 fs::read_to_string(root.join("apps/windows/Cargo.toml"))?.parse()?;
+            let desktop: toml::Table =
+                fs::read_to_string(root.join("apps/desktop/Cargo.toml"))?.parse()?;
             if string("CFBundleShortVersionString") != Some(version)
+                || desktop["package"]["version"].as_str() != Some(version)
                 || windows["package"]["version"].as_str() != Some(version)
                 || plugin["version"] != version
                 || build.is_empty()

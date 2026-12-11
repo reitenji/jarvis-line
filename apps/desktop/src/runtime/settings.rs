@@ -88,7 +88,7 @@ fn diff(before: &Value, draft: &Value, live: &Value) -> Result<Value> {
         if value == &before[key] || value == &live[key] {
             continue;
         }
-        if key == "maintenance" {
+        if matches!(key.as_str(), "maintenance" | "codex" | "claude") {
             let inner = diff(&before[key], value, &live[key])?;
             if inner != json!({}) {
                 result[key] = inner;
@@ -256,6 +256,63 @@ pub(super) fn preferences_only(draft: &Value) -> Value {
     prefs
 }
 
+pub(super) fn integration_edits(request: &Value, current: &Value) -> Result<Value> {
+    let edit = changes(request, current)?;
+    for (assistant, fields) in edit.as_object().ok_or("Missing integration choices.")? {
+        if !matches!(assistant.as_str(), "codex" | "claude") {
+            return Err("Unknown integration.".into());
+        }
+        for (key, value) in fields.as_object().ok_or("Invalid integration settings.")? {
+            let valid = match key.as_str() {
+                "enabled" | "subagents" => value.is_boolean(),
+                "speak_mode" => matches!(
+                    value.as_str(),
+                    Some("inherit" | "off" | "final_only" | "commentary_and_final")
+                ),
+                _ => false,
+            };
+            if !valid {
+                return Err("Unsupported integration setting.".into());
+            }
+        }
+    }
+    Ok(edit)
+}
+
+// Only replay values visible in Setup. Ordinary settings such as the command,
+// volumes and cleanup schedule may have changed since the assistant opened.
+pub(super) fn reviewed(request: &Value, current: &Value) -> Result<Value> {
+    let mut review = json!({});
+    for key in ["line_language", "tts", "speak_mode", "attention_enabled"] {
+        if current[key] != request["before"][key] && current[key] != request[key] {
+            return Err(
+                "Settings changed elsewhere. Reopen Setup Assistant and review your choices."
+                    .into(),
+            );
+        }
+        review[key] = request[key].clone();
+    }
+    for key in [
+        "instruction_scope",
+        "project_path",
+        "start_runtime",
+        "test_voice",
+        "install_codex_hook",
+        "install_kokoro",
+        "install_piper",
+        "accept_kokoro_license",
+        "accept_piper_license",
+    ] {
+        if let Some(value) = request.get(key) {
+            review[key] = value.clone();
+        }
+    }
+    // Windows setup may derive this from speak_mode if not explicitly supplied.
+    // Never unmute a profile just because a new engine was selected.
+    review["speech_enabled"] = current["speech_enabled"].clone();
+    Ok(review)
+}
+
 pub(super) fn make_plan(request: &Value, windows: bool) -> Result<Value> {
     let mut plan = json!({
         "version":1,"agent_target":"codex",
@@ -337,7 +394,7 @@ pub(super) fn voice_request(input: &Value, inventory: &Value) -> Result<Value> {
 
 pub(super) fn mac_extras(request: &Value) -> Result<Value> {
     let mut edit = json!({});
-    for key in EXTRAS {
+    for key in EXTRAS.into_iter().chain(["command_editor"]) {
         if let Some(value) = request.get(key) {
             edit[key] = value.clone();
         }

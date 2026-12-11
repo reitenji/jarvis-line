@@ -31,7 +31,7 @@ jarvis-line config schema system
 jarvis-line config contract
 ```
 
-`config contract` prints the versioned defaults, field metadata, backend capabilities, and controlled UI options used by both the CLI and macOS manager.
+`config contract` prints the versioned defaults, field metadata, backend capabilities, and controlled UI options used by the CLI and shared Windows and Mac desktop.
 
 Change common settings:
 
@@ -52,11 +52,26 @@ jarvis-line config set cleanup_enabled false
 jarvis-line config set cleanup_interval_hours 168
 ```
 
+## Assistant settings
+
+Choose **Integrations** in the Windows or Mac app. The CLI provides [the same settings](COMMANDS.md#integrations) on Windows, macOS and Linux. Defaults apply when a preference is absent. Explicitly saved values survive an upgrade.
+
+| Setting | Codex | Claude Code |
+| --- | --- | --- |
+| Speak updates (`enabled`) | On | Off until you opt in |
+| Speak mode (`speak_mode`) | `inherit` | `inherit` |
+| Include subagents (`subagents`) | Off | Off |
+| Direct hooks (`registered`) | Reports the actual registration | Reports the actual registration |
+
+`inherit` follows the global speech mode. Choose `final_only` for completions, `commentary_and_final` for progress and completions, or `off` to silence that assistant. Global mute, global `off`, quiet hours and the attention setting still apply. A delegated session can stay silent while its parent announces the result.
+
+**Apply** saves edited speech controls without changing hooks. **Connect** registers direct hooks. For Claude Code this also enables speech, and **Disconnect** disables it. The [Codex plugin](CODEX-PLUGIN.md) is an independent option for Codex.
+
 ## Common Settings
 
 | Setting | Default | Meaning |
 |---|---:|---|
-| `tts` | `kokoro` | Selected TTS backend |
+| `tts` | `kokoro` | Runtime preset. On a fresh profile the desktop assistant offers the installed system voice first. |
 | `speak_mode` | `final_only` | Speak final responses only, commentary and final, or off |
 | `line_prefixes` | `["Jarvis line:"]` | Prefixes accepted as spoken lines |
 | `speak_without_prefix` | `false` | Optional fallback: speak a short derived status from assistant messages that do not contain a prefix |
@@ -82,22 +97,9 @@ jarvis-line config set cleanup_interval_hours 168
 
 ## Storage Cleanup
 
-Automatic cleanup is enabled by default. The CLI and macOS app save paths accept
-only integer interval values of Daily (`24`) or Weekly (`168`) hours; other
-values are rejected before saving. If a hand-edited or stale configuration
-contains another persisted value, runtime handles it conservatively by falling
-back to Daily (`24`) rather than rejecting it. Cleanup is not a daemon,
-operating-system timer, or separate scheduler. The watcher checks once at
-startup and then uses an in-memory hourly gate before consulting its small
-maintenance-state record, so actual work happens only after the selected
-interval has elapsed.
+Automatic cleanup is enabled by default. **Reliability** offers daily (`24`) or weekly (`168`) cleanup. Choose **Review storage** to see the eligible items before a manual cleanup. Turning off the schedule leaves manual cleanup available.
 
-Automatic cleanup removes generated audio older than 24 hours. A manual
-`jarvis-line cleanup run` retains a ten-minute window for generated audio; both
-modes also consider recognized temporary artifacts older than one hour, known
-rotated logs older than seven days, and stale locks only when their owner is
-proven dead. Disabling `cleanup_enabled` affects automatic cleanup only: manual
-status and manual cleanup remain available.
+Windows cleanup covers eligible rotated logs. Mac cleanup can also include generated audio, temporary files and abandoned locks. [The CLI guide](COMMANDS.md#cleanup) explains the filters.
 
 The cleanup allowlist is deliberately narrow. It never removes configuration,
 hook definitions, queue/state/cache files, current logs or trace data, Kokoro
@@ -108,8 +110,7 @@ reference](COMMANDS.md#cleanup) for output, exit behavior, and privacy details.
 ## Attention Alerts
 
 `attention_enabled` is a strict boolean and defaults to `false`, including when
-an older configuration does not contain the key. Guided setup recommends it for
-a new Codex setup but does not silently enable it for an existing install.
+an older configuration does not contain the key. Enable **Speech → Attention alerts** for eligible requests from assistants with speech enabled.
 
 When enabled, Codex `PermissionRequest` hooks produce locally formatted
 permission alerts only when approval is routed to the user. Requests handled by
@@ -118,6 +119,8 @@ Blocking Plan-mode `request_user_input` calls produce input-required alerts
 through the fail-soft session adapter; questions with an automatic resolution
 timer remain silent. To test the same alert manually, submit an explicit
 `attention` event with the CLI. [Event protocol](EVENT-PROTOCOL.md)
+
+When [Claude Code](CLAUDE-CODE.md) is enabled, its permission requests and eligible `AskUserQuestion` events can also trigger attention alerts.
 
 Attention uses the same TTS, volume, maximum length, quiet-time, queue, and
 resource settings as status speech. `final_only` still allows enabled attention
@@ -129,15 +132,13 @@ toggle does not expose custom templates or raw request formatting rules.
 `final_chime_enabled` is a strict boolean and defaults to `true`, including for
 existing configuration files that do not contain the key. The cue plays only
 before an eligible final line; commentary, attention alerts, warm-up, replaced
-jobs, and stale jobs remain silent. Disable it from **Settings > Speech > Final
-chime** in the macOS app or with `jarvis-line config set
+jobs, and stale jobs remain silent. Disable it from **Speech → Completion chime** on Windows or Mac or with `jarvis-line config set
 final_chime_enabled false`.
 
 `final_chime_volume` controls the cue independently from spoken-output
 `volume`. It accepts only numbers from `0.0` through `1.0`; for example,
 `jarvis-line config set final_chime_volume 0.6` selects 60%. The default `1.0`
-preserves the original gentle cue. The macOS app exposes the same setting as a
-0-100% slider in 5% steps.
+preserves the original gentle cue. The desktop app offers **Speech → Chime volume** in 5% steps.
 
 The short waveform is generated locally, uses no network service or additional
 TTS model, and leaves no retained audio file after playback. Volume is encoded
@@ -164,7 +165,7 @@ jarvis-line config profile delete work
 
 ## Default Kokoro Config
 
-Fresh setup starts from this shape:
+The Kokoro preset starts with these settings.
 
 ```json
 {

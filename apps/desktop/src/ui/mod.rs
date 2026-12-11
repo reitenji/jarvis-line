@@ -6,7 +6,7 @@ mod pages;
 mod state;
 
 use crate::{
-    runtime::{self, Action},
+    runtime::{self, Action, Assistant},
     shell,
 };
 use gpui::{ClipboardItem, Context, PathPromptOptions, Window, prelude::*};
@@ -17,6 +17,7 @@ use state::{Draft, Page, setup_defaults, setup_request};
 enum Form {
     Settings,
     Voice,
+    Integrations,
     Setup,
 }
 #[derive(Debug, Clone)]
@@ -53,6 +54,7 @@ pub struct Desktop {
     page: Page,
     info: Value,
     prefs: Draft,
+    integrations: Draft,
     voices: Value,
     voice: Draft,
     setup: Value,
@@ -66,6 +68,7 @@ pub struct Desktop {
     queued: Option<Action>,
     notice: String,
     error: bool,
+    inspect_failed: bool,
     online: bool,
 }
 impl Desktop {
@@ -93,7 +96,30 @@ impl Desktop {
             "Stopped"
         }
     }
-    fn message(&mut self, msg: impl Into<String>, error: bool) {
+    fn busy(&self) -> bool {
+        self.queued.is_some()
+            || !matches!(
+                self.pending,
+                None | Some(Action::Inspect | Action::Maintenance)
+            )
+    }
+    fn refresh_action(&self) -> Action {
+        if !self.online {
+            return Action::Inspect;
+        }
+        match self.page {
+            Page::Integrations => Action::Integrations,
+            Page::Models => Action::VoiceOptions,
+            Page::Storage => Action::Storage(false),
+            Page::Reliability => Action::Diagnostics,
+            _ => Action::Inspect,
+        }
+    }
+    fn claude_opt_in(&self) -> bool {
+        self.integrations.before["claude"]["enabled"] != true
+            && self.integrations.values["claude"]["enabled"] == true
+    }
+    pub(crate) fn message(&mut self, msg: impl Into<String>, error: bool) {
         self.notice = msg.into();
         self.error = error;
     }
@@ -121,17 +147,16 @@ impl Desktop {
             self.accepted_license = false;
         }
         self.page = page;
-        match page {
-            Page::Reliability => self.dispatch(Action::Diagnostics, cx),
-            Page::Models => self.dispatch(Action::VoiceOptions, cx),
-            Page::Storage => self.dispatch(Action::Storage(false), cx),
-            _ => {}
+        let action = self.refresh_action();
+        if action != Action::Inspect {
+            self.dispatch(action, cx);
         }
     }
     fn form(&self, form: Form) -> &Value {
         match form {
             Form::Settings => &self.prefs.values,
             Form::Voice => &self.voice.values,
+            Form::Integrations => &self.integrations.values,
             Form::Setup => &self.setup,
         }
     }
@@ -139,6 +164,7 @@ impl Desktop {
         let target = match form {
             Form::Settings => &mut self.prefs.values,
             Form::Voice => &mut self.voice.values,
+            Form::Integrations => &mut self.integrations.values,
             Form::Setup => {
                 if key == "tts" || key == "line_language" {
                     self.accepted_license = false;
@@ -169,19 +195,22 @@ impl Desktop {
             ),
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = selection.await
-                && let Some(path) = paths.first()
-            {
-                let _ = this.update(cx, |this, cx| {
-                    if project {
-                        this.setup["project_path"] = json!(path);
-                    } else {
-                        this.prefs.values["command_editor"] =
-                            json!(json!([path, "{text}"]).to_string());
+            let result = selection.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(Ok(Some(paths))) if !paths.is_empty() => {
+                        if project {
+                            this.setup["project_path"] = json!(paths[0]);
+                        } else {
+                            this.prefs.values["command_editor"] =
+                                json!(json!([paths[0], "{text}"]).to_string());
+                        }
                     }
-                    cx.notify();
-                });
-            }
+                    Ok(Ok(_)) => return,
+                    _ => this.message("Could not open the system file picker. Try again.", true),
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -210,9 +239,7 @@ impl Desktop {
             }
             Releases => cx.open_url("https://github.com/reitenji/jarvis-line/releases"),
             Link(url) => cx.open_url(url),
-            _ if self.pending.is_some()
-                && !matches!(self.pending, Some(Action::Inspect | Action::Maintenance)) =>
-            {
+            _ if self.busy() => {
                 return;
             }
             Navigate(page) => self.show_page(page, cx),
@@ -226,12 +253,35 @@ impl Desktop {
             ShowOptions(form, key, name, options) => {
                 self.overlay = Some(Overlay::Options(form, key, name, options))
             }
+            Confirm(_, _, Action::InstallUpdate(_))
+                if self.prefs.dirty() || self.integrations.dirty() || self.voice.dirty() =>
+            {
+                self.message(
+                    "Apply or revert all outstanding changes before installing.",
+                    true,
+                );
+            }
+            Confirm(_, _, Action::Connect(..)) if self.integrations.dirty() => {
+                self.message("Apply or revert your integration changes first.", true);
+            }
             Confirm(title, body, action) => {
                 self.overlay = Some(Overlay::Confirm(title, body, action))
             }
             Approve => {
                 if let Some(Overlay::Confirm(_, _, a)) = self.overlay.take() {
                     self.dispatch(a, cx)
+                }
+            }
+            Save if self.page == Page::Integrations => {
+                let action = Action::SaveIntegrations(self.integrations.patch());
+                if self.claude_opt_in() {
+                    self.overlay = Some(Overlay::Confirm(
+                        "Enable Claude Code?".into(),
+                        "Allow Jarvis Line to speak eligible updates from local Claude Code sessions. This setting does not install hooks.".into(),
+                        action,
+                    ));
+                } else {
+                    self.dispatch(action, cx);
                 }
             }
             Save if self.page == Page::Models => {
@@ -241,7 +291,9 @@ impl Desktop {
             }
             Save => self.dispatch(Action::Save(self.prefs.patch()), cx),
             Revert => {
-                if self.page == Page::Models {
+                if self.page == Page::Integrations {
+                    self.integrations.revert()
+                } else if self.page == Page::Models {
                     self.voice.revert()
                 } else {
                     self.prefs.revert()
@@ -283,6 +335,7 @@ impl Desktop {
             }
             if matches!(self.pending, Some(Inspect | Maintenance)) && self.queued.is_none() {
                 self.queued = Some(action);
+                cx.notify();
                 return;
             }
             self.message("Please wait for the current operation.", true);
@@ -312,10 +365,16 @@ impl Desktop {
                     Err(e) => {
                         if action == Inspect {
                             view.online = false;
+                            view.inspect_failed = true;
+                            view.overlay = None;
+                            if !view.quick {
+                                shell::set_listening(None, cx);
+                            }
                         }
-                        if action != Maintenance {
-                            view.message(e, true);
+                        if !view.quick || action != Inspect {
+                            shell::report_runtime_error(&action, cx);
                         }
+                        view.message(e, true);
                     }
                 }
                 if let Some(next) = view.queued.take() {
@@ -329,17 +388,27 @@ impl Desktop {
     }
     fn received(&mut self, action: Action, data: Value, cx: &mut Context<Self>) {
         use Action::*;
+        if !matches!(action, Inspect | Maintenance) {
+            shell::clear_runtime_error(cx);
+        }
         match action {
             Inspect => {
                 let first = self.info.is_null();
+                if self.inspect_failed {
+                    self.inspect_failed = false;
+                    self.message("Runtime reconnected.", false);
+                }
                 self.online = true;
                 self.prefs.refresh(&data["current"]);
                 self.info = data;
-                shell::set_listening(self.running(), cx);
+                if !self.quick {
+                    shell::set_listening(Some(self.running()), cx);
+                }
                 if first && !self.quick && self.info["config_exists"] == false {
                     self.show_page(Page::Setup, cx);
                 }
             }
+            InstallUpdate(_) => shell::quit(cx),
             CheckUpdate => {
                 self.release = data;
                 self.message("Release check complete.", false);
@@ -360,10 +429,13 @@ impl Desktop {
                 self.diagnostic = data;
                 if matches!(action, Recover(_)) {
                     self.message("Recovery complete.", false);
+                    if self.quick {
+                        shell::refresh_tray(cx);
+                    }
                     self.dispatch(Inspect, cx);
                 }
             }
-            Instructions(_) | PluginSetup => {
+            Instructions(..) | PluginSetup => {
                 if let Some(text) = data.as_str().filter(|s| !s.is_empty()) {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
                     self.message(
@@ -396,8 +468,8 @@ impl Desktop {
                 self.dispatch(Inspect, cx);
             }
             VoiceOptions | Download(_) | RemoveVoice(_) | SaveVoice(_) => {
-                if matches!(action, SaveVoice(_)) {
-                    self.voice = Draft::default();
+                if let SaveVoice(request) = &action {
+                    self.voice.saved(request);
                 }
                 self.voice.refresh(&data["values"]);
                 self.voices = data;
@@ -406,22 +478,82 @@ impl Desktop {
                     self.dispatch(Inspect, cx);
                 }
             }
-            Save(_) | Listen(_) | Connect(_) => {
-                if matches!(action, Save(_)) {
-                    self.prefs = Draft::default();
+            Integrations | SaveIntegrations(_) | Connect(..) => {
+                if let SaveIntegrations(request) = &action {
+                    self.integrations.saved(request);
+                }
+                self.integrations.refresh(&data);
+                match action {
+                    Connect(Assistant::Codex, true) => {
+                        self.message("Review the two commands in Codex /hooks.", false)
+                    }
+                    Connect(Assistant::Claude, true) => self.message(
+                        "Claude Code connected. Start a new session to load the hooks.",
+                        false,
+                    ),
+                    Connect(agent, false) => self.message(
+                        format!("{} direct hooks disconnected.", agent.label()),
+                        false,
+                    ),
+                    SaveIntegrations(_) => self.message("Integration preferences saved.", false),
+                    _ => {}
+                }
+                if matches!(action, Connect(..)) {
+                    self.dispatch(Inspect, cx);
+                }
+            }
+            Save(_) | Listen(_) => {
+                if let Save(request) = &action {
+                    self.prefs.saved(request);
                 }
                 self.message(
                     match action {
-                        Connect(true) => "Review the two commands in Codex /hooks.",
-                        Connect(false) => "Direct hooks disconnected.",
                         Listen(true) => "Listening started.",
                         Listen(false) => "Listening stopped.",
                         _ => "Settings saved.",
                     },
                     false,
                 );
+                if self.quick {
+                    shell::refresh_tray(cx);
+                }
                 self.dispatch(Inspect, cx)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn queued_save_blocks_more_mutations_but_a_poll_does_not() {
+        let mut app = Desktop {
+            pending: Some(Action::Inspect),
+            ..Default::default()
+        };
+        assert!(!app.busy());
+        app.queued = Some(Action::Save(json!({})));
+        assert!(app.busy());
+    }
+    #[test]
+    fn refresh_reads_the_settings_of_the_open_page() {
+        let mut app = Desktop {
+            online: true,
+            page: Page::Integrations,
+            ..Default::default()
+        };
+        assert_eq!(app.refresh_action(), Action::Integrations);
+        app.online = false;
+        assert_eq!(app.refresh_action(), Action::Inspect);
+    }
+    #[test]
+    fn enabling_claude_requires_confirmation() {
+        let mut app = Desktop::default();
+        app.integrations
+            .refresh(&json!({"claude":{"enabled":false},"codex":{"enabled":true}}));
+        assert!(!app.claude_opt_in());
+        app.integrations.values["claude"]["enabled"] = json!(true);
+        assert!(app.claude_opt_in());
     }
 }

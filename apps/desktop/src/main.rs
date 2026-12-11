@@ -3,6 +3,7 @@
 mod runtime;
 mod shell;
 mod ui;
+mod updater;
 
 fn main() {
     #[cfg(feature = "visual-tests")]

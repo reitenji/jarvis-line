@@ -41,9 +41,50 @@ fn packaged_runtime_reports_desktop_state() {
             .contains("codex plugin marketplace add")
     );
     let text = cli
-        .execute(Action::Instructions("English".into()))
+        .execute(Action::Instructions(Assistant::Codex, "English".into()))
         .expect("read instructions");
     assert!(text.as_str().unwrap().contains("Jarvis line:"));
+    let integrations = cli
+        .execute(Action::Integrations)
+        .expect("read integration state");
+    assert!(integrations["claude"]["enabled"].is_boolean());
+    let claude = cli
+        .execute(Action::Instructions(Assistant::Claude, "English".into()))
+        .expect("read Claude Code instructions");
+    assert!(claude.as_str().unwrap().contains("Jarvis line:"));
+}
+
+#[test]
+fn shipped_english_setup_prefers_piper_only_on_a_fresh_profile() {
+    let mut view = json!({"config_exists":false,"current":{"line_language":"English"},"backend_options":[{"id":"piper","available":true,"requires_install":true,"ready":false}]});
+    assert_eq!(first_voice(&view, true), Some("piper"));
+    assert_eq!(first_voice(&view, false), Some("system"));
+    view["current"]["line_language"] = json!("French");
+    assert_eq!(first_voice(&view, true), Some("system"));
+    view["current"]["line_language"] = json!("English");
+    view["backend_options"] = json!([]);
+    assert_eq!(first_voice(&view, true), Some("system"));
+    view["config_exists"] = json!(true);
+    assert_eq!(first_voice(&view, true), None);
+}
+
+#[test]
+fn temporary_mac_apps_cannot_leave_dangling_hooks() {
+    let cli = "Jarvis Line.app/Contents/Resources/runtime/bin/jarvis-line";
+    for dir in [
+        "/Volumes/Jarvis Line",
+        "/Volumes/Jarvis Line 1",
+        "/private/var/folders/id/AppTranslocation/id/d",
+    ] {
+        assert!(mac::needs_move(&Path::new(dir).join(cli)));
+    }
+    for dir in [
+        "/Applications",
+        "/Users/user/Applications",
+        "/Volumes/Data/Applications",
+    ] {
+        assert!(!mac::needs_move(&Path::new(dir).join(cli)));
+    }
 }
 
 fn draft() -> Value {
@@ -55,6 +96,58 @@ fn draft() -> Value {
         "chime_volume_percent":20,"maintenance":{"update_check_enabled":false,
         "update_check_interval_hours":48,"cleanup_enabled":true,"cleanup_interval_hours":168}
     })
+}
+
+#[test]
+fn integration_patch_is_minimal_and_does_not_copy_registration() {
+    let before = json!({"codex":{"registered":true,"enabled":true,"speak_mode":"inherit","subagents":true},
+        "claude":{"registered":false,"enabled":false,"speak_mode":"inherit","subagents":false}});
+    let mut after = before.clone();
+    after["claude"]["enabled"] = true.into();
+    let mut fresh = before.clone();
+    fresh["codex"]["subagents"] = false.into();
+    let request = json!({"before":before,"changes":after});
+    let mut modes = after.clone();
+    modes["claude"]["speak_mode"] = "commentary_and_final".into();
+    modes["codex"]["speak_mode"] = "off".into();
+    let multi = json!({"before":before,"changes":modes});
+    assert_eq!(
+        settings::integration_edits(&multi, &fresh).unwrap(),
+        json!({"codex":{"speak_mode":"off"},"claude":{"enabled":true,"speak_mode":"commentary_and_final"}})
+    );
+    let mut conflict = fresh.clone();
+    conflict["claude"]["speak_mode"] = "final_only".into();
+    assert!(settings::integration_edits(&multi, &conflict).is_err());
+    assert_eq!(
+        settings::integration_edits(&request, &fresh).unwrap(),
+        json!({"claude":{"enabled":true}})
+    );
+    after["codex"]["registered"] = false.into();
+    assert!(
+        settings::integration_edits(&json!({"before":before,"changes":after}), &fresh).is_err()
+    );
+}
+
+#[test]
+fn setup_rejects_stale_reviewed_values_and_keeps_unreviewed_preferences() {
+    let before = json!({"tts":"system","line_language":"English","speak_mode":"final_only","attention_enabled":false});
+    let mut request = before.clone();
+    request["before"] = before;
+    request["tts"] = "piper".into();
+    let mut live = draft();
+    live["speech_enabled"] = false.into();
+    let review = settings::reviewed(&request, &live).unwrap();
+    assert_eq!(review["speech_enabled"], false);
+    assert_eq!(review.get("volume_percent"), None);
+    live["tts"] = "kokoro".into();
+    assert!(settings::reviewed(&request, &live).is_err());
+}
+
+#[test]
+fn mac_voice_switch_applies_reviewed_command_edits() {
+    let command = json!([std::env::current_exe().unwrap(), "{text}"]);
+    let extras = settings::mac_extras(&json!({"command_editor":command.to_string()})).unwrap();
+    assert_eq!(extras["command"], command);
 }
 
 #[test]

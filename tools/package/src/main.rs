@@ -125,7 +125,7 @@ fn package(output: Option<PathBuf>) -> Result<()> {
         stage.join("bin").join(exe),
     )?;
     if cfg!(windows) {
-        let app = root().join("apps/windows");
+        let app = root().join("apps/desktop");
         let run = |args: &[&str]| -> Result<()> {
             let status = Command::new("cargo")
                 .args(args)
@@ -138,7 +138,14 @@ fn package(output: Option<PathBuf>) -> Result<()> {
         };
         run(&["fetch"])?;
         let target_dir = build.to_str().context("invalid desktop build path")?;
-        run(&["build", "--release", "--target-dir", target_dir])?;
+        run(&[
+            "build",
+            "--release",
+            "--bin",
+            "JarvisLine",
+            "--target-dir",
+            target_dir,
+        ])?;
         fs::copy(
             build.join("release/JarvisLine.exe"),
             stage.join("JarvisLine.exe"),
@@ -149,7 +156,23 @@ fn package(output: Option<PathBuf>) -> Result<()> {
                 "ui_language": "en", "first_run_piper": true
             }),
         )?;
-        notices::collect(&app.join("Cargo.lock"), &stage.join("licenses/desktop"))?;
+        let notices = Command::new("pwsh")
+            .current_dir(root())
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-File",
+                "scripts/desktop-preview-notices.ps1",
+                "-Target",
+                "x86_64-pc-windows-msvc",
+                "-Destination",
+            ])
+            .arg(stage.join("licenses/desktop"))
+            .status()?;
+        ensure!(
+            notices.success(),
+            "Collecting desktop dependency notices failed"
+        );
         marketplace(&stage.join("codex-plugin"))?;
     }
     voice::bundle(&target, &stage, None)?;

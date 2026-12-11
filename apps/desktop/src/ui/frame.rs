@@ -139,23 +139,39 @@ impl Desktop {
                 col()
                     .gap_1()
                     .p_2()
-                    .child(hint("CODEX").text_size(px(12.)))
-                    .child(hint(
-                        if self.info["status"]["codex_hook_installed"] == true {
-                            "Direct hooks on"
-                        } else {
-                            "Direct hooks off"
+                    .child(hint("DIRECT HOOKS").text_size(px(12.)))
+                    .child(hint(if !self.online {
+                        "Unavailable"
+                    } else if self.info["status"]["codex_hook_installed"] == true {
+                        "Codex on"
+                    } else {
+                        "Codex off"
+                    }))
+                    .when(
+                        self.online
+                            && self.integrations.values["claude"]["registered"].is_boolean(),
+                        |view| {
+                            view.child(hint(
+                                if self.integrations.values["claude"]["registered"] == true {
+                                    "Claude Code on"
+                                } else {
+                                    "Claude Code off"
+                                },
+                            ))
                         },
-                    )),
+                    ),
             )
     }
     fn footer(&self, cx: &Context<Self>) -> Div {
-        let dirty = if self.page == Page::Models {
+        let dirty = if self.page == Page::Integrations {
+            self.integrations.dirty()
+        } else if self.page == Page::Models {
             self.voice.dirty()
         } else {
             self.prefs.dirty() && !matches!(self.page, Page::Setup | Page::Review | Page::Complete)
         };
-        let text = match self.pending {
+        let text = match self.queued.as_ref().or(self.pending.as_ref()) {
+            Some(Action::InstallUpdate(_)) => "Downloading and verifying the update…",
             Some(Action::CheckUpdate) => "Checking GitHub for updates…",
             Some(Action::Inspect | Action::Maintenance) | None if !self.notice.is_empty() => {
                 &self.notice
@@ -185,7 +201,7 @@ impl Desktop {
                     .min_w_0()
                     .text_color(rgb(if self.error { RED } else { SECONDARY })),
             )
-            .when(dirty, |r| {
+            .when(dirty && !self.busy(), |r| {
                 r.child(button(cx, "revert", "Revert", Intent::Revert))
                     .child(primary(cx, "apply", "Apply", Intent::Save))
             })
@@ -324,11 +340,13 @@ impl Desktop {
         let body = match overlay {
             Overlay::Confirm(title, text, action) => {
                 let label = match action {
+                    Action::InstallUpdate(_) => "Download and install",
                     Action::Download(_) => "Accept and download",
                     Action::RemoveVoice(_) => "Remove",
                     Action::Storage(true) => "Clean up",
-                    Action::Connect(true) => "Connect",
-                    Action::Connect(false) => "Disconnect",
+                    Action::Connect(_, true) => "Connect",
+                    Action::Connect(_, false) => "Disconnect",
+                    Action::SaveIntegrations(_) => "Enable and apply",
                     _ => "Continue",
                 };
                 col()
@@ -437,7 +455,7 @@ impl Render for Desktop {
                         cx,
                         "refresh",
                         "Refresh",
-                        Intent::Run(Action::Inspect),
+                        Intent::Run(self.refresh_action()),
                     )),
             )
             .child(

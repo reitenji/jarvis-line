@@ -207,6 +207,9 @@ impl Desktop {
     pub(super) fn choices(&self, form: Form, key: &'static str) -> Vec<Value> {
         let field = key.rsplit('/').next().unwrap_or(key);
         let list = match field {
+            "speak_mode" if form == Form::Integrations => {
+                json!(["inherit", "final_only", "commentary_and_final", "off"])
+            }
             "speak_mode" => json!(["final_only", "commentary_and_final", "off"]),
             "instruction_scope" => json!(["global", "project"]),
             "tts" => Value::Array(

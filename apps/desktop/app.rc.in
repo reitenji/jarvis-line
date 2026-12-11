@@ -10,7 +10,7 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName", "Jarvis Line\0"
-            VALUE "FileDescription", "Jarvis Line Preview\0"
+            VALUE "FileDescription", "Jarvis Line Desktop\0"
             VALUE "FileVersion", "@VERSION@\0"
             VALUE "ProductName", "Jarvis Line\0"
             VALUE "ProductVersion", "@VERSION@\0"

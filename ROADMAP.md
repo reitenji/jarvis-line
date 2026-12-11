@@ -1,16 +1,16 @@
 # Jarvis Line roadmap
 
-## Planned after v1.1.0 for macOS and Windows
+## Shipped in v1.2.0
 
-### Choose whether Codex subagents speak
+- One GPUI desktop for Windows and macOS with a shared quick panel, setup flow and settings.
+- Separate controls for Codex and opt-in Claude Code, including **Include subagents** for each. Subagent speech starts off. The main session can still announce its own result.
+- Desktop update checks with package verification and a confirmation step. [Upgrade guide](apps/desktop/README.md#updates)
 
-In completions-only mode, a delegated agent can finish while the main Codex conversation is still working. Add a **Speak subagent updates** switch in **Settings → Speech** on both desktops. It will default to off for new and existing installations.
+## Ongoing validation
 
-| Setting | What you will hear |
-| --- | --- |
-| Off | Updates from the Codex conversations you start. Delegated agents finish silently. |
-| On | Updates from those conversations and their delegated agents. Completions-only mode still speaks only final responses. |
+- Verify real-device playback, including the first line after an idle period, on more audio devices.
+- Exercise long sessions with multiple assistants, delegated tasks, restarts and overlapping completions. Check that old messages stay silent after a restart.
+- Check keyboard navigation, screen readers and quick-panel placement on displays with different scaling.
+- Validate upgrades from older installations with custom speech commands, direct hooks and the optional Codex plugin.
 
-The main conversation can announce its own result in either mode. When an agent inherits conversation history, Jarvis should speak each eligible new update once and skip copied messages. User-facing permission and input alerts will continue to follow the separate attention setting.
-
-**Acceptance criteria.** Verify both switch positions on macOS and Windows with a parent conversation and a delegated agent. Repeat after restarting Jarvis to confirm the preference persists and earlier completions are not replayed. Ship the preference on both platforms in the same update.
+See the [support matrix](docs/SUPPORT-MATRIX.md) for current platform limits and the [changelog](CHANGELOG.md) for previous releases.

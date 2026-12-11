@@ -6,7 +6,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $app = Split-Path $PSScriptRoot
-$version = [regex]::Match([IO.File]::ReadAllText((Join-Path $app 'Cargo.toml')), '(?m)^version = "([\d.]+)"').Groups[1].Value
+$version = [regex]::Match([IO.File]::ReadAllText((Join-Path $app '../desktop/Cargo.toml')), '(?m)^version = "([\d.]+)"').Groups[1].Value
+if (!$version) { throw 'Expected a stable desktop version' }
 $out = [IO.Directory]::CreateDirectory($OutputDirectory).FullName
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ("jarvis-msi-" + [Guid]::NewGuid())
 $null = New-Item -ItemType Directory -Path $scratch
@@ -53,6 +54,9 @@ try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path $PortableZip).Path,$scratch)
     $payload = Get-Item -LiteralPath (Join-Path $scratch 'JarvisLine-windows-x86_64')
+    if ((Get-Item -LiteralPath (Join-Path $payload.FullName 'JarvisLine.exe')).VersionInfo.ProductVersion -cne $version) {
+        throw 'Installer and desktop versions differ'
+    }
     foreach ($file in 'JarvisLine.exe','bin/jarvis-line.exe','desktop.json','.jarvis-line-native-plugin-hook','codex-plugin/.agents/plugins/marketplace.json') {
         if (!(Test-Path -LiteralPath (Join-Path $payload.FullName $file) -PathType Leaf)) { throw "Incomplete portable build, missing $file" }
     }

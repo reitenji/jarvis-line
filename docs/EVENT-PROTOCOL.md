@@ -1,7 +1,6 @@
 # Jarvis Line event protocol
 
-Codex is the supported integration. Its session watcher and hooks deliver updates
-automatically. The optional `emit` command accepts versioned events from local
+The watcher and hooks deliver eligible updates from local [Codex](INSTRUCTIONS.md) and opt-in [Claude Code](CLAUDE-CODE.md) sessions. The optional `emit` command accepts versioned events from local
 scripts for the same queue and speech runtime. Protocol version `1` supports
 status updates and opt-in attention alerts.
 
@@ -124,6 +123,10 @@ itself is not an attention event.
 This Plan-mode parser is a fail-soft compatibility adapter over the observed
 session format. If Codex changes the shape, the question alert may be skipped;
 permission hooks and ordinary commentary/final speech continue to work.
+
+## Automatic Claude Code events
+
+The opt-in [Claude Code connection](CLAUDE-CODE.md) registers `SessionStart`, `Stop` and `PermissionRequest` hooks. The watcher also reads eligible local transcript entries for progress, completions and `AskUserQuestion`. It uses the same session key to deduplicate final replies received by hook and transcript. See [assistant settings](CONFIGURATION.md#assistant-settings) for independent modes and the subagent switch.
 
 ## Limits And Privacy
 

@@ -9,18 +9,22 @@ fn fixture(page: Page, quick: bool) -> Desktop {
         quick,
         online: true,
         info: json!({
-            "runtime_version":"1.1.0","config_exists":true,
+            "runtime_version":env!("CARGO_PKG_VERSION"),"config_exists":true,
             "backend_options":[{"id":"system","available":true},{"id":"piper","ready":true,"available":true},{"id":"kokoro","requires_install":true}],
             "current":{"tts":"piper","speech_enabled":true,"attention_enabled":true,"volume_percent":70,"chime_volume_percent":50,"speak_mode":"final_only","line_language":"English","final_chime_enabled":true,"quiet_hours":"","max_queue_size":8,"max_spoken_chars":240,
               "maintenance":{"update_check_enabled":true,"cleanup_enabled":true,"update_check_interval_hours":24,"cleanup_interval_hours":24}},
             "ui_options":{"line_language":["English","Turkish"],"quiet_hours":[null,"22:00-08:00"],"max_spoken_chars":[120,240,300],"max_queue_size":[4,8,16],"update_check_interval_hours":[6,24],"cleanup_interval_hours":[24,168]},
             "status":{"watcher":{"ok":true},"audio_worker":{"idle_ok":true},"queue_jobs":0,"codex_hook_installed":true}
         }),
-        release: json!({"latest":"1.1.0","available":false}),
+        release: json!({"latest":env!("CARGO_PKG_VERSION"),"available":false}),
         diagnostic: json!({"health":"Healthy","deliveries":[{"phase":"Final","state":"Completed","backend":"Piper"}]}),
         ..Default::default()
     };
     app.prefs.refresh(&app.info["current"]);
+    app.integrations.refresh(&json!({
+        "codex":{"registered":true,"enabled":true,"speak_mode":"inherit","subagents":false},
+        "claude":{"registered":false,"enabled":false,"speak_mode":"inherit","subagents":false}
+    }));
     app.setup = setup_defaults(&app.prefs.values);
     app
 }

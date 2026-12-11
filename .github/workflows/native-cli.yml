@@ -25,7 +25,10 @@ jobs:
           - os: windows-2022
             archive: JarvisLine-windows-x86_64.zip
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 55
+    env:
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ matrix.os == 'windows-2022' && '2' || '3' }}
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,6 +37,15 @@ jobs:
         if: matrix.os == 'ubuntu-24.04'
         run: bash .github/release/test-release.sh
       - run: cargo run --locked --manifest-path tools/package/Cargo.toml -- package
+      - name: Test the Windows desktop against the packaged runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'desktop-runtime'
+          [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path 'dist/JarvisLine-windows-x86_64.zip').Path, $root)
+          $env:JARVIS_TEST_PORTABLE_ZIP = (Resolve-Path 'dist/JarvisLine-windows-x86_64.zip').Path
+          $env:JARVIS_DESKTOP_TEST_CLI = Join-Path $root 'JarvisLine-windows-x86_64/bin/jarvis-line.exe'
+          cargo test --locked --release --manifest-path apps/desktop/Cargo.toml --target-dir native/target --bin JarvisLine -- --include-ignored
       - if: ${{ !inputs.verify_models }}
         run: cargo run --locked --manifest-path tools/verify/Cargo.toml -- portable-cli dist/${{ matrix.archive }}
       - if: inputs.verify_models

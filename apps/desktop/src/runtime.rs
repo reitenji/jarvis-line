@@ -19,12 +19,34 @@ mod tests;
 
 type Result<T> = std::result::Result<T, String>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Assistant {
+    Codex,
+    Claude,
+}
+
+impl Assistant {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex",
+            Self::Claude => "Claude Code",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Inspect,
     Listen(bool),
     TestVoice,
     CheckUpdate,
+    InstallUpdate(String),
     Maintenance,
     Diagnostics,
     Recover(String),
@@ -36,8 +58,10 @@ pub enum Action {
     RemoveVoice(String),
     Save(Value),
     Setup(Value),
-    Connect(bool),
-    Instructions(String),
+    Integrations,
+    SaveIntegrations(Value),
+    Connect(Assistant, bool),
+    Instructions(Assistant, String),
     PluginSetup,
     File(String),
 }
@@ -85,6 +109,37 @@ fn resolve(exe: &Path, mut args: impl Iterator<Item = OsString>) -> Result<PathB
 }
 
 struct Runtime(PathBuf);
+
+fn first_voice(view: &Value, prefer_piper: bool) -> Option<&'static str> {
+    if view["config_exists"] != false {
+        return None;
+    }
+    if prefer_piper
+        && view["current"]["line_language"] == "English"
+        && view["backend_options"].as_array().is_some_and(|options| {
+            options
+                .iter()
+                .any(|o| o["id"] == "piper" && o["available"] == true)
+        })
+    {
+        return Some("piper");
+    }
+    Some("system")
+}
+
+fn packaged_piper_default() -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    static PREFER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PREFER.get_or_init(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| std::fs::read(p.with_file_name("desktop.json")).ok())
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .is_some_and(|v| v["first_run_piper"] == true)
+    })
+}
 
 // The CLI's revision covers voice files, dependencies, language and backend
 // changes. Only cache availability for that revision, never the live profile.
@@ -186,6 +241,25 @@ impl Runtime {
 
     fn execute(&self, action: Action) -> Result<Value> {
         use Action::*;
+        if cfg!(target_os = "macos")
+            && mac::needs_move(&self.0)
+            && matches!(
+                &action,
+                Listen(true)
+                    | InstallUpdate(_)
+                    | Recover(_)
+                    | Setup(_)
+                    | Save(_)
+                    | SaveVoice(_)
+                    | RemoveVoice(_)
+                    | Download(_)
+                    | Connect(..)
+                    | SaveIntegrations(_)
+                    | PluginSetup
+            )
+        {
+            return Err("Quit Jarvis Line, drag the app to Applications in Finder, then open that copy to continue.".into());
+        }
         match action {
             Inspect => self.inspect(),
             Listen(start) => self.simple(&[if start { "start" } else { "stop" }]),
@@ -195,7 +269,21 @@ impl Runtime {
                 "--text",
                 "Jarvis is ready. You will hear your updates here.",
             ]),
-            CheckUpdate => self.check_update(),
+            CheckUpdate => crate::updater::check(),
+            InstallUpdate(tag) => {
+                let mut paused = false;
+                let result = crate::updater::install(&tag, || {
+                    if self.inspect()?["status"]["watcher"]["ok"] == true {
+                        self.simple(&["stop"])?;
+                        paused = true;
+                    }
+                    Ok(())
+                });
+                if result.is_err() && paused && self.simple(&["start"]).is_err() {
+                    return Err("The update failed. Please resume listening manually.".into());
+                }
+                result
+            }
             Maintenance if cfg!(windows) => self.json(&["maintenance", "tick", "--json"], None),
             Maintenance => self.mac_maintenance(),
             Diagnostics => self.json(&["diagnostics", "snapshot", "--json"], None),
@@ -235,13 +323,30 @@ impl Runtime {
                 self.voices()
             }
             Save(edit) => self.save(&edit),
-            Setup(review) => self.setup(&review),
-            Connect(install) => {
-                self.simple(&[if install { "install" } else { "uninstall" }, "codex"])
+            Setup(review) => {
+                let current = self.inspect()?;
+                let request = settings::reviewed(&review, &current["current"])?;
+                self.setup(&request, &json!({}))
             }
-            Instructions(language) => self
+            Integrations => self.integrations(),
+            SaveIntegrations(request) => {
+                let current = self.integrations()?;
+                let edits = settings::integration_edits(&request, &current)?;
+                if edits == json!({}) {
+                    return Ok(current);
+                }
+                self.json(
+                    &["integrations", "patch", "--stdin", "--json"],
+                    Some(&edits),
+                )
+            }
+            Connect(agent, install) => {
+                self.simple(&[if install { "install" } else { "uninstall" }, agent.id()])?;
+                self.integrations()
+            }
+            Instructions(agent, language) => self
                 .invoke(
-                    &["instructions", "print", "codex", "--language", &language],
+                    &["instructions", "print", agent.id(), "--language", &language],
                     None,
                 )
                 .map(|(s, _)| s.into()),
@@ -289,8 +394,8 @@ impl Runtime {
         {
             return Err("This runtime does not support the desktop setup protocol.".into());
         }
-        if data["config_exists"] == false {
-            data["current"]["tts"] = "system".into();
+        if let Some(tts) = first_voice(&data, packaged_piper_default()) {
+            data["current"]["tts"] = tts.into();
         }
         static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         if let Some(version) = VERSION.get() {
@@ -308,12 +413,29 @@ impl Runtime {
         Ok(data)
     }
 
-    fn setup(&self, review: &Value) -> Result<Value> {
+    fn integrations(&self) -> Result<Value> {
+        let state = self.json(&["integrations", "get", "--json"], None)?;
+        for source in ["codex", "claude"] {
+            let fields = &state[source];
+            if !fields["registered"].is_boolean()
+                || !fields["enabled"].is_boolean()
+                || !fields["subagents"].is_boolean()
+                || !fields["speak_mode"].is_string()
+            {
+                return Err(
+                    "This runtime did not return the expected integration settings.".into(),
+                );
+            }
+        }
+        Ok(state)
+    }
+
+    fn setup(&self, review: &Value, edited: &Value) -> Result<Value> {
         let plan = settings::make_plan(review, cfg!(windows))?;
         let extra = if cfg!(windows) {
             json!({})
         } else {
-            settings::mac_extras(review)?
+            settings::mac_extras(edited)?
         };
         let receipt = self.json(
             &["setup", "apply", "--stdin", "--json", "--managed"],
@@ -354,7 +476,7 @@ impl Runtime {
             || (edit.get("tts").is_some()
                 && (cfg!(windows) || matches!(draft["tts"].as_str(), Some("piper" | "kokoro"))))
         {
-            return self.setup(&settings::preferences_only(&draft));
+            return self.setup(&settings::preferences_only(&draft), &edit);
         }
         if patch != json!({}) {
             self.invoke(&["config", "patch"], Some(&patch))?;

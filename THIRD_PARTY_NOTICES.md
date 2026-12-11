@@ -3,6 +3,10 @@
 The native app and CLI include separately licensed runtime components.
 The optional voices are separate downloads, not embedded model weights.
 
+## Shared desktop
+
+Windows and Mac packages include the Rust desktop built with [GPUI](https://gpui.rs/). The packaged `licenses/desktop` directory contains the desktop lockfile, `metadata.json` with the resolved crate versions and license references, and `notices.zip` with upstream notices. On Mac this directory is under `Contents/Resources/runtime` inside the app.
+
 ## Native Runtime
 
 The macOS build uses the [Microsoft ONNX Runtime](https://github.com/microsoft/onnxruntime)

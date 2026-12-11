@@ -38,7 +38,10 @@
     </Feature>
     <CustomAction Id="DisconnectHooks" FileKey="RuntimeExe" ExeCommand="uninstall codex"
                   Execute="deferred" Impersonate="yes" Return="check" />
+    <CustomAction Id="DisconnectClaude" FileKey="RuntimeExe" ExeCommand="uninstall claude --if-owned"
+                  Execute="deferred" Impersonate="yes" Return="check" />
     <InstallExecuteSequence>
+      <Custom Action="DisconnectClaude" Before="DisconnectHooks">Installed AND REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
       <Custom Action="DisconnectHooks" Before="RemoveFiles">Installed AND REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
     </InstallExecuteSequence>
   </Product>

@@ -1,11 +1,14 @@
 use super::{
     Desktop,
-    Form::{Settings, Setup, Voice},
+    Form::{Integrations, Settings, Setup, Voice},
     Intent::*,
     controls::*,
     state::{Page, release_text, value_label},
 };
-use crate::{runtime::Action as A, shell};
+use crate::{
+    runtime::{Action as A, Assistant},
+    shell,
+};
 use gpui::{Context, Div, prelude::*, rgb};
 use serde_json::Value;
 
@@ -22,9 +25,17 @@ const STORAGE_TITLE: &str = if cfg!(windows) {
 impl Desktop {
     pub(super) fn content(&self, cx: &Context<Self>) -> Div {
         if !self.online {
-            return col().gap_5()
-                .child(hint("Jarvis Line needs its bundled speech runtime. Keep the app and the runtime folder together."))
-                .child(row().child(button(cx, "retry", "Retry", Run(A::Inspect))));
+            let detail = if self.error {
+                self.notice.as_str()
+            } else {
+                "Checking the bundled speech runtime…"
+            };
+            return col().gap_5().child(hint(detail)).child(row().child(button(
+                cx,
+                "retry",
+                "Retry",
+                Run(A::Inspect),
+            )));
         }
         match self.page {
             Page::General => self.general_page(cx),
@@ -33,7 +44,7 @@ impl Desktop {
             Page::Updates => self.updates_page(cx),
             Page::Reliability => self.health(cx),
             Page::Advanced => self.advanced_page(cx),
-            Page::Codex => self.codex_page(cx),
+            Page::Integrations => self.integrations_page(cx),
             Page::Setup => self.setup_page(cx),
             Page::Review => self.review_page(cx),
             Page::Complete => self.complete_page(cx),
@@ -67,13 +78,8 @@ impl Desktop {
             .child(primary(cx, "sample", "Test voice", Run(A::TestVoice)));
 
         let running = self.running();
-        let hooks = if self.info["status"]["codex_hook_installed"] == true {
-            "Registered with Codex"
-        } else {
-            "No direct hooks registered"
-        };
         let sessions = block(
-            "Codex sessions",
+            "Assistant sessions",
             vec![
                 setting(
                     "Session watcher",
@@ -90,9 +96,9 @@ impl Desktop {
                     ),
                 ),
                 setting(
-                    "Direct hooks",
-                    hooks,
-                    button(cx, "connection", "Manage", Navigate(Page::Codex)),
+                    "Integrations",
+                    "Codex and Claude Code",
+                    button(cx, "connection", "Manage", Navigate(Page::Integrations)),
                 ),
             ],
         );
@@ -122,7 +128,11 @@ impl Desktop {
                 ),
                 setting(
                     "Background controls",
-                    "Closing Settings keeps Jarvis available.",
+                    if shell::has_tray(cx) {
+                        "Closing Settings keeps Jarvis available."
+                    } else {
+                        "Tray unavailable. Closing Settings quits Jarvis Line."
+                    },
                     button(cx, "quit", "Quit manager", Quit),
                 ),
             ],
@@ -217,11 +227,31 @@ impl Desktop {
                     release_text(&self.release),
                     primary(cx, "check-now", "Check now", Run(A::CheckUpdate)),
                 ),
-                setting(
-                    "Downloads",
-                    "Open GitHub to download and install an update.",
-                    button(cx, "downloads", "View releases", Releases),
-                ),
+                if let Some(tag) = self.release["latest"]
+                    .as_str()
+                    .filter(|s| crate::updater::newer(s))
+                {
+                    setting(
+                        "Update available",
+                        "Verify the download before installation.",
+                        primary(
+                            cx,
+                            "install",
+                            "Install update…",
+                            Confirm(
+                                format!("Install Jarvis Line {tag}?"),
+                                crate::updater::instructions().into(),
+                                A::InstallUpdate(tag.into()),
+                            ),
+                        ),
+                    )
+                } else {
+                    setting(
+                        "Downloads",
+                        "Browse all releases and checksums on GitHub.",
+                        button(cx, "downloads", "View releases", Releases),
+                    )
+                },
             ],
         );
         let schedule = block(
@@ -289,43 +319,94 @@ impl Desktop {
             .child(hint("Keep secrets in environment variables. Choose Custom command in Voice to enable the executable."))
     }
 
-    fn codex_page(&self, cx: &Context<Self>) -> Div {
-        let connected = self.info["status"]["codex_hook_installed"] == true;
-        let (state, label, title, detail) = if connected {
-            (
-                "Registered",
-                "Disconnect",
-                "Disconnect direct hooks?",
-                "Remove the direct Jarvis hooks for this account. Your other hooks and instructions stay in place.",
-            )
-        } else {
-            (
-                "Not registered",
-                "Connect Codex",
-                "Register Codex hooks?",
-                "Register the SessionStart and PermissionRequest commands for this account. Review them in Codex under /hooks.",
-            )
+    fn integration_panel(&self, cx: &Context<Self>, agent: Assistant) -> Div {
+        let id = agent.id();
+        let registered = self.integrations.values[id]["registered"] == true;
+        let (enabled, mode, subagents, file) = match agent {
+            Assistant::Codex => (
+                "codex/enabled",
+                "codex/speak_mode",
+                "codex/subagents",
+                "AGENTS.md",
+            ),
+            Assistant::Claude => (
+                "claude/enabled",
+                "claude/speak_mode",
+                "claude/subagents",
+                "CLAUDE.md",
+            ),
         };
-        let confirm = Confirm(title.into(), detail.into(), A::Connect(!connected));
-        let language = self.prefs.values["line_language"]
+        let (state, label) = if registered {
+            ("Registered", "Disconnect")
+        } else {
+            ("Not registered", "Connect")
+        };
+        let detail = match (agent, registered) {
+            (Assistant::Codex, false) => {
+                "Register the SessionStart and PermissionRequest commands for this account. Review them in Codex under /hooks."
+            }
+            (Assistant::Codex, true) => {
+                "Remove the direct Jarvis hooks for this account. Your other hooks and instructions stay in place."
+            }
+            (Assistant::Claude, false) => {
+                "Register Jarvis hooks for this account and enable spoken updates from local Claude Code sessions."
+            }
+            (Assistant::Claude, true) => {
+                "Remove the Jarvis hooks from Claude Code and turn off its spoken updates. Your other hooks and instructions stay in place."
+            }
+        };
+        let confirm = Confirm(
+            format!("{label} {}?", agent.label()),
+            detail.into(),
+            A::Connect(agent, !registered),
+        );
+        let language = self.info["current"]["line_language"]
             .as_str()
-            .unwrap_or("English");
-        let direct = block(
-            "Direct connection",
+            .unwrap_or("English")
+            .to_owned();
+        block(
+            agent.label(),
             vec![
-                setting("Codex hooks", state, button(cx, "connect", label, confirm)),
                 setting(
-                    "AGENTS.md",
-                    "Paste the block into your project or global instructions.",
+                    "Direct hooks",
+                    state,
+                    button(cx, format!("connect-{id}"), label, confirm),
+                ),
+                self.switch(cx, Integrations, enabled, "Speak updates", ""),
+                self.picker(cx, Integrations, mode, "Speak mode"),
+                self.switch(cx, Integrations, subagents, "Include subagents", ""),
+                setting(
+                    file,
+                    "Paste into your project or global instructions.",
                     button(
                         cx,
-                        "instructions",
+                        format!("instructions-{id}"),
                         "Copy instructions",
-                        Run(A::Instructions(language.into())),
+                        Run(A::Instructions(agent, language)),
                     ),
                 ),
             ],
-        );
+        )
+    }
+
+    fn integrations_page(&self, cx: &Context<Self>) -> Div {
+        if self.integrations.values.is_null() {
+            return col()
+                .gap_3()
+                .child(hint(if self.error {
+                    "Integration settings unavailable."
+                } else {
+                    "Reading integration settings…"
+                }))
+                .when(self.error, |v| {
+                    v.child(row().child(button(
+                        cx,
+                        "retry-integrations",
+                        "Retry",
+                        Run(A::Integrations),
+                    )))
+                });
+        }
         let plugin = block(
             "Optional Codex plugin",
             vec![setting(
@@ -334,8 +415,14 @@ impl Desktop {
                 button(cx, "plugin", "Copy plugin setup", Run(A::PluginSetup)),
             )],
         );
-        col().gap_5().child(direct).child(plugin)
-            .child(hint("After reviewing the two Jarvis commands in Codex, start a new local session to load your instructions."))
+        col()
+            .gap_5()
+            .child(self.integration_panel(cx, Assistant::Codex))
+            .child(self.integration_panel(cx, Assistant::Claude))
+            .child(plugin)
+            .child(hint(
+                "Start a new local session after changing hooks or instructions.",
+            ))
     }
 
     fn storage_page(&self, cx: &Context<Self>) -> Div {
