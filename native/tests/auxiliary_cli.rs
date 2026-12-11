@@ -74,7 +74,7 @@ fn reports_and_snapshots_only_disclose_allowlisted_fields() {
     );
     assert_eq!(
         snapshot["deliveries"][0]["message_id"],
-        &format!("{:x}", Sha256::digest(mid.as_bytes()))[..12]
+        &hex::encode(Sha256::digest(mid.as_bytes()))[..12]
     );
     assert!(!snapshot.to_string().contains(&mid));
 

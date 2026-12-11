@@ -75,9 +75,9 @@ fn verify_files(
             sealed.rewind()?;
             sealed
         };
-        let mut sha = Sha256::new();
+        let mut sha = digest_io::IoWrapper(Sha256::new());
         std::io::copy(&mut file, &mut sha)?;
-        if Some(format!("{:x}", sha.finalize()).as_str()) != digest.as_str() {
+        if Some(hex::encode(sha.0.finalize()).as_str()) != digest.as_str() {
             return Err(format!("native runtime checksum mismatch: {name}").into());
         }
         files.insert(name.clone(), file);

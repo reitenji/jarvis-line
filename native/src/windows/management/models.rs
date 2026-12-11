@@ -36,10 +36,10 @@ fn verify(mut f: File, a: &Asset) -> R<File> {
     if f.metadata().map_err(|e| e.to_string())?.len() != a.bytes {
         return Err(format!("{}: size mismatch", a.name));
     }
-    let mut hash = Sha256::new();
+    let mut hash = digest_io::IoWrapper(Sha256::new());
     let n = std::io::copy(&mut Read::by_ref(&mut f).take(a.bytes + 1), &mut hash)
         .map_err(|e| e.to_string())?;
-    if n != a.bytes || format!("{:x}", hash.finalize()) != a.hash {
+    if n != a.bytes || hex::encode(hash.0.finalize()) != a.hash {
         return Err(format!("{}: SHA-256 mismatch", a.name));
     }
     f.rewind().map_err(|e| e.to_string())?;
