@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "jarvis-line",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Connect local Codex sessions to your installed Jarvis Line speech runtime.",
   "author": { "name": "Jarvis Line contributors" },
   "license": "MIT",

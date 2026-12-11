@@ -169,8 +169,8 @@ fn real_models_render_with_tempo_and_volume() {
             cfg["volume"] = json!(volume);
             let wav = out.join(format!("{name}-{label}.wav"));
             let started = std::time::Instant::now();
-            let bytes =
-                synthesize_in(&runtime, &cfg, "The native voice check is complete.").unwrap();
+            let bytes = synthesize_in(&runtime, &cfg, "The native voice check is complete.", false)
+                .unwrap();
             let elapsed = started.elapsed();
             let cached = MODEL.lock().unwrap();
             let expected = if name == "kokoro" {
@@ -207,5 +207,20 @@ fn real_models_render_with_tempo_and_volume() {
         }
         assert!(results[2].0 < results[0].0);
         assert!((0.18..0.32).contains(&(results[3].1 / results[0].1)));
+    }
+}
+#[test]
+fn playback_preroll_preserves_every_speech_sample() {
+    let samples = [123i16, -77, 0, 300];
+    for rate in [22_050, 24_000] {
+        for cold in [false, true] {
+            let bytes = super::encode_pcm(rate, &samples, cold).unwrap();
+            let mut wav = hound::WavReader::new(std::io::Cursor::new(bytes)).unwrap();
+            let decoded: Vec<i16> = wav.samples().collect::<Result<_, _>>().unwrap();
+            let prefix = if cold { (rate * 3 / 4) as usize } else { 0 };
+            assert_eq!(decoded.len(), prefix + samples.len());
+            assert!(decoded[..prefix].iter().all(|&v| v == 0));
+            assert_eq!(&decoded[prefix..], &samples);
+        }
     }
 }

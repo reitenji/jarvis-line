@@ -15,7 +15,7 @@ codex plugin add jarvis-line@jarvis-line
 codex plugin list --marketplace jarvis-line --json
 ```
 
-Look for `installed: true`, `enabled: true`, and version `0.1.1`. No account
+Look for `installed: true`, `enabled: true`, and version `0.1.2`. No account
 or API key is needed for local installation. This is a **repo marketplace**,
 not a listing in the public plugin directory.
 
