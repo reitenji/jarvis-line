@@ -26,6 +26,24 @@ The v1.0.0 release contains the Apple silicon DMG, Windows x64 installer and por
 | Linux x86-64 and arm64 CLI, watcher, and queue | Preview | Native Linux (glibc) archives include inference and phonemization; headless delivery checks do not certify the host audio stack. Other Linux distributions require separate validation. |
 | Linux system TTS | Preview | Supports `spd-say`, `espeak-ng`, or `espeak`; playback is not exercised in CI, and availability/voice quality depend on the host |
 
+## Desktop controls in the 1.1.0 development build
+
+The published desktop downloads above are v1.0.0. These paths describe the next Mac and Windows packages.
+
+| Task | macOS | Windows |
+|---|---|---|
+| Setup | General → **Open Setup Assistant** reviews the voice, language, speech and Codex connection. | General → **Open Setup Assistant** offers English Piper or the Windows voice. Review the speech mode, instruction scope, optional hooks and startup actions before applying. |
+| Speech | **Speech** controls speech enablement, mode, attention alerts, final chime and its level, language, spoken length and quiet hours. | **Speech** provides the same controls. Apply saves the changes across pages. Revert restores the reviewed settings. |
+| Voice | **Voice** selects and previews the engine, manages Piper and Kokoro downloads and configures the system voice through macOS. | **Voice** selects and previews the engine. **Voice options & downloads** manages local models, the playback fallback, Kokoro settings and Windows voice settings. |
+| Updates | **Updates** controls automatic checks, their interval and the manual release check. | **Updates** shows the app and CLI versions, automatic check settings, **Check now** and the releases link. |
+| Reliability | **Reliability** shows runtime status, storage and cleanup, recovery actions, logs and configuration. | **Reliability** shows the watcher, worker and queue. Open the detailed view for recommendations, recent deliveries and logs, or **Review storage** to inspect cleanup. |
+| Advanced | **Advanced** sets queue size, speech without a prefix and the custom TTS command. | **Advanced** sets the same options. Its executable chooser builds a JSON argument array for the native Windows runtime. |
+| Menu and taskbar | Click the menu bar icon for the quick panel. **General → Show in Dock** controls the Dock icon. | Left-click the notification icon for the quick panel or right-click for its shortcut menu. **General → Show in taskbar** controls the taskbar button. |
+| Uninstall | **General → Uninstall Jarvis Line** reviews removal of the app and optional managed downloads. | **General → Uninstall Jarvis Line** opens Windows Installer for the MSI or the extracted folder for a portable copy. The optional data-removal review lists eligible app-owned files. Older settings without an ownership receipt stay on disk. |
+| Shared Codex plugin | **General → Copy plugin setup** uses the marketplace inside the installed app. | **Codex → Copy plugin setup** uses the marketplace bundled with the MSI or portable ZIP. Codex controls hook trust on both platforms. |
+
+[Mac desktop guide](../apps/macos/JarvisLine/README.md) · [Windows desktop guide](../apps/windows/README.md#next-desktop-update) · [Shared plugin setup](CODEX-PLUGIN.md#install-from-a-desktop-package)
+
 ## Codex integration
 
 Codex is the only supported coding assistant in v1.0.0. Jarvis watches Codex sessions and supports its `SessionStart` and `PermissionRequest` hooks. In Plan mode it also recognizes eligible `request_user_input` events. [Codex setup](INSTRUCTIONS.md) · [Optional Codex plugin](CODEX-PLUGIN.md)

@@ -331,6 +331,30 @@ fn reserved(st: &Store, s: &Value, k: &str) -> io::Result<bool> {
                     ))),
     }
 }
+pub fn data_in_use(hooks: &Path) -> io::Result<bool> {
+    let state = read_json(&hooks.join(STATE))?.unwrap_or(Value::Null);
+    Ok([WATCH, AUDIO].iter().any(|key| live(&state[*key])))
+}
+pub fn idle_data_lock(hooks: &Path) -> io::Result<Vec<File>> {
+    let state_lock = lock(&hooks.join(".jarvis_line.lock"), Duration::from_secs(5))?;
+    if data_in_use(hooks)? {
+        return Err(io::Error::other(
+            "Stop listening and wait for playback to finish first.",
+        ));
+    }
+    let mut held = vec![state_lock];
+    for name in [
+        ".jarvis_line_watcher.owner",
+        ".jarvis_line_worker.owner",
+        ".jarvis_line_audio.lock",
+    ] {
+        let path = hooks.join(name);
+        if path.try_exists()? {
+            held.push(lock(&path, Duration::ZERO)?);
+        }
+    }
+    Ok(held)
+}
 pub fn status() -> io::Result<Value> {
     let st = Store::open(launcher)?;
     let _l = st.lock()?;
@@ -905,6 +929,7 @@ pub fn test_speech(cfg: &Value, text: &str) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 fn drain(st: &Store, id: &str) -> io::Result<()> {
+    let mut startup = true;
     let mut recent = jobs::Recent::new();
     let mut last = Instant::now();
     let mut next = last;
@@ -941,6 +966,7 @@ fn drain(st: &Store, id: &str) -> io::Result<()> {
             (job, before)
         };
         if let Some(j) = job {
+            startup = false;
             let res = play(st, Some(id), &j, None);
             let name = match res.as_ref().err().map(|e| e.to_string()).as_deref() {
                 None => "completed",
@@ -957,6 +983,18 @@ fn drain(st: &Store, id: &str) -> io::Result<()> {
             next = last;
         } else if over_rss || idle > 0. && last.elapsed().as_secs_f64() >= idle {
             return Ok(());
+        } else if std::mem::take(&mut startup) {
+            let cfg = st.config()?;
+            if cfg["tts"] == "kokoro" && cfg["speech_enabled"] != false && cfg["warm_tts"] != false
+            {
+                // The synthesizer caches its session in this worker. Warm PCM stays in memory.
+                let phrase = cfg["warm_tts_text"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("Ready.");
+                let _ = jarvis_line_native::voices::synthesize_wav(&cfg, phrase);
+                next = Instant::now();
+            }
         } else {
             loop {
                 thread::sleep(POLL);

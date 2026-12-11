@@ -20,6 +20,8 @@ On Windows, click the icon beside the clock to test your voice, see what’s que
 
 ## Hear your first update
 
+These steps use the published v1.0.0 desktop apps.
+
 1. **Open the app.** On Windows, run the MSI or extract the entire portable ZIP and open `JarvisLine.exe`. On Mac, open the DMG and drag Jarvis Line into Applications.
 2. **Pick a voice.** Windows offers to download English Piper on first launch. Review the model license, let the download finish, then play a voice test. On Mac, the Setup Assistant also offers an installed system voice.
 3. **Connect Codex.** Choose **Connect Codex** under **Settings → Advanced** on Windows or in the Mac Setup Assistant. Select **Copy instructions** and paste the block into your project or global `AGENTS.md`. Review and trust the two Jarvis hooks in Codex.
@@ -36,6 +38,10 @@ On Windows, click the icon beside the clock to test your voice, see what’s que
 ### Connecting Codex
 
 Codex works with the hooks installed from the app. The optional plugin can connect to an existing local runtime. Use one integration per event to avoid duplicate alerts. [Codex plugin guide](docs/CODEX-PLUGIN.md)
+
+### In development for the next desktop update
+
+The Windows Setup Assistant walks you through voice selection, speech behavior and connecting Codex. Settings include quiet hours, separate voice and completion-chime volumes, queue limits and a custom speech command. The next Mac DMG, Windows installer and portable ZIP also carry the shared Codex plugin. [Windows setup and preferences](apps/windows/README.md#next-desktop-update) · [Install the bundled plugin](docs/CODEX-PLUGIN.md#install-from-a-desktop-package)
 
 Codex is the supported integration in v1.0.0. The CLI can play a voice test, start the listener or report its status. [Codex instructions](docs/INSTRUCTIONS.md) · [CLI commands](docs/COMMANDS.md)
 

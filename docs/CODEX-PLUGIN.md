@@ -2,7 +2,13 @@
 
 The same `jarvis-line@jarvis-line` plugin connects Codex to the Jarvis Line runtime on Mac and Windows. It uses the voice and settings from your desktop app. If the app already handles both Codex hooks, you can keep using that setup.
 
-**Windows availability.** Windows plugin dispatch is prepared for the update after v1.0.0. It requires the plugin and Windows runtime from that update. Users of the published v1.0.0 build can use **Settings → Advanced → Connect Codex**.
+**Published v1.0.0.** Use **Settings → Advanced → Connect Codex** with the Windows v1.0.0 installer or portable ZIP. On Mac the Setup Assistant can register the direct hooks, and a separately installed plugin can connect to the v1.0.0 Mac runtime.
+
+## Install from a desktop package
+
+The next desktop update includes a local marketplace in the Mac DMG, Windows installer and Windows portable ZIP. Open **Settings → General → Copy plugin setup** on Mac or **Settings → Codex → Copy plugin setup** on Windows. Paste the command into Terminal on Mac or PowerShell on Windows. For a portable Windows copy, open PowerShell in the extracted application folder and launch Codex from that shell.
+
+The command registers the marketplace from the app package and installs `jarvis-line@jarvis-line`. Keep the application folder in place. Run `codex plugin list --marketplace jarvis-line --json` to see the installed entry, then review the hook commands in Codex.
 
 ## Install from a checkout
 

@@ -10,6 +10,8 @@ The menu bar app speaks updates from Codex and includes the native CLI, session 
 
 ## Setup Assistant
 
+The next desktop update also bundles the local Codex plugin with the app. Choose **Settings → General → Copy plugin setup** to copy the installation command for that copy of Jarvis Line. The published v1.0.0 app offers direct Codex hooks in its Setup Assistant. [Codex plugin installation](../../../docs/CODEX-PLUGIN.md#install-from-a-desktop-package)
+
 On a fresh install the app offers setup. To run it later, open **Settings > General > Open Setup Assistant**.
 
 1. **Choose the spoken language and voice.** System voice uses your installed Mac voice. The built-in English voices download only model files: about 64 MB for Piper or 354 MB for Kokoro. The speech engine is included. For another language, select a matching voice under **System Settings > Accessibility > Read & Speak**.

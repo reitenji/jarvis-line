@@ -25,25 +25,33 @@ pub fn backend(p: &Paths, bin: &Path, id: &str, c: &Value) -> R<()> {
         }
         "system" => Err("Windows PowerShell system speech is unavailable.".into()),
         "macos" => Err("macOS say is not available on Windows.".into()),
-        "command"
-            if c["command"].as_array().is_some_and(|a| {
-                a.iter().all(Value::is_string)
-                    && a.first().and_then(Value::as_str).is_some_and(|s| {
-                        Path::new(s).is_absolute()
-                            && Path::new(s)
-                                .extension()
-                                .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
-                            && Path::new(s).is_file()
-                    })
-            }) =>
-        {
-            Ok(())
-        }
-        "command" => {
-            Err("Configure a reviewed argv array starting with an absolute .exe file.".into())
-        }
+        "command" => validate_command(&c["command"]),
         _ => Err(format!("Unknown backend: {id}")),
     }
+}
+pub(super) fn validate_command(argv: &Value) -> R<()> {
+    if argv.as_array().is_some_and(|a| {
+        a.iter()
+            .all(|v| v.as_str().is_some_and(|s| !s.contains('\0')))
+            && a.first().and_then(Value::as_str).is_some_and(|s| {
+                let path = Path::new(s);
+                path.is_absolute()
+                    && path
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+                    && path.is_file()
+            })
+    }) {
+        Ok(())
+    } else {
+        Err("Configure a reviewed argv array starting with an absolute .exe file.".into())
+    }
+}
+pub(super) fn parse_argv(value: &str) -> R<Value> {
+    serde_json::from_str::<Value>(value)
+        .ok()
+        .filter(Value::is_array)
+        .ok_or_else(|| "Use a JSON argv array on Windows".into())
 }
 pub fn health(p: &Paths, bin: &Path) -> R<Value> {
     let cfg = p.effective()?;
@@ -206,10 +214,7 @@ fn tts(p: &Paths, bin: &Path, id: &str, options: &[&str], from_install: bool) ->
             _ => return Err("Unknown voice option".into()),
         };
         let value = if matches!(key, "command" | "player") {
-            serde_json::from_str::<Value>(value)
-                .ok()
-                .filter(|v| v.is_array())
-                .ok_or("Use a JSON argv array on Windows")?
+            parse_argv(value)?
         } else {
             json!(value)
         };
@@ -291,7 +296,11 @@ pub(super) fn execute(p: &Paths, bin: &Path, a: &[&str]) -> R<u8> {
         ["kokoro","download",flags @ ..]|["piper","install",flags @ ..] if flags.iter().all(|f|*f=="--accept-license"||(*f=="--force"&&a[0]=="kokoro"))=>{models::install(p,a[0],flags.contains(&"--accept-license"))?;println!("Verified {} model files.",a[0]);Ok(0)}
         ["kokoro","configure",flags @ ..]=>tts(p,bin,"kokoro",flags,false),
         ["kokoro","install-deps"]=>{println!("Native dependencies are bundled in the portable runtime.");Ok(0)}
+        ["voice","preferences","--json"]=>print(super::voice_preferences::inspect(p,bin)?),
+        ["voice","preferences","apply","--stdin","--json"]=>{super::voice_preferences::apply(p,bin,&input()?)?;print(json!({"ok":true}))}
         ["voice","list"]|["voice","list","--json"]=>{let c=p.effective()?;print(json!({"version":1,"ok":true,"detail":"","models":[models::row(p,"kokoro",&c)?,models::row(p,"piper",&c)?]}))}
+        ["voice","uninstall-data","--review","--json"]=>print(super::uninstall_data::review(p)?),
+        ["voice","uninstall-data","--yes","--stdin","--json"]=>print(super::uninstall_data::remove(p,&input()?["review"])?),
         ["voice","uninstall",id,flags @ ..]=>{
             if !flags.contains(&"--yes") || !flags.iter().all(|f|matches!(*f,"--yes"|"--json")){return Err("Confirmation required: pass --yes.".into())}
             let s=models::remove(p,id)?;if flags.contains(&"--json"){print(json!({"version":1,"ok":true,"detail":s}))}else{println!("{s}");Ok(0)}}

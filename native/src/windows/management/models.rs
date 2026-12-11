@@ -7,6 +7,7 @@ mod pins;
 use pins::{Asset, Voice, VOICES};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::os::windows::process::CommandExt;
 use std::{
     fs::{self, File},
     io::{Read, Seek, Write},
@@ -160,7 +161,7 @@ pub fn selection(p: &Paths, bin: &Path, id: &str, cfg: &Value, installed: bool) 
     let patch = if id == "piper" {
         json!({"tts":id,"piper_model_path":paths[0],"piper_managed":paths[0].starts_with(managed(p,v))})
     } else {
-        json!({"tts":id,"model_path":paths[0],"voices_path":paths[1],"lang":"en-gb"})
+        json!({"tts":id,"model_path":paths[0],"voices_path":paths[1],"lang":cfg["lang"].as_str().unwrap_or("en-gb")})
     };
     ready(p, bin, id, &patch)?;
     Ok(patch)
@@ -168,6 +169,7 @@ pub fn selection(p: &Paths, bin: &Path, id: &str, cfg: &Value, installed: bool) 
 fn fetch(a: &Asset, out: &mut File) -> R<()> {
     let exe = io::system_dir()?.join("curl.exe");
     let mut c = Command::new(exe)
+        .creation_flags(0x08000000) // CREATE_NO_WINDOW
         .args([
             "-q",
             "--fail",
@@ -269,7 +271,14 @@ fn install_pair(p: &Paths, v: &Voice, download: impl Fn(&Asset, &mut File) -> R<
 }
 fn active(p: &Paths, v: &Voice, c: &Value) -> bool {
     let root = managed(p, v);
-    if c["tts"] == "command"
+    let uses = |id: &str| {
+        ["tts", "fallback_tts"].iter().any(|key| {
+            c[*key]
+                .as_str()
+                .is_some_and(|s| s.trim().eq_ignore_ascii_case(id))
+        })
+    };
+    if uses("command")
         && ["command", "command_cwd", "command_env"].iter().any(|k| {
             format!("{}", c[k])
                 .replace("\\\\", "\\")
@@ -282,7 +291,7 @@ fn active(p: &Paths, v: &Voice, c: &Value) -> bool {
     }
     // Even differently cased, 8.3, or externally configured paths can resolve
     // to the same Windows files. Require an explicit switch before removal.
-    c["tts"] == v.id || c["fallback_tts"] == v.id
+    uses(v.id)
 }
 pub fn row(p: &Paths, id: &str, c: &Value) -> R<Value> {
     let v = voice(id)?;
@@ -301,31 +310,47 @@ pub fn row(p: &Paths, id: &str, c: &Value) -> R<Value> {
     let removable = owned && !active(p, v, c);
     let detail = match result {
         Err(e) => e,
-        Ok(()) if !removable => "Switch to System before removing this active voice.".into(),
+        Ok(()) if !removable => "In use by the current voice configuration.".into(),
         Ok(()) => "App-managed voice files.".into(),
     };
     Ok(
-        json!({"id":id,"label":v.label,"path":root,"installed":owned,"removable":removable,"detail":detail}),
+        json!({"id":id,"label":v.label,"path":root,"installed":owned,"installable":!present,"removable":removable,"detail":detail}),
     )
 }
 pub fn remove(p: &Paths, id: &str) -> R<String> {
     remove_pair(p, voice(id)?)
 }
+pub fn remove_reviewed(p: &Paths, id: &str, identity: &str) -> R<String> {
+    remove_pair_if(p, voice(id)?, Some(identity))
+}
 fn remove_pair(p: &Paths, v: &Voice) -> R<String> {
+    remove_pair_if(p, v, None)
+}
+fn remove_pair_if(p: &Paths, v: &Voice, identity: Option<&str>) -> R<String> {
     let parent = p.voices();
     let _guard = io::guard(&parent, false)?.ok_or("No app-managed installation.")?;
     let _lock = io::lock(&parent.join(".install.lock"))?;
     let cfg = p.effective()?;
     let root = managed(p, v);
     check(&root, v)?;
+    if let Some(expected) = identity {
+        if io::dir_id(&root)? != expected {
+            return Err("The reviewed model directory changed.".into());
+        }
+    }
     if active(p, v, &cfg) {
-        return Err("Switch to System before removing this active voice.".into());
+        return Err("Change the primary or fallback voice before removing this download.".into());
     }
     let q = tempfile::tempdir_in(&parent).map_err(|e| e.to_string())?;
     let moved = q.path().join(v.label);
     fs::rename(&root, &moved).map_err(|e| format!("Voice may be in use; left untouched: {e}"))?;
     let parent = q.keep();
     if let Err(e) = check(&moved, v).and_then(|_| {
+        if let Some(expected) = identity {
+            if io::dir_id(&moved)? != expected {
+                return Err("The reviewed model directory changed.".into());
+            }
+        }
         if p.effective()? == cfg {
             Ok(())
         } else {
@@ -407,7 +432,14 @@ mod tests {
         fs::remove_file(root.join("mine")).unwrap();
         p.save(&json!({"tts":"piper"}), None, false).unwrap();
         assert!(remove_pair(&p, &FIXTURE).is_err());
-        p.save(&json!({"tts":"system"}), None, false).unwrap();
+        p.save(
+            &json!({"tts":"system","fallback_tts":" Piper "}),
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(remove_pair(&p, &FIXTURE).is_err());
+        p.save(&json!({"fallback_tts":null}), None, false).unwrap();
         let in_use = io::guard(&root, false).unwrap().unwrap();
         assert!(remove_pair(&p, &FIXTURE).is_err());
         drop(in_use);
