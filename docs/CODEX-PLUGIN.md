@@ -1,9 +1,8 @@
 # Jarvis Line for local Codex
 
-The plugin connects Codex to **one already-installed Jarvis Line runtime**. It
-does not contain a speech engine, start an independent service, install agent
-instructions, or change global hooks. You do not need it if your existing
-Codex hooks already work.
+The same `jarvis-line@jarvis-line` plugin connects Codex to the Jarvis Line runtime on Mac and Windows. It uses the voice and settings from your desktop app. If the app already handles both Codex hooks, you can keep using that setup.
+
+**Windows availability.** Windows plugin dispatch is prepared for the update after v1.0.0. It requires the plugin and Windows runtime from that update. Users of the published v1.0.0 build can use **Settings → Advanced → Connect Codex**.
 
 ## Install from a checkout
 
@@ -15,20 +14,14 @@ codex plugin add jarvis-line@jarvis-line
 codex plugin list --marketplace jarvis-line --json
 ```
 
-Look for `installed: true`, `enabled: true`, and version `1.0.0`. No account
-or API key is needed for local installation. This is a **repo marketplace**,
-not a listing in the public plugin directory.
+Look for `installed: true`, `enabled: true`, and the version from the checked-out [plugin manifest](../plugins/jarvis-line/plugin.json). These commands install the plugin from this repository's marketplace.
 
 ## Connect the runtime
 
-1. On macOS, install the complete app at `/Applications/Jarvis Line.app`, open
-   its Setup Assistant, choose a voice and review the agent instructions. Leave
-   **Install or refresh the bundled Codex hook** unchecked for a plugin-only
-   setup. Keep existing instructions if already configured. Enable attention
-   notifications only if you want permission announcements.
+1. Install the desktop app, select a voice and add the spoken-line instructions to `AGENTS.md` if needed. On Mac the plugin finds the app in `/Applications`. On Windows it finds the per-user MSI installation in `%LOCALAPPDATA%\Programs\Jarvis Line`. For a new plugin-only setup, leave the Mac option to install the bundled hooks unchecked or skip **Connect Codex** on Windows. Enable attention alerts if you want permission announcements.
 2. In Codex open `/hooks` (desktop: **Settings > Hooks**). If hooks are disabled
    by local settings or policy, installing the plugin does not enable them.
-   Inspect the source of each `SessionStart` and `PermissionRequest` command.
+   Inspect the source of each `SessionStart` and `PermissionRequest` command. Both plugin commands should reference `hooks/dispatch.ps1` on Windows.
    Keep one owner per event. Where there is no existing owner, review and trust
    the plugin command. Do not remove an existing global hook just to install
    this plugin.
@@ -39,8 +32,13 @@ not a listing in the public plugin directory.
    Commentary, final lines and Plan-mode notifications still use the watcher,
    not additional plugin hooks.
 
-For a relocated app or a **trusted native Linux archive**,
-pass the absolute path to its real executable to the process that starts Codex:
+For a portable Windows copy, set the full path to the executable in the extracted package before launching Codex from that PowerShell session:
+
+```powershell
+$env:JARVIS_LINE_PLUGIN_CLI = 'D:\Apps\Jarvis Line\bin\jarvis-line.exe'
+```
+
+For a relocated Mac app or a native Linux archive, pass its executable path to the process that starts Codex:
 
 ```sh
 export JARVIS_LINE_PLUGIN_CLI="/absolute/path with spaces/to/JarvisLine/bin/jarvis-line"
@@ -53,9 +51,7 @@ exports from a terminal.
 
 ## Coexistence and privacy
 
-The adapter checks user and system `hooks.json` and inline `config.toml` hooks,
-and `/etc/codex/requirements.toml`, read-only on each event. It defers that
-event when it recognizes an existing native hook or its legacy counterpart.
+The adapter checks user and system `hooks.json`, inline `config.toml` hooks and local Codex requirements on each event. System configuration normally lives in `/etc/codex` on Mac and Linux and `%ProgramData%\OpenAI\Codex` on Windows. Windows also checks the managed requirements path when configured. If the runtime recognizes an existing Jarvis hook for an event, it leaves that event to its existing handler.
 It conservatively defers even if the detected entry has
 a narrower matcher or has not been trusted. It cannot identify arbitrary
 wrapper scripts or enumerate project, MDM, and remote policy hooks: **leave the
@@ -73,14 +69,12 @@ still apply. Do not share raw transcripts or hook input to troubleshoot.
 
 - macOS: local Codex CLI installation and staged bundle dispatch tested;
   this is not an end-to-end desktop audio test.
-- Linux: the POSIX adapter can use an explicit native archive path. No physical Linux
-  Codex/audio acceptance is claimed here. Native Windows: the plugin hooks are
-  intentionally no-ops. Keep using the existing Windows CLI integration.
-  See the [runtime support matrix](SUPPORT-MATRIX.md).
+- Windows: the plugin uses its Windows commands for `SessionStart` and `PermissionRequest`. It stays silent with older runtimes. The desktop app can continue handling these events directly.
+- Linux: the POSIX adapter can use an explicit native archive path. See the [runtime support matrix](SUPPORT-MATRIX.md).
 - To remove only the plugin, run `codex plugin remove jarvis-line@jarvis-line`.
   The app, CLI, instructions, and legacy global hooks remain independent.
 
-Maintainers: on macOS or Linux, run
+On Windows, run `cargo test --locked --manifest-path tools/checks/Cargo.toml --test contracts` to exercise the plugin dispatcher, and `cargo test --locked --manifest-path native/Cargo.toml` for the runtime. On macOS or Linux, run
 `cargo test --locked --manifest-path native/Cargo.toml --test plugin_hook`
 to check event dispatch and coexistence with existing hooks. This test does not
 install the plugin in Codex. To check installation, use the marketplace commands

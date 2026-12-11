@@ -25,7 +25,10 @@ fn plugin_registration_points_at_the_shipped_hooks_and_setup_skill() {
     assert_eq!(hooks["hooks"].as_object().unwrap().len(), 2);
     for event in ["SessionStart", "PermissionRequest"] {
         let hook = &hooks["hooks"][event][0]["hooks"][0];
-        assert_eq!(hook["commandWindows"], "exit 0");
+        assert_eq!(
+            hook["commandWindows"],
+            format!("& (Join-Path $env:PLUGIN_ROOT 'hooks/dispatch.ps1') {event}")
+        );
         assert_eq!(
             hook["command"],
             format!("/bin/sh \"${{PLUGIN_ROOT}}/hooks/dispatch.sh\" {event}")
@@ -114,4 +117,119 @@ fn shell_adapter_only_forwards_input_to_a_marked_permission_hook() {
         "plugin-hook\nPermissionRequest\n"
     );
     assert_eq!(fs::read(home.join("input")).unwrap(), b"private fixture");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_adapter_only_dispatches_to_a_marked_runtime() {
+    use std::{
+        env,
+        io::Write,
+        path::PathBuf,
+        process::{Command, Stdio},
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let local = home.join("Local App Data");
+    let installed = local.join("Programs/Jarvis Line");
+    let portable = home.join("Portable 'Jarvis' & Voice");
+    let exe = |dir: &Path| dir.join("bin/jarvis-line.exe");
+    let marker = |dir: &Path| dir.join(".jarvis-line-native-plugin-hook");
+    let install_receipt = exe(&installed).with_extension("receipt");
+    let portable_receipt = exe(&portable).with_extension("receipt");
+    let fixture = home.join("fixture.exe");
+    let compile = Command::new(env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+        .arg(root().join("tools/checks/tests/fixtures/windows_hook_cli.rs"))
+        .arg("-o")
+        .arg(&fixture)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let source_plugin = root().join("plugins/jarvis-line");
+    let plugin = home.join("Plugin 'with' spaces & punctuation");
+    fs::create_dir_all(plugin.join("hooks")).unwrap();
+    fs::copy(
+        source_plugin.join("hooks/dispatch.ps1"),
+        plugin.join("hooks/dispatch.ps1"),
+    )
+    .unwrap();
+    let hooks = json(&source_plugin.join("hooks/hooks.json"));
+    let powershell = PathBuf::from(env::var_os("SystemRoot").unwrap())
+        .join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    let input = "{\"prompt\":\"İzin? café 🎧\"}\r\n".as_bytes();
+    let fire = |event: &str, override_cli: Option<&Path>| {
+        let command = hooks["hooks"][event][0]["hooks"][0]["commandWindows"]
+            .as_str()
+            .unwrap();
+        let mut ps = Command::new(&powershell);
+        ps.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            command,
+        ])
+        .current_dir(home)
+        .env("PLUGIN_ROOT", &plugin)
+        .env("USERPROFILE", home)
+        .env("APPDATA", home)
+        .env("LOCALAPPDATA", &local)
+        .env_remove("JARVIS_LINE_PLUGIN_CLI");
+        if let Some(path) = override_cli {
+            ps.env("JARVIS_LINE_PLUGIN_CLI", path);
+        }
+        let mut child = ps
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success() && out.stdout.is_empty() && out.stderr.is_empty(),
+            "unexpected hook output: {out:?}"
+        );
+    };
+    fire("SessionStart", None);
+    fs::create_dir_all(installed.join("bin")).unwrap();
+    fs::copy(&fixture, exe(&installed)).unwrap();
+    fire("PermissionRequest", None);
+    assert!(!install_receipt.exists(), "unmarked runtime was invoked");
+
+    fs::write(marker(&installed), []).unwrap();
+    fire("SessionStart", None);
+    assert_eq!(
+        fs::read(&install_receipt).unwrap(),
+        b"plugin-hook\n--if-unclaimed\nSessionStart\n\n"
+    );
+    fs::remove_file(&install_receipt).unwrap();
+
+    fs::create_dir_all(portable.join("bin")).unwrap();
+    fs::copy(&fixture, exe(&portable)).unwrap();
+    fs::write(marker(&portable), []).unwrap();
+    let relative = exe(&portable).strip_prefix(home).unwrap().to_owned();
+    fire("PermissionRequest", Some(&relative));
+    assert!(
+        !install_receipt.exists() && !portable_receipt.exists(),
+        "relative override accepted or used default"
+    );
+    let missing = home.join("Missing/bin/jarvis-line.exe");
+    fire("PermissionRequest", Some(&missing));
+    assert!(!install_receipt.exists(), "missing override used default");
+
+    fire("PermissionRequest", Some(&exe(&portable)));
+    let expected = [
+        b"plugin-hook\n--if-unclaimed\nPermissionRequest\n\n".as_slice(),
+        input,
+    ]
+    .concat();
+    assert_eq!(fs::read(&portable_receipt).unwrap(), expected);
+    assert!(!install_receipt.exists());
 }

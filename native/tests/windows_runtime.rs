@@ -17,8 +17,8 @@ fn load_config() -> Result<Value, String> {
     serde_json::from_slice(&fs::read(profile_home()?.join("config")).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())
 }
-fn registered_hook(_: &Path, _: &str) -> Result<bool, String> {
-    Ok(false)
+fn plugin_event_unclaimed(event: &str) -> Result<bool, String> {
+    Ok(std::env::var("JL_WINDOWS_TEST_CLAIMED_EVENT").as_deref() != Ok(event))
 }
 
 #[allow(dead_code)] // This harness exercises runtime dispatch without the management CLI.
@@ -201,6 +201,33 @@ fn retention_on_windows_watcher_startup() {
             }
         );
     }
+}
+#[test]
+fn direct_hooks_silence_only_the_matching_plugin_event_before_runtime_storage() {
+    let root = tempfile::tempdir().unwrap();
+    for args in [
+        &["plugin-hook", "SessionStart"][..],
+        &["plugin-hook", "--if-unclaimed", "SessionStart"][..],
+        &["plugin-hook", "--if-unclaimed", "PermissionRequest"][..],
+    ] {
+        let out = fixture_command(root.path(), args)
+            .env("JL_WINDOWS_TEST_CLAIMED_EVENT", args.last().unwrap())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(!root.path().join(".codex").exists());
+    }
+    // A configuration failure in plugin mode must leave the Codex event unblocked.
+    let invalid_home = root.path().join("invalid");
+    fs::write(&invalid_home, b"not a profile directory").unwrap();
+    let out = fixture_command(
+        &invalid_home,
+        &["plugin-hook", "--if-unclaimed", "PermissionRequest"],
+    )
+    .output()
+    .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty());
 }
 #[test]
 fn runtime_process() {
