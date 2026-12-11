@@ -1,6 +1,6 @@
 # Jarvis Line roadmap
 
-## Planned after v1.0.0 for macOS and Windows
+## Planned after v1.1.0 for macOS and Windows
 
 ### Choose whether Codex subagents speak
 

@@ -15,6 +15,28 @@ fn plan(tts: &str) -> serde_json::Value {
     json!({"version":1,"tts":tts,"language":"English","agent_target":"codex","instruction_scope":"global","speak_mode":"final_only","start_runtime":false,"test_voice":false,"install_codex_hook":false})
 }
 #[test]
+fn maintenance_controls_round_trip_and_reject_unknown_options() {
+    let (temp, paths) = fixture();
+    let bin = temp.path().join("bin");
+    let options = json!({
+        "update_check_enabled": false, "update_check_interval_hours": 48,
+        "cleanup_enabled": true, "cleanup_interval_hours": 168
+    });
+    let mut packet = plan("system");
+    packet["maintenance"] = options.clone();
+    let (status, response) = setup::apply(&paths, &bin, Ok(packet.clone()));
+    assert_eq!(status, 0, "{response}");
+    assert_eq!(
+        setup::inspect(&paths, &bin, None).unwrap()["current"]["maintenance"],
+        options
+    );
+    let saved = paths.raw().unwrap().0;
+    packet["maintenance"]["command"] = "invalid".into();
+    let (status, _) = setup::apply(&paths, &bin, Ok(packet));
+    assert_ne!(status, 0);
+    assert_eq!(paths.raw().unwrap().0, saved);
+}
+#[test]
 fn inspect_and_rejected_apply_never_create_a_profile() {
     let (dir, p) = fixture();
     let bin = dir.path().join("bin");
@@ -112,6 +134,10 @@ fn desktop_inspect_reads_sparse_and_legacy_audio_settings() {
     let defaults = snapshot();
     assert_eq!(defaults["current"]["volume_percent"], 70);
     assert_eq!(defaults["current"]["final_chime_enabled"], true);
+    assert_eq!(defaults["current"]["speech_enabled"], true);
+    assert_eq!(defaults["current"]["quiet_hours"], "");
+    assert_eq!(defaults["current"]["max_spoken_chars"], 240);
+    assert_eq!(defaults["current"]["chime_volume_percent"], 100);
     assert_eq!(defaults["speech_enabled"], true);
     fs::create_dir_all(p.hooks()).unwrap();
     fs::write(p.legacy(), br#"{"volume":"0.375","line_language":"Turkish","speech_enabled":false,"final_chime_enabled":false}"#).unwrap();
@@ -203,6 +229,99 @@ fn desktop_apply_edits_volume_and_chime_in_one_config_write() {
 }
 
 #[test]
+fn desktop_speech_preferences_round_trip_independently_through_disk() {
+    let (dir, p) = fixture();
+    let bin = dir.path().join("bin");
+    let exe = dir.path().join("silent.exe");
+    fs::write(&exe, b"fixture; never executed").unwrap();
+    let original = json!({"tts":"command","command":[exe,"{text}"],"final_chime_volume":0.375,
+        "volume":0.875,"keep":{"custom":true}});
+    p.save(&original, None, false).unwrap();
+    let mut request = plan("command");
+    request["speech_enabled"] = false.into();
+    request["quiet_hours"] = "21:30-07:10".into();
+    request["max_spoken_chars"] = 205.into();
+    request["chime_volume_percent"] = 38.into();
+    let (code, result) = setup::apply(&p, &bin, Ok(request.clone()));
+    assert_eq!(code, 0, "{result}");
+    let cfg = p.raw().unwrap().0;
+    assert_eq!(cfg["speech_enabled"], false);
+    assert_eq!(cfg["speak_mode"], "final_only");
+    assert_eq!(cfg["quiet_hours"], "21:30-07:10");
+    assert_eq!(cfg["max_spoken_chars"], 205);
+    assert_eq!(cfg["final_chime_volume"], 0.375);
+    assert_eq!(cfg["volume"], 0.875);
+    assert_eq!(cfg["keep"], original["keep"]);
+    let current = &setup::inspect(&p, &bin, None).unwrap()["current"];
+    for key in [
+        "speech_enabled",
+        "quiet_hours",
+        "max_spoken_chars",
+        "chime_volume_percent",
+    ] {
+        assert_eq!(current[key], request[key]);
+    }
+    request["quiet_hours"] = "".into();
+    request["chime_volume_percent"] = 15.into();
+    request["speak_mode"] = "off".into();
+    request["speech_enabled"] = true.into();
+    let (code, result) = setup::apply(&p, &bin, Ok(request));
+    assert_eq!(code, 0, "{result}");
+    let cfg = p.raw().unwrap().0;
+    assert_eq!(cfg["speech_enabled"], true);
+    assert_eq!(cfg["speak_mode"], "off");
+    assert!(cfg["quiet_hours"].is_null());
+    assert_eq!(cfg["final_chime_volume"], 0.15);
+}
+
+#[test]
+fn advanced_edits_keep_existing_command_forms_and_store_reviewed_argv() {
+    let (dir, p) = fixture();
+    let bin = dir.path().join("bin");
+    let old = r#"previous tool --text "{text}""#;
+    p.save(
+        &json!({"tts":"system","command":old, "custom":42}),
+        None,
+        false,
+    )
+    .unwrap();
+    let mut request = plan("system");
+    request["command_editor"] = old.into();
+    request["max_queue_size"] = 12.into();
+    request["speak_without_prefix"] = true.into();
+    let apply = |request| setup::apply(&p, &bin, Ok(request));
+    let (code, result) = apply(request.clone());
+    assert_eq!(code, 0, "{result}");
+    assert_eq!(p.raw().unwrap().0["command"], old);
+    let before = fs::read(p.primary()).unwrap();
+    for invalid in ["tool {text}", r#"["relative.exe","{text}"]"#] {
+        request["command_editor"] = invalid.into();
+        let (code, result) = apply(request.clone());
+        assert_ne!(code, 0, "{result}");
+        assert_eq!(fs::read(p.primary()).unwrap(), before);
+    }
+    let exe = dir.path().join("custom voice.exe");
+    fs::write(&exe, b"fixture; never executed").unwrap();
+    let args = json!([exe, "{text_json}", "--literal", "$token; &"]);
+    request["tts"] = "command".into();
+    request["command_editor"] = args.to_string().into();
+    let (code, result) = apply(request.clone());
+    assert_eq!(code, 0, "{result}");
+    let cfg = p.raw().unwrap().0;
+    assert_eq!(cfg["command"], args);
+    assert_eq!(cfg["custom"], 42);
+    let current = &setup::inspect(&p, &bin, None).unwrap()["current"];
+    for key in ["max_queue_size", "speak_without_prefix", "command_editor"] {
+        assert_eq!(current[key], request[key]);
+    }
+    request["command_editor"] = "".into();
+    request["tts"] = "system".into();
+    let (code, result) = apply(request);
+    assert_eq!(code, 0, "{result}");
+    assert_eq!(p.raw().unwrap().0["command"], json!([]));
+}
+
+#[test]
 fn desktop_apply_rejects_invalid_audio_settings_before_writing() {
     let (dir, p) = fixture();
     for (key, value) in [
@@ -211,6 +330,14 @@ fn desktop_apply_rejects_invalid_audio_settings_before_writing() {
         ("volume_percent", json!(1.5)),
         ("volume_percent", json!(null)),
         ("final_chime_enabled", json!(0)),
+        ("chime_volume_percent", json!(101)),
+        ("speech_enabled", json!("yes")),
+        ("max_spoken_chars", json!(-1)),
+        ("quiet_hours", json!(false)),
+        ("quiet_hours", json!("23:00-09:60")),
+        ("max_queue_size", json!(0)),
+        ("speak_without_prefix", json!(1)),
+        ("command_editor", json!({})),
     ] {
         let mut request = plan("system");
         request[key] = value;

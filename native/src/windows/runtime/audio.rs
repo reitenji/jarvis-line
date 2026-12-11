@@ -1,5 +1,25 @@
 use super::*;
 type Guard<'a> = dyn Fn() -> io::Result<()> + 'a;
+
+#[derive(Debug)]
+enum SpeechError {
+    BeforePlayback(io::Error),
+    Terminal(io::Error),
+}
+type SpeechResult = Result<(), SpeechError>;
+
+impl From<io::Error> for SpeechError {
+    fn from(error: io::Error) -> Self {
+        Self::BeforePlayback(error)
+    }
+}
+impl From<SpeechError> for io::Error {
+    fn from(error: SpeechError) -> Self {
+        match error {
+            SpeechError::BeforePlayback(error) | SpeechError::Terminal(error) => error,
+        }
+    }
+}
 fn number(cfg: &Value, k: &str, d: f64) -> io::Result<f64> {
     let v = &cfg[k];
     if v.is_null() {
@@ -77,13 +97,19 @@ fn custom_command(cfg: &Value, key: &str, text: &str, path: &Path) -> io::Result
     }
     Ok(cmd)
 }
-fn child(mut cmd: Command, input: Option<&[u8]>, timeout: Duration, g: &Guard) -> io::Result<()> {
+fn child(
+    mut cmd: Command,
+    input: Option<&[u8]>,
+    timeout: Duration,
+    audible: bool,
+    g: &Guard,
+) -> SpeechResult {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000 | 0x4);
     } // CREATE_NO_WINDOW | CREATE_SUSPENDED
-    g()?;
+    g().map_err(SpeechError::Terminal)?;
     let mut proc = cmd
         .env_remove("JARVIS_LINE_INSTANCE")
         .stdin(if input.is_some() {
@@ -100,7 +126,15 @@ fn child(mut cmd: Command, input: Option<&[u8]>, timeout: Duration, g: &Guard) -
         Err(e) => {
             let _ = proc.kill();
             let _ = proc.wait();
-            return Err(e);
+            return Err(e.into());
+        }
+    };
+    // An audible process can already have played a prefix when any later error is observed.
+    let after_launch = |error| {
+        if audible {
+            SpeechError::Terminal(error)
+        } else {
+            SpeechError::BeforePlayback(error)
         }
     };
     thread::scope(|scope| {
@@ -110,19 +144,19 @@ fn child(mut cmd: Command, input: Option<&[u8]>, timeout: Duration, g: &Guard) -
         });
         let end = Instant::now() + timeout;
         let res = (|| loop {
-            if let Some(exit) = proc.try_wait()? {
+            if let Some(exit) = proc.try_wait().map_err(after_launch)? {
                 break if exit.success() {
                     Ok(())
                 } else {
-                    Err(io::Error::other("audio command failed"))
+                    Err(after_launch(io::Error::other("audio command failed")))
                 };
             }
-            g()?;
+            g().map_err(SpeechError::Terminal)?;
             if Instant::now() >= end {
-                return Err(io::Error::new(
+                return Err(after_launch(io::Error::new(
                     ErrorKind::TimedOut,
                     "audio command timed out",
-                ));
+                )));
             }
             thread::sleep(Duration::from_millis(40));
         })();
@@ -134,7 +168,9 @@ fn child(mut cmd: Command, input: Option<&[u8]>, timeout: Duration, g: &Guard) -
         }
         res?;
         if let Some(w) = writer {
-            w.join().map_err(|_| io::Error::other("input failed"))??
+            w.join()
+                .unwrap_or_else(|_| Err(io::Error::other("input failed")))
+                .map_err(after_launch)?
         }
         Ok(())
     })
@@ -196,8 +232,27 @@ fn child_job(child: &std::process::Child) -> io::Result<std::os::windows::io::Ow
     }
 }
 pub(super) fn speak(cfg: &Value, text: &str, g: &Guard) -> io::Result<()> {
-    let tts = cfg["tts"].as_str().unwrap_or("system").to_ascii_lowercase();
-    match tts.as_str() {
+    let tts = cfg["tts"]
+        .as_str()
+        .unwrap_or("system")
+        .trim()
+        .to_ascii_lowercase();
+    let fallback = cfg["fallback_tts"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    match speak_with(&tts, cfg, text, g) {
+        Err(SpeechError::BeforePlayback(_)) if !fallback.is_empty() && fallback != tts => {
+            speak_with(&fallback, cfg, text, g)
+        }
+        result => result,
+    }
+    .map_err(Into::into)
+}
+fn speak_with(backend: &str, cfg: &Value, text: &str, g: &Guard) -> SpeechResult {
+    g().map_err(SpeechError::Terminal)?;
+    match backend {
         "command" => {
             if cfg["command_mode"] == "file" {
                 let wav = tempfile::Builder::new()
@@ -208,9 +263,10 @@ pub(super) fn speak(cfg: &Value, text: &str, g: &Guard) -> io::Result<()> {
                     custom_command(cfg, "command", text, &wav)?,
                     None,
                     timeout(cfg)?,
+                    false,
                     g,
                 )?;
-                g()?;
+                g().map_err(SpeechError::Terminal)?;
                 if cfg["player"].is_null() {
                     let mut bytes = Vec::new();
                     read_file(&wav)?.take(MAX + 1).read_to_end(&mut bytes)?;
@@ -220,6 +276,7 @@ pub(super) fn speak(cfg: &Value, text: &str, g: &Guard) -> io::Result<()> {
                         custom_command(cfg, "player", text, &wav)?,
                         None,
                         timeout(cfg)?,
+                        true,
                         g,
                     )
                 }
@@ -228,6 +285,7 @@ pub(super) fn speak(cfg: &Value, text: &str, g: &Guard) -> io::Result<()> {
                     custom_command(cfg, "command", text, Path::new(""))?,
                     None,
                     timeout(cfg)?,
+                    true,
                     g,
                 )
             }
@@ -236,16 +294,18 @@ pub(super) fn speak(cfg: &Value, text: &str, g: &Guard) -> io::Result<()> {
         "piper" | "kokoro" => {
             let volume = number(cfg, "volume", 0.7)?;
             if !(0.0..=1.0).contains(&volume) {
-                return Err(invalid("invalid volume"));
+                return Err(SpeechError::Terminal(invalid("invalid volume")));
             }
             if volume == 0. {
                 return Ok(());
             }
-            let wav = jarvis_line_native::voices::synthesize_wav(cfg, text)
+            let mut selected = cfg.clone();
+            selected["tts"] = backend.into();
+            let wav = jarvis_line_native::voices::synthesize_wav(&selected, text)
                 .map_err(|_| io::Error::other("offline synthesis failed"))?;
             play_bytes(&wav, g)
         }
-        _ => Err(invalid("unsupported Windows speech provider")),
+        _ => Err(invalid("unsupported Windows speech provider").into()),
     }
 }
 pub(super) fn chime(cfg: &Value, g: &Guard) -> io::Result<()> {
@@ -260,17 +320,17 @@ pub(super) fn chime(cfg: &Value, g: &Guard) -> io::Result<()> {
     if len == 0 {
         return Err(invalid("could not render chime"));
     }
-    play_bytes(&bytes[..len], g)
+    play_bytes(&bytes[..len], g).map_err(Into::into)
 }
-fn play_bytes(bytes: &[u8], g: &Guard) -> io::Result<()> {
+fn play_bytes(bytes: &[u8], g: &Guard) -> SpeechResult {
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.args(["native-play", "--stdin"]);
     pipe_wav(cmd, bytes, g)
 }
-fn pipe_wav(cmd: Command, bytes: &[u8], g: &Guard) -> io::Result<()> {
-    g()?;
+fn pipe_wav(cmd: Command, bytes: &[u8], g: &Guard) -> SpeechResult {
+    g().map_err(SpeechError::Terminal)?;
     validate_wav(bytes)?;
-    child(cmd, Some(bytes), Duration::from_secs(65), g)
+    child(cmd, Some(bytes), Duration::from_secs(65), true, g)
 }
 fn validate_wav(bytes: &[u8]) -> io::Result<()> {
     if !(44..=16 * 1024 * 1024).contains(&bytes.len())
@@ -332,7 +392,7 @@ pub(super) fn native_play() -> io::Result<()> {
     Err(io::Error::other("wave playback unavailable"))
 }
 #[cfg(windows)]
-fn system(cfg: &Value, text: &str, g: &Guard) -> io::Result<()> {
+fn system(cfg: &Value, text: &str, g: &Guard) -> SpeechResult {
     use std::os::windows::ffi::OsStringExt;
     #[link(name = "kernel32")]
     extern "system" {
@@ -341,7 +401,7 @@ fn system(cfg: &Value, text: &str, g: &Guard) -> io::Result<()> {
     let rate = number(cfg, "system_rate", 0.)?;
     let vol = number(cfg, "volume", 0.7)?;
     if !(-10.0..=10.).contains(&rate) || !(0.0..=1.0).contains(&vol) {
-        return Err(invalid("invalid Windows voice rate or volume"));
+        return Err(invalid("invalid Windows voice rate or volume").into());
     }
     if vol == 0. {
         return Ok(());
@@ -349,7 +409,7 @@ fn system(cfg: &Value, text: &str, g: &Guard) -> io::Result<()> {
     let mut dir = vec![0u16; 32768];
     let n = unsafe { GetSystemDirectoryW(dir.as_mut_ptr(), dir.len() as u32) } as usize;
     if n == 0 || n >= dir.len() {
-        return Err(io::Error::other("cannot locate Windows PowerShell"));
+        return Err(io::Error::other("cannot locate Windows PowerShell").into());
     }
     let mut cmd = Command::new(
         PathBuf::from(OsString::from_wide(&dir[..n]))
@@ -369,11 +429,11 @@ fn system(cfg: &Value, text: &str, g: &Guard) -> io::Result<()> {
     .env("JL_VOLUME", ((vol * 100.) as u32).to_string())
     .env("JL_RATE", (rate as i32).to_string())
     .env("JL_VOICE", cfg["system_voice"].as_str().unwrap_or(""));
-    child(cmd, Some(text.as_bytes()), Duration::from_secs(60), g)
+    child(cmd, Some(text.as_bytes()), Duration::from_secs(60), true, g)
 }
 #[cfg(not(windows))]
-fn system(_: &Value, _: &str, _: &Guard) -> io::Result<()> {
-    Err(io::Error::other("Windows voice unavailable"))
+fn system(_: &Value, _: &str, _: &Guard) -> SpeechResult {
+    Err(io::Error::other("Windows voice unavailable").into())
 }
 pub(super) fn rss() -> u64 {
     #[cfg(windows)]

@@ -15,11 +15,16 @@ mod hooks;
 mod io;
 #[path = "windows/management/models.rs"]
 mod models;
+mod plugin;
 pub(crate) mod runtime;
 #[path = "windows/management/setup.rs"]
 mod setup;
 #[path = "windows/management/store.rs"]
 mod store;
+#[path = "windows/management/uninstall_data.rs"]
+mod uninstall_data;
+#[path = "windows/management/voice_preferences.rs"]
+mod voice_preferences;
 use serde_json::Value;
 use std::{
     ffi::OsString,
@@ -36,8 +41,8 @@ pub fn patch_config(v: &Value) -> Result<(), String> {
     crate::update_settings::validate_edit(v)?;
     store::Paths::load()?.save(v, None, false).map(|_| ())
 }
-pub fn registered_hook(bin_dir: &Path, event: &str) -> Result<bool, String> {
-    hooks::registered(&store::Paths::load()?, bin_dir, event)
+pub fn plugin_event_unclaimed(event: &str) -> Result<bool, String> {
+    plugin::unclaimed(event)
 }
 pub fn run(args: &[OsString], bin_dir: &Path) -> Option<ExitCode> {
     if let Some(code) = auxiliary::run(args) {

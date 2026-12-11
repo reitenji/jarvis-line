@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.0 - 2026-12-12
+
+- The Mac DMG, Windows installer and Windows portable ZIP include the same local Codex plugin marketplace. Both desktop apps can copy an installation command for their own package. On Windows, the plugin forwards session starts and permission requests to the local Jarvis runtime and defers to existing Jarvis hook registrations.
+- The Windows Setup Assistant reviews the voice, speech behavior, Codex instructions and optional startup actions before applying them.
+- Windows Speech settings now include independent speech enablement, quiet hours, spoken length and completion-chime volume. Advanced settings include the queue size, prefix-free speech and an executable chooser for custom TTS arguments. Codex integrations have their own settings page.
+- Windows Voice settings can select a fallback, adjust the system voice or Kokoro, and review, install or remove managed downloads. The worker can try a fallback when synthesis fails before playback.
+- Windows now shows release-check results, delivery history, queue recovery and a storage cleanup estimate in Settings. Update and cleanup intervals are configurable.
+- Windows can start directly in the notification area with `JarvisLine.exe --tray`.
+- The Windows setup, voice and reliability dialogs now leave room for the bottom row of buttons. The progress message clears when you finish reviewing diagnostics or storage.
+
 ## 1.0.0 - 2026-12-11
 
 - macOS and Windows now share a release number and download page. The Apple silicon DMG, Windows packages and Linux CLI archives include native runtime 1.0.0.

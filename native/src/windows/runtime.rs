@@ -331,6 +331,30 @@ fn reserved(st: &Store, s: &Value, k: &str) -> io::Result<bool> {
                     ))),
     }
 }
+pub fn data_in_use(hooks: &Path) -> io::Result<bool> {
+    let state = read_json(&hooks.join(STATE))?.unwrap_or(Value::Null);
+    Ok([WATCH, AUDIO].iter().any(|key| live(&state[*key])))
+}
+pub fn idle_data_lock(hooks: &Path) -> io::Result<Vec<File>> {
+    let state_lock = lock(&hooks.join(".jarvis_line.lock"), Duration::from_secs(5))?;
+    if data_in_use(hooks)? {
+        return Err(io::Error::other(
+            "Stop listening and wait for playback to finish first.",
+        ));
+    }
+    let mut held = vec![state_lock];
+    for name in [
+        ".jarvis_line_watcher.owner",
+        ".jarvis_line_worker.owner",
+        ".jarvis_line_audio.lock",
+    ] {
+        let path = hooks.join(name);
+        if path.try_exists()? {
+            held.push(lock(&path, Duration::ZERO)?);
+        }
+    }
+    Ok(held)
+}
 pub fn status() -> io::Result<Value> {
     let st = Store::open(launcher)?;
     let _l = st.lock()?;
@@ -905,6 +929,7 @@ pub fn test_speech(cfg: &Value, text: &str) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 fn drain(st: &Store, id: &str) -> io::Result<()> {
+    let mut startup = true;
     let mut recent = jobs::Recent::new();
     let mut last = Instant::now();
     let mut next = last;
@@ -941,6 +966,7 @@ fn drain(st: &Store, id: &str) -> io::Result<()> {
             (job, before)
         };
         if let Some(j) = job {
+            startup = false;
             let res = play(st, Some(id), &j, None);
             let name = match res.as_ref().err().map(|e| e.to_string()).as_deref() {
                 None => "completed",
@@ -957,6 +983,18 @@ fn drain(st: &Store, id: &str) -> io::Result<()> {
             next = last;
         } else if over_rss || idle > 0. && last.elapsed().as_secs_f64() >= idle {
             return Ok(());
+        } else if std::mem::take(&mut startup) {
+            let cfg = st.config()?;
+            if cfg["tts"] == "kokoro" && cfg["speech_enabled"] != false && cfg["warm_tts"] != false
+            {
+                // The synthesizer caches its session in this worker. Warm PCM stays in memory.
+                let phrase = cfg["warm_tts_text"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("Ready.");
+                let _ = jarvis_line_native::voices::synthesize_wav(&cfg, phrase);
+                next = Instant::now();
+            }
         } else {
             loop {
                 thread::sleep(POLL);
@@ -982,6 +1020,17 @@ pub(super) fn dispatch(args: &[OsString], bin: &Path, driver: Driver) -> Option<
             ExitCode::FAILURE
         });
     }
+    let plugin_event = match a.as_slice() {
+        ["plugin-hook", e] | ["plugin-hook", "--if-unclaimed", e]
+            if matches!(*e, "SessionStart" | "PermissionRequest") =>
+        {
+            Some(*e)
+        }
+        _ => None,
+    };
+    if plugin_event.is_some_and(|e| !super::plugin_event_unclaimed(e).unwrap_or(false)) {
+        return Some(ExitCode::SUCCESS);
+    }
     let mode = match a.as_slice() {
         ["start"]
         | ["start", "--test"]
@@ -997,7 +1046,8 @@ pub(super) fn dispatch(args: &[OsString], bin: &Path, driver: Driver) -> Option<
         | ["watcher", "--watch-sessions", "--read-existing"]
         | ["watcher", "--watch-file", _]
         | ["watcher", "--watch-file", _, "--read-existing"] => "watch",
-        ["plugin-hook", e] if matches!(*e, "SessionStart" | "PermissionRequest") => "hook",
+        _ if plugin_event == Some("SessionStart") => "launch",
+        _ if plugin_event == Some("PermissionRequest") => "permission",
         ["notify"] | ["notify", _] | ["watcher", "--notify"] | ["watcher", "--notify", _] => {
             "notify"
         }
@@ -1008,18 +1058,6 @@ pub(super) fn dispatch(args: &[OsString], bin: &Path, driver: Driver) -> Option<
     };
     let res = (|| -> io::Result<()> {
         let st = Store::open(driver)?;
-        let mode = if mode == "hook" {
-            if super::registered_hook(bin, a[1]).unwrap_or(true) {
-                return Ok(());
-            }
-            if a[1] == "SessionStart" {
-                "launch"
-            } else {
-                "permission"
-            }
-        } else {
-            mode
-        };
         match mode {
             "start" | "restart" => {
                 if mode == "restart" {
@@ -1097,6 +1135,7 @@ pub(super) fn dispatch(args: &[OsString], bin: &Path, driver: Driver) -> Option<
     })();
     Some(match res {
         Ok(()) => ExitCode::SUCCESS,
+        Err(_) if plugin_event.is_some() => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("Windows runtime: {}", e.kind());
             ExitCode::from(if e.kind() == ErrorKind::InvalidInput {

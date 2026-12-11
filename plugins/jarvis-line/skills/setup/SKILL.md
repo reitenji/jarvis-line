@@ -3,15 +3,14 @@ name: jarvis-line-setup
 description: Help a user connect the Jarvis Line Codex plugin to an installed local speech runtime and review hook ownership.
 ---
 
-Ask whether the user already uses the macOS app or a separately installed CLI.
-The plugin installs neither. For macOS, use a complete Jarvis Line.app in
+Identify the user's platform and installed Jarvis Line runtime. For macOS, use a complete Jarvis Line.app in
 `/Applications`, open its Setup Assistant, select speech and agent instructions,
 and leave **Install or refresh the bundled Codex hook** unchecked for plugin-only
 setup. For an external POSIX CLI, the Codex process must inherit
 `JARVIS_LINE_PLUGIN_CLI` set to the trusted absolute path to its actual
 `bin/jarvis-line` inside the complete native distribution, not a wrapper or
 an old standalone launcher. Existing hook owners can keep their own hooks.
-Windows users should continue with the existing CLI setup; plugin hooks are inert.
+Windows plugin support requires Jarvis Line 1.1.0 or later. The plugin finds the per-user MSI installation automatically. For a portable build, set `JARVIS_LINE_PLUGIN_CLI` to the full path of its `bin\jarvis-line.exe` in the environment that launches Codex. For a new plugin-only setup, leave direct hooks off in the Setup Assistant and skip **Settings → Codex → Connect Codex**.
 
 Ask the user to open `/hooks` (desktop: Settings > Hooks). Keep one active owner
 for each of SessionStart and PermissionRequest. If managed, custom or project
