@@ -96,6 +96,7 @@ dependencies = [
  "native-windows-gui",
  "serde",
  "serde_json",
+ "winapi",
 ]
 
 [[package]]

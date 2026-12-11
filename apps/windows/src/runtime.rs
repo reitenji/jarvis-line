@@ -45,8 +45,15 @@ pub struct Watcher {
 #[derive(Deserialize)]
 pub struct Status {
     pub watcher: Watcher,
+    pub audio_worker: AudioWorker,
     pub queue_jobs: u64,
     pub codex_hook_installed: bool,
+}
+
+#[derive(Deserialize)]
+pub struct AudioWorker {
+    pub running: bool,
+    pub idle_ok: bool,
 }
 
 pub struct Snapshot {

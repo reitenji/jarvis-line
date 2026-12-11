@@ -73,6 +73,14 @@ pub fn choices(p: &Picker, rows: Vec<Choice>, id: &str) {
     p.set_selection(selected);
 }
 
+use crate::runtime::Snapshot;
+use crate::theme::{
+    self, ButtonKind, Page, Palette, BADGE, BG, CARD, CYAN, GOLD, HEADER, MUTED, TEXT,
+};
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
 pub struct View {
     pub window: Window,
     pub notice: nwg::Notice,
@@ -89,59 +97,90 @@ pub struct View {
     pub status: Label,
     pub connected: Label,
     pub message: Label,
-    _labels: Vec<Label>,
-    _fonts: [Font; 2],
-    _logo: nwg::ImageFrame,
+    current_voice: Label,
+    current_mode: Label,
+    watcher: Label,
+    worker: Label,
+    queue: Label,
+    title: Label,
+    title_icon: Label,
+    page: Rc<Cell<Page>>,
+    nav: Vec<(Page, Button)>,
+    locale: Locale,
+    labels: Vec<(Option<Page>, Label)>,
+    _fonts: Vec<Font>,
     _icon: nwg::Icon,
+    handlers: Vec<nwg::RawEventHandler>,
 }
 
-fn font(size: u32, weight: u32) -> Result<Font, NwgError> {
+impl Drop for View {
+    fn drop(&mut self) {
+        for handler in self.handlers.drain(..) {
+            let _ = nwg::unbind_raw_event_handler(&handler);
+        }
+    }
+}
+fn font(family: &str, size: u32, weight: u32) -> Result<Font, NwgError> {
     let mut f = Font::default();
     Font::builder()
-        .family("Segoe UI")
-        .size(size)
+        .family(family)
+        .size_absolute(size)
         .weight(weight)
         .build(&mut f)?;
     Ok(f)
 }
-fn label(w: &Window, text: &str, rect: [i32; 4], font: Option<&Font>) -> Result<Label, NwgError> {
-    let mut l = Label::default();
-    let [x, y, width, height] = rect;
-    Label::builder()
+fn label(w: &Window, value: &str, r: [i32; 4], font: &Font) -> Result<Label, NwgError> {
+    let [x, y, width, height] = r;
+    let mut control = Label::default();
+    nwg::Label::builder()
         .parent(w)
         .position((x, y))
         .size((width, height))
-        .text(text)
-        .font(font)
+        .font(Some(font))
+        .text(value)
         .v_align(nwg::VTextAlign::Top)
-        .build(&mut l)?;
-    Ok(l)
+        .build(&mut control)?;
+    Ok(control)
 }
-fn button(w: &Window, text: &str, x: i32, y: i32, width: i32) -> Result<Button, NwgError> {
-    let mut b = Button::default();
+fn button(w: &Window, value: &str, r: [i32; 4], font: &Font) -> Result<Button, NwgError> {
+    let [x, y, width, height] = r;
+    let mut control = Button::default();
     Button::builder()
         .parent(w)
-        .text(text)
+        .text(value)
+        .font(Some(font))
         .position((x, y))
-        .size((width, 34))
-        .build(&mut b)?;
-    Ok(b)
+        .size((width, height))
+        .build(&mut control)?;
+    theme::owner_draw(&control);
+    Ok(control)
 }
 fn picker(w: &Window, y: i32) -> Result<Picker, NwgError> {
-    let mut p = Picker::default();
+    let mut control = Picker::default();
     Picker::builder()
         .parent(w)
-        .position((24, y))
-        .size((300, 180))
-        .build(&mut p)?;
-    Ok(p)
+        .position((502, y))
+        .size((370, 205))
+        .build(&mut control)?;
+    Ok(control)
 }
+const PAGES: [(Page, &str, &str, char); 4] = [
+    (Page::General, "General", "Genel", '\u{e713}'),
+    (Page::Speech, "Speech", "Bildirimler", '\u{e8bd}'),
+    (Page::Voice, "Voice", "Ses", '\u{e720}'),
+    (Page::Codex, "Codex", "Codex", '\u{e943}'),
+];
 
 impl View {
     pub fn new(l: Locale) -> Result<Self, NwgError> {
-        Font::set_global_default(Some(font(10, 400)?));
-        let title = font(21, 600)?;
-        let heading = font(13, 600)?;
+        Font::set_global_default(Some(font("Segoe UI", 20, 400)?));
+        let body = font("Segoe UI", 19, 400)?;
+        let strong = font("Segoe UI", 20, 600)?;
+        let heading = font("Segoe UI", 28, 650)?;
+        let page_title = font("Segoe UI", 32, 650)?;
+        let detail = font("Segoe UI", 17, 400)?;
+        let icons = font("Segoe MDL2 Assets", 21, 400)?;
+        let page = Rc::new(Cell::new(Page::General));
         let resources = nwg::EmbedResource::load(None)?;
         let icon = resources
             .icon(1, Some((48, 48)))
@@ -149,95 +188,257 @@ impl View {
         let mut window = Window::default();
         Window::builder()
             .title("Jarvis Line")
-            .size((670, 472))
+            .size((920, 586))
             .center(true)
             .icon(Some(&icon))
             .flags(nwg::WindowFlags::WINDOW | nwg::WindowFlags::MINIMIZE_BOX)
             .build(&mut window)?;
         let w = &window;
-        let mut logo = nwg::ImageFrame::default();
-        nwg::ImageFrame::builder()
-            .parent(w)
-            .position((22, 18))
-            .size((48, 48))
-            .icon(Some(&icon))
-            .build(&mut logo)?;
-        let mut labels = vec![label(w, "Jarvis Line", [84, 12, 345, 39], Some(&title))?];
-        let status = label(w, "…", [85, 51, 385, 26], None)?;
-        let runtime = button(w, l.t("Start listening", "Takibi başlat"), 478, 23, 168)?;
-        labels.push(label(
-            w,
-            l.t("Voice & notifications", "Ses ve bildirimler"),
-            [24, 94, 310, 30],
-            Some(&heading),
-        )?);
-        labels.push(label(
-            w,
+        let mut palette = Palette {
+            page: Rc::clone(&page),
+            labels: HashMap::new(),
+            buttons: HashMap::new(),
+            glyph_font: icons.handle,
+        };
+        let mut labels = Vec::new();
+        let mut new_label = |s: &str, r: [i32; 4], f: &Font, fg, bg| -> Result<Label, NwgError> {
+            let item = label(w, s, r, f)?;
+            palette.labels.insert(item.handle.hwnd().unwrap(), (fg, bg));
+            Ok(item)
+        };
+        let mut add =
+            |pg: Option<Page>, s: &str, r: [i32; 4], f: &Font, fg, bg| -> Result<(), NwgError> {
+                labels.push((pg, new_label(s, r, f, fg, bg)?));
+                Ok(())
+            };
+        add(
+            None,
+            "Jarvis Line",
+            [98, 12, 340, 38],
+            &heading,
+            TEXT,
+            HEADER,
+        )?;
+        add(
+            None,
+            l.t("Windows desktop", "Windows masaüstü"),
+            [99, 52, 375, 25],
+            &detail,
+            MUTED,
+            HEADER,
+        )?;
+        let g = Some(Page::General);
+        let sp = Some(Page::Speech);
+        let vo = Some(Page::Voice);
+        let co = Some(Page::Codex);
+        add(
+            g,
+            l.t("Watcher", "Oturum takibi"),
+            [262, 312, 150, 29],
+            &body,
+            MUTED,
+            CARD,
+        )?;
+        add(
+            g,
+            l.t("Audio worker", "Ses işleyicisi"),
+            [262, 357, 163, 29],
+            &body,
+            MUTED,
+            CARD,
+        )?;
+        add(
+            g,
+            l.t("Queue", "Kuyruk"),
+            [262, 402, 155, 29],
+            &body,
+            MUTED,
+            CARD,
+        )?;
+        add(
+            sp,
+            l.t("Notifications", "Bildirimler"),
+            [236, 173, 450, 30],
+            &strong,
+            GOLD,
+            BG,
+        )?;
+        add(
+            sp,
+            l.t("Speak updates", "Bildirimleri seslendir"),
+            [236, 228, 256, 35],
+            &strong,
+            TEXT,
+            BG,
+        )?;
+        add(
+            sp,
+            l.t("Attention alerts", "Dikkat uyarıları"),
+            [236, 306, 252, 33],
+            &strong,
+            TEXT,
+            BG,
+        )?;
+        add(
+            sp,
+            l.t(
+                "Speak questions and permission requests.",
+                "Soruları ve izin isteklerini seslendir.",
+            ),
+            [236, 348, 633, 28],
+            &body,
+            MUTED,
+            BG,
+        )?;
+        add(
+            vo,
+            l.t("Engine", "Ses motoru"),
+            [236, 173, 400, 30],
+            &strong,
+            GOLD,
+            BG,
+        )?;
+        add(
+            vo,
+            l.t("Backend", "Ses motoru"),
+            [236, 228, 252, 36],
+            &strong,
+            TEXT,
+            BG,
+        )?;
+        add(
+            vo,
             l.t("Spoken language", "Bildirim dili"),
-            [24, 140, 300, 20],
-            None,
-        )?);
-        let language = picker(w, 161)?;
-        labels.push(label(
-            w,
-            l.t("Voice", "Ses motoru"),
-            [24, 199, 300, 20],
-            None,
-        )?);
-        let voice = picker(w, 220)?;
-        labels.push(label(
-            w,
-            l.t("Speak updates", "Seslendirilecek bildirimler"),
-            [24, 258, 300, 20],
-            None,
-        )?);
-        let mode = picker(w, 279)?;
+            [236, 298, 252, 36],
+            &strong,
+            TEXT,
+            BG,
+        )?;
+        add(
+            vo,
+            l.t("Preview", "Ön dinleme"),
+            [236, 376, 292, 32],
+            &strong,
+            GOLD,
+            BG,
+        )?;
+        add(
+            vo,
+            l.t("Voice test", "Ses denemesi"),
+            [236, 433, 292, 36],
+            &strong,
+            TEXT,
+            BG,
+        )?;
+        add(
+            co,
+            l.t("Integration", "Bağlantı"),
+            [236, 173, 350, 30],
+            &strong,
+            GOLD,
+            BG,
+        )?;
+        add(
+            co,
+            l.t(
+                "Review and trust the registered hooks in Codex.",
+                "Kayıtlı kancaları Codex’te inceleyip onayla.",
+            ),
+            [236, 266, 640, 36],
+            &body,
+            MUTED,
+            BG,
+        )?;
+        add(co, "AGENTS.md", [236, 338, 240, 32], &strong, TEXT, BG)?;
+        add(
+            co,
+            l.t(
+                "Paste the instructions into AGENTS.md and open a new Codex session.",
+                "Talimatı AGENTS.md dosyana ekle ve yeni bir Codex oturumu aç.",
+            ),
+            [236, 425, 640, 65],
+            &body,
+            MUTED,
+            BG,
+        )?;
+        let title = new_label("", [280, 110, 575, 53], &page_title, TEXT, BG)?;
+        let title_icon = new_label("", [238, 122, 35, 32], &icons, CYAN, BG)?;
+        let status = new_label("…", [623, 33, 149, 25], &detail, MUTED, BADGE)?;
+        let message = new_label("", [24, 527, 665, 54], &detail, MUTED, BG)?;
+        let current_voice = new_label("…", [262, 190, 385, 42], &heading, TEXT, CARD)?;
+        let current_mode = new_label("", [262, 237, 411, 30], &body, MUTED, CARD)?;
+        let watcher = new_label("…", [437, 312, 205, 31], &strong, TEXT, CARD)?;
+        let worker = new_label("…", [437, 357, 205, 31], &strong, TEXT, CARD)?;
+        let queue = new_label("…", [437, 402, 205, 31], &strong, TEXT, CARD)?;
+        let connected = new_label("…", [236, 225, 337, 36], &strong, TEXT, BG)?;
+        let mut make_button = |s: &str, r: [i32; 4], kind| -> Result<Button, NwgError> {
+            let item = button(w, s, r, &strong)?;
+            palette.buttons.insert(item.handle.hwnd().unwrap(), kind);
+            Ok(item)
+        };
+        let mut nav = Vec::new();
+        for (i, (pg, en, tr, glyph)) in PAGES.iter().enumerate() {
+            nav.push((
+                *pg,
+                make_button(
+                    l.t(en, tr),
+                    [11, 114 + (i as i32) * 55, 181, 46],
+                    ButtonKind::Nav(*pg, *glyph),
+                )?,
+            ));
+        }
+        let refresh = make_button(
+            l.t("Refresh", "Yenile"),
+            [792, 22, 108, 44],
+            ButtonKind::Header,
+        )?;
+        let runtime = make_button(
+            l.t("Start listening", "Takibi başlat"),
+            [659, 349, 201, 45],
+            ButtonKind::Action,
+        )?;
+        let hook = make_button(
+            l.t("Connect Codex", "Codex’i bağla"),
+            [635, 217, 237, 46],
+            ButtonKind::Action,
+        )?;
+        let copy = make_button(
+            l.t("Copy instructions", "Talimatı kopyala"),
+            [635, 328, 237, 46],
+            ButtonKind::Action,
+        )?;
+        let save = make_button(
+            l.t("Save settings", "Ayarları kaydet"),
+            [693, 523, 192, 45],
+            ButtonKind::Primary,
+        )?;
+        let test = make_button(
+            l.t("Test voice", "Sesi dene"),
+            [682, 203, 178, 45],
+            ButtonKind::Primary,
+        )?;
+        let language = picker(w, 295)?;
+        let voice = picker(w, 225)?;
+        let mode = picker(w, 225)?;
         let mut attention = nwg::CheckBox::default();
         nwg::CheckBox::builder()
             .parent(w)
-            .position((24, 319))
-            .size((302, 25))
-            .text(l.t(
-                "Announce questions and permission requests",
-                "Soruları ve izin isteklerini seslendir",
-            ))
+            .position((502, 302))
+            .size((287, 38))
+            .text(l.t("Enable alerts", "Uyarıları aç"))
             .build(&mut attention)?;
-        let save = button(w, l.t("Save settings", "Ayarları kaydet"), 24, 360, 144)?;
-        let test = button(w, l.t("Test voice", "Sesi dene"), 178, 360, 146)?;
-        labels.push(label(w, "Codex", [363, 94, 270, 30], Some(&heading))?);
-        let connected = label(w, "…", [363, 140, 280, 22], None)?;
-        labels.push(label(
-            w,
-            l.t(
-                "Register the hooks, then review and trust them in Codex.",
-                "Bağlantıyı kurduktan sonra Codex’te kancaları inceleyip onayla.",
-            ),
-            [363, 168, 280, 49],
-            None,
-        )?);
-        let hook = button(w, l.t("Connect Codex", "Codex’i bağla"), 363, 220, 194)?;
-        labels.push(label(w, "AGENTS.md", [363, 274, 245, 23], Some(&heading))?);
-        labels.push(label(
-            w,
-            l.t(
-                "Paste the instructions into your AGENTS.md and start a new Codex session.",
-                "Talimatı AGENTS.md dosyana ekle ve yeni bir Codex oturumu aç.",
-            ),
-            [363, 309, 280, 48],
-            None,
-        )?);
-        let copy = button(
-            w,
-            l.t("Copy instructions", "Talimatı kopyala"),
-            363,
-            360,
-            194,
-        )?;
-        let message = label(w, "", [24, 423, 490, 46], None)?;
-        let refresh = button(w, l.t("Refresh", "Yenile"), 540, 417, 106)?;
+        palette
+            .labels
+            .insert(attention.handle.hwnd().unwrap(), (TEXT, BG));
         let mut notice = nwg::Notice::default();
         nwg::Notice::builder().parent(w).build(&mut notice)?;
-        Ok(Self {
+        let handlers = vec![
+            theme::bind(w, palette)?,
+            theme::style_picker(&language)?,
+            theme::style_picker(&voice)?,
+            theme::style_picker(&mode)?,
+        ];
+        let ui = Self {
             window,
             notice,
             language,
@@ -253,10 +454,101 @@ impl View {
             status,
             connected,
             message,
-            _labels: labels,
-            _fonts: [title, heading],
-            _logo: logo,
+            current_voice,
+            current_mode,
+            watcher,
+            worker,
+            queue,
+            title,
+            title_icon,
+            page,
+            nav,
+            locale: l,
+            labels,
+            _fonts: vec![body, strong, heading, page_title, detail, icons],
             _icon: icon,
-        })
+            handlers,
+        };
+        ui.show(Page::General);
+        Ok(ui)
+    }
+    pub fn navigate(&self, h: nwg::ControlHandle) -> bool {
+        if let Some((page, _)) = self.nav.iter().find(|(_, b)| b.handle == h) {
+            self.show(*page);
+            true
+        } else {
+            false
+        }
+    }
+    fn show(&self, page: Page) {
+        self.page.set(page);
+        let (_, en, tr, glyph) = PAGES.iter().find(|(p, ..)| *p == page).unwrap();
+        self.title.set_text(self.locale.t(en, tr));
+        self.title_icon.set_text(&glyph.to_string());
+        for (pg, item) in &self.labels {
+            item.set_visible(pg.is_none() || *pg == Some(page));
+        }
+        let general = page == Page::General;
+        let voice = page == Page::Voice;
+        let speech = page == Page::Speech;
+        let codex = page == Page::Codex;
+        for label in [
+            &self.current_voice,
+            &self.current_mode,
+            &self.watcher,
+            &self.worker,
+            &self.queue,
+        ] {
+            label.set_visible(general);
+        }
+        self.runtime.set_visible(general);
+        self.hook.set_visible(codex);
+        self.copy.set_visible(codex);
+        self.connected.set_visible(codex);
+        self.language.set_visible(voice);
+        self.voice.set_visible(voice);
+        self.mode.set_visible(speech);
+        self.attention.set_visible(speech);
+        self.save.set_visible(voice || speech);
+        self.test.set_visible(general || voice);
+        if voice {
+            self.test.set_position(694, 422);
+        } else {
+            self.test.set_position(682, 203);
+        }
+        theme::repaint(&self.window);
+    }
+    pub fn update_overview(&self, s: &Snapshot, l: Locale) {
+        if s.inspect.config_exists {
+            self.current_voice
+                .set_text(&l.label(&s.inspect.current.tts));
+            self.current_mode.set_text(&format!(
+                "{}  ·  {}",
+                l.label(&s.inspect.current.line_language),
+                l.label(&s.inspect.current.speak_mode)
+            ));
+        } else {
+            self.current_voice
+                .set_text(l.t("Set up your voice", "Sesini ayarla"));
+            self.current_mode.set_text(l.t(
+                "Choose a backend in Voice.",
+                "Ses sekmesinden bir motor seç.",
+            ));
+        }
+        let stopped = l.t("Stopped", "Kapalı");
+        let running = l.t("Running", "Çalışıyor");
+        self.watcher.set_text(if s.status.watcher.ok {
+            running
+        } else {
+            stopped
+        });
+        self.worker.set_text(if s.status.audio_worker.running {
+            running
+        } else if s.status.audio_worker.idle_ok {
+            l.t("Idle", "Beklemede")
+        } else {
+            stopped
+        });
+        self.queue.set_text(&s.status.queue_jobs.to_string());
     }
 }

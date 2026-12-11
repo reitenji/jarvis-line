@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod runtime;
+mod theme;
 mod view;
 
 use native_windows_gui as nwg;
@@ -225,12 +226,8 @@ impl App {
         } else {
             self.line("Listening stopped", "Oturum takibi kapalı")
         };
-        self.ui.status.set_text(&format!(
-            "{}  ·  {} {}",
-            status,
-            self.line("Queued", "Kuyrukta"),
-            s.status.queue_jobs
-        ));
+        self.ui.status.set_text(status);
+        self.ui.update_overview(&s, self.lang);
         self.ui.runtime.set_text(if running {
             self.line("Stop listening", "Takibi durdur")
         } else {
@@ -396,6 +393,9 @@ impl App {
     fn event(&self, evt: nwg::Event, data: nwg::EventData, h: nwg::ControlHandle) {
         use nwg::Event::*;
         let u = &self.ui;
+        if evt == OnButtonClick && u.navigate(h) {
+            return;
+        }
         match evt {
             OnWindowClose if h == u.window => {
                 if self.busy.get() {
