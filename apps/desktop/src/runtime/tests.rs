@@ -1,6 +1,51 @@
 use super::*;
 use settings::{changes, make_plan, normalize, patch, voice_request};
 
+/// Run against an extracted preview to detect drift between the bundled CLI
+/// and the data the UI expects. Only issue read-only commands.
+#[test]
+#[ignore = "set JARVIS_DESKTOP_TEST_CLI to the packaged runtime"]
+fn packaged_runtime_reports_desktop_state() {
+    let exe = PathBuf::from(std::env::var_os("JARVIS_DESKTOP_TEST_CLI").expect("packaged CLI"));
+    assert!(exe.is_absolute() && exe.is_file());
+    let cli = Runtime(exe);
+    for _ in 0..2 {
+        let report = cli.execute(Action::Inspect).expect("read desktop status");
+        assert!(report["runtime_version"].is_string());
+        assert!(report["current"]["line_language"].is_string());
+        assert!(report["current"]["volume_percent"].is_number());
+        assert!(report["status"]["queue_jobs"].is_number());
+        assert!(
+            report["backend_options"]
+                .as_array()
+                .is_some_and(|arr| { arr.iter().any(|item| item["id"] == "piper") })
+        );
+    }
+    let voices = cli
+        .execute(Action::VoiceOptions)
+        .expect("read voice settings");
+    assert!(voices["values"].is_object());
+    let status = cli.execute(Action::Diagnostics).expect("read diagnostics");
+    assert!(status["deliveries"].is_array());
+    let files = cli
+        .execute(Action::Storage(false))
+        .expect("inspect storage");
+    assert!(files["eligible_files"].is_number());
+    let script = cli
+        .execute(Action::PluginSetup)
+        .expect("locate marketplace");
+    assert!(
+        script
+            .as_str()
+            .unwrap()
+            .contains("codex plugin marketplace add")
+    );
+    let text = cli
+        .execute(Action::Instructions("English".into()))
+        .expect("read instructions");
+    assert!(text.as_str().unwrap().contains("Jarvis line:"));
+}
+
 fn draft() -> Value {
     json!({
         "line_language":"English","tts":"system","speak_mode":"final_only",

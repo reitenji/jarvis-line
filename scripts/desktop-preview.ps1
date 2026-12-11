@@ -85,6 +85,7 @@ if ($IsWindows) {
     }
     if (!(Test-Path -LiteralPath "$unpacked/.jarvis-line-native-plugin-hook")) { throw 'Missing plugin marker' }
     cargo run --locked --manifest-path $verify -- portable-cli $archive
+    $env:JARVIS_DESKTOP_TEST_CLI = "$unpacked/bin/jarvis-line.exe"
 } else {
     codesign --force --sign - $app
     /usr/bin/ditto -c -k --keepParent $app $archive
@@ -98,9 +99,11 @@ if ($IsWindows) {
         codesign --verify --strict $file
     }
     cargo run --locked --manifest-path $verify -- desktop-marketplace "$runtime/codex-plugin"
-    cargo run --locked --manifest-path $verify -- macos-setup "$runtime/bin/jarvis-line"
+    cargo run --locked --manifest-path $verify -- macos-setup "$runtime/bin/jarvis-line" --preview
     cargo run --locked --manifest-path $verify -- bundled-sessions "$runtime/bin/jarvis-line"
+    $env:JARVIS_DESKTOP_TEST_CLI = "$runtime/bin/jarvis-line"
 }
+cargo test @flags --bin JarvisLine packaged_runtime_reports_desktop_state -- --ignored
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
 "$hash  $name.zip" | Set-Content -LiteralPath "$archive.sha256" -Encoding ascii
 Write-Host "Verified $name.zip"

@@ -2528,6 +2528,7 @@ name = "jarvis-line-gpui"
 version = "1.2.0-dev.1"
 dependencies = [
  "async-channel",
+ "embed-resource",
  "gpui",
  "gpui_platform",
  "objc2 0.6.5",

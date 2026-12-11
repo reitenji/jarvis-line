@@ -8,8 +8,14 @@ Use the Mac app's compact left navigation, quiet dark surfaces, grouped controls
 
 ## Implementation and checks
 
-- [ ] Drive both platforms through the bundled Rust CLI in `apps/desktop/src/runtime.rs`. Test command selection, preservation of settings and explicit consent.
+- [x] Drive both platforms through the bundled Rust CLI in `apps/desktop/src/runtime.rs`. Test command selection, preservation of settings and explicit consent.
 - [ ] Isolate platform events in `apps/desktop/src/shell.rs`. Verify launch, notification icon, quick panel, Settings, close, reopen and quit.
 - [ ] Build the GPUI views under `apps/desktop/src/ui`. Exercise navigation, drafts, review screens, failures, update checks, accessibility and small windows.
 - [ ] Test both native targets in the preview workflow. Check executable layout, licenses, plugin resources and the two voice libraries. Keep preview archives separate from public release assets.
 - [ ] Before replacing either stable app, verify the native menu, installed and portable upgrades, uninstall, accessibility and audio on real hardware. Record open differences in the desktop README.
+
+## Preview checks
+
+The Windows renderer produced all seven settings pages, Setup Assistant, review and the quick panel in an isolated desktop. Two renders of the same fixtures matched byte for byte after the view refactor. The read-only runtime check exercised inspection twice, voice options, diagnostics, storage, plugin location and English instructions against a packaged Windows CLI.
+
+The preview has its own macOS bundle identifier. The macOS package test expects the stable uninstaller to refuse this identity and verifies the configuration, hooks and instructions remain unchanged. Stable builds continue to exercise a successful uninstall.

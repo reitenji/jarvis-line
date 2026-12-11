@@ -1,6 +1,10 @@
 use super::*;
 
 pub fn verify(home: &Home) -> Result<()> {
+    verify_bundle(home, false)
+}
+
+pub fn verify_bundle(home: &Home, preview: bool) -> Result<()> {
     let support = home.account.join("Library/Application Support/Jarvis Line");
     for sub in "setup init voice install uninstall start stop restart status queue config tts kokoro piper instructions emit logs trace cleanup diagnostics doctor support-report migrate-config update".split_whitespace(){
         home.run(&[sub,"--help"],None)?;
@@ -59,6 +63,7 @@ pub fn verify(home: &Home) -> Result<()> {
         "unexpected system setup: {inspect}"
     );
     println!("macos_clean_home_setup_ok");
+    let mut watcher_started = false;
     if [
         "/Applications/Codex.app/Contents/Resources/codex",
         "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
@@ -104,6 +109,7 @@ pub fn verify(home: &Home) -> Result<()> {
             let _ = home.run(&["stop"], None);
         }
         result?;
+        watcher_started = true;
         println!("macos_codex_connection_ok");
     }
     fs::create_dir_all(&codex)?;
@@ -121,6 +127,28 @@ pub fn verify(home: &Home) -> Result<()> {
         .context("invalid SessionStart")?
         .push(foreign.clone());
     fs::write(&hook, serde_json::to_vec(&prior)?)?;
+    if preview {
+        let previous_config = fs::read(&config)?;
+        let previous_hooks = fs::read(&hook)?;
+        let (ok, out, _) = home.call(&["voice", "uninstall-app", "--yes", "--json"], None)?;
+        let reply: Value = serde_json::from_str(&out)?;
+        ensure!(
+            !ok && reply["ok"] == false
+                && reply["detail"] == "Run Uninstall from the signed macOS app.",
+            "preview must refuse stable app removal"
+        );
+        ensure!(
+            fs::read(&config)? == previous_config
+                && fs::read(&hook)? == previous_hooks
+                && fs::read_to_string(&instructions)? == "My instructions\n",
+            "preview removal attempt changed the account"
+        );
+        if watcher_started {
+            home.run(&["stop"], None)?;
+        }
+        println!("macos_preview_keeps_stable_installation_ok");
+        return Ok(());
+    }
     ensure!(
         home.json(&["voice", "uninstall-app", "--yes", "--json"], None)?["ok"] == true,
         "uninstall failed"

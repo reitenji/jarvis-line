@@ -143,12 +143,12 @@ impl Runtime {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("Could not start the speech runtime. {e}"))?;
-        if let Some(bytes) = bytes {
-            if let Err(e) = child.stdin.take().unwrap().write_all(&bytes) {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("Could not send the settings. {e}"));
-            }
+        if let Some(bytes) = bytes
+            && let Err(e) = child.stdin.take().unwrap().write_all(&bytes)
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("Could not send the settings. {e}"));
         }
         let output = child.wait_with_output().map_err(|e| e.to_string())?;
         let code = output.status.code().unwrap_or(-1);
