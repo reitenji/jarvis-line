@@ -1,4 +1,6 @@
-use crate::theme::{pixel, Page};
+use crate::theme::{
+    pixel, Page, FOOTER_TOP, HEADER_HEIGHT, VOICE_TEST_X, VOICE_TEST_Y, WINDOW_HEIGHT, WINDOW_WIDTH,
+};
 use crate::view::Locale;
 use native_windows_gui as nwg;
 use std::{cell::Cell, mem, ptr, rc::Rc};
@@ -7,7 +9,7 @@ use winapi::um::{shellapi::*, winuser::*};
 
 const TRAY: u32 = WM_APP + 34;
 const LAYOUT: u32 = WM_APP + 35;
-const OPEN_WINDOW: u32 = WM_APP + 36;
+pub const OPEN_WINDOW: u32 = WM_APP + 36;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -47,9 +49,9 @@ pub fn activate_existing() -> bool {
 }
 
 pub fn offset(x: i32, y: i32, dpi: u32, dx: i32, dy: i32) -> (i32, i32) {
-    if y < pixel(88, dpi) {
+    if y < pixel(HEADER_HEIGHT, dpi) {
         (if x >= pixel(480, dpi) { dx } else { 0 }, 0)
-    } else if y >= pixel(510, dpi) {
+    } else if y >= pixel(FOOTER_TOP, dpi) {
         (if x >= pixel(600, dpi) { dx } else { 0 }, dy)
     } else {
         (
@@ -239,11 +241,15 @@ pub fn bind(
                 Some(0)
             }
             TRAY => {
-                if matches!(
-                    (lp as u32) & 0xffff,
-                    NIN_SELECT | NIN_KEYSELECT | WM_CONTEXTMENU
-                ) && !menu_open.replace(true)
-                {
+                let event = (lp as u32) & 0xffff;
+                if matches!(event, NIN_SELECT | NIN_KEYSELECT) {
+                    PostMessageW(
+                        hwnd,
+                        crate::panel::TOGGLE,
+                        (event == NIN_KEYSELECT) as usize,
+                        0,
+                    );
+                } else if event == WM_CONTEXTMENU && !menu_open.replace(true) {
                     let command = tray_menu(hwnd, runtime, test, locale);
                     menu_open.set(false);
                     match command {
@@ -307,7 +313,7 @@ pub fn bind(
                     }
                 }
                 ScreenToClient(hwnd, &mut pt);
-                if pt.y >= 0 && pt.y < pixel(88, GetDpiForWindow(hwnd)) {
+                if pt.y >= 0 && pt.y < pixel(HEADER_HEIGHT, GetDpiForWindow(hwnd)) {
                     Some(HTCAPTION as isize)
                 } else {
                     None
@@ -321,11 +327,11 @@ pub fn bind(
                 let mut client: RECT = mem::zeroed();
                 GetClientRect(hwnd, &mut client);
                 let dpi = GetDpiForWindow(hwnd).max(96);
-                let dx = client.right - pixel(920, dpi);
-                let dy = client.bottom - pixel(586, dpi);
+                let dx = client.right - pixel(WINDOW_WIDTH, dpi);
+                let dy = client.bottom - pixel(WINDOW_HEIGHT, dpi);
                 for &(child, pos) in &children {
                     let (x, y) = if child == test && page.get() == Page::Voice {
-                        (pixel(694, dpi), pixel(422, dpi))
+                        (pixel(VOICE_TEST_X, dpi), pixel(VOICE_TEST_Y, dpi))
                     } else {
                         (pos.x, pos.y)
                     };

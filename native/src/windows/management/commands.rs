@@ -47,6 +47,20 @@ pub fn backend(p: &Paths, bin: &Path, id: &str, c: &Value) -> R<()> {
 }
 pub fn health(p: &Paths, bin: &Path) -> R<Value> {
     let cfg = p.effective()?;
+    let mut v = runtime_status(p, bin, &cfg)?;
+    for (id, k) in [
+        ("piper", "piper"),
+        ("kokoro", "kokoro"),
+        ("system", "system_tts"),
+        ("command", "command_tts"),
+        ("macos", "macos_say"),
+    ] {
+        let res = backend(p, bin, id, &cfg);
+        v[k] = json!({"ok":res.is_ok(),"detail":res.err().unwrap_or("Ready".into())});
+    }
+    Ok(v)
+}
+pub(super) fn runtime_status(p: &Paths, bin: &Path, cfg: &Value) -> R<Value> {
     let d = p.hooks();
     let state = if io::source(&d.join(".jarvis_line_state.json"))?.is_some() {
         runtime::status().map_err(|e| e.to_string())?
@@ -72,18 +86,9 @@ pub fn health(p: &Paths, bin: &Path) -> R<Value> {
     let exe = bin.join("jarvis-line.exe").is_file();
     let installed = hooks::registered(p, bin, "SessionStart")?
         && hooks::registered(p, bin, "PermissionRequest")?;
-    let mut v = json!({"config":p.raw()?.1.is_some(),"hooks_json":io::source(&p.codex().join("hooks.json"))?.is_some(),"codex_hook_installed":installed,"watcher_script":exe,"audio_worker_script":exe,"watcher":{"ok":watcher.as_u64().is_some_and(|n|n>0),"pid":watcher},"audio_worker":{"ok":running||idle,"running":running,"idle_ok":idle,"pid":audio},"queue":queue.is_some(),"queue_jobs":jobs,"latest_cache":io::source(&d.join("jarvis_line_latest_messages.json"))?.is_some(),"selected_tts":cfg["tts"],"warnings":[]});
-    for (id, k) in [
-        ("piper", "piper"),
-        ("kokoro", "kokoro"),
-        ("system", "system_tts"),
-        ("command", "command_tts"),
-        ("macos", "macos_say"),
-    ] {
-        let res = backend(p, bin, id, &cfg);
-        v[k] = json!({"ok":res.is_ok(),"detail":res.err().unwrap_or("Ready".into())});
-    }
-    Ok(v)
+    Ok(
+        json!({"config":p.raw()?.1.is_some(),"hooks_json":io::source(&p.codex().join("hooks.json"))?.is_some(),"codex_hook_installed":installed,"watcher_script":exe,"audio_worker_script":exe,"watcher":{"ok":watcher.as_u64().is_some_and(|n|n>0),"pid":watcher},"audio_worker":{"ok":running||idle,"running":running,"idle_ok":idle,"pid":audio},"queue":queue.is_some(),"queue_jobs":jobs,"latest_cache":io::source(&d.join("jarvis_line_latest_messages.json"))?.is_some(),"selected_tts":cfg["tts"],"warnings":[]}),
+    )
 }
 fn input() -> R<Value> {
     let mut bytes = Vec::new();
@@ -225,17 +230,27 @@ fn tts(p: &Paths, bin: &Path, id: &str, options: &[&str], from_install: bool) ->
     println!("Selected TTS: {id}");
     Ok(0)
 }
-fn parse_lang<'a>(a: &'a [&str]) -> R<Option<&'a str>> {
+fn inspect(p: &Paths, bin: &Path, a: &[&str]) -> R<Value> {
     let mut i = a.iter();
     let mut lang = None;
+    let mut with_status = false;
+    let mut known_catalog = None;
     while let Some(s) = i.next() {
         match *s {
             "--json" => (),
             "--language" => lang = Some(*i.next().ok_or("missing language")?),
+            "--with-status" => with_status = true,
+            "--known-catalog" => known_catalog = Some(*i.next().ok_or("missing catalog revision")?),
             _ => return Err("Unknown setup inspect option".into()),
         }
     }
-    Ok(lang)
+    if with_status {
+        setup::desktop(p, bin, lang, known_catalog)
+    } else if known_catalog.is_some() {
+        Err("--known-catalog requires --with-status".into())
+    } else {
+        setup::inspect(p, bin, lang)
+    }
 }
 fn capabilities(p: &Paths, id: Option<&str>) -> R<u8> {
     let data = p.data();
@@ -261,7 +276,7 @@ fn capabilities(p: &Paths, id: Option<&str>) -> R<u8> {
 }
 pub(super) fn execute(p: &Paths, bin: &Path, a: &[&str]) -> R<u8> {
     match a{
-        ["setup","inspect",flags @ ..]=>match parse_lang(flags).and_then(|l|setup::inspect(p,bin,l)){Ok(v)=>print(v),Err(e)=>{println!("{}",json!({"version":1,"ok":false,"error":e}));Ok(2)}},
+        ["setup","inspect",flags @ ..]=>match inspect(p,bin,flags){Ok(v)=>print(v),Err(e)=>{println!("{}",json!({"version":1,"ok":false,"error":e}));Ok(2)}},
         ["setup","apply",flags @ ..] if flags.iter().all(|f|matches!(*f,"--stdin"|"--json"|"--managed"))=>{
             if !flags.contains(&"--stdin") || !flags.contains(&"--json"){println!("{}",json!({"version":1,"ok":false,"error":"setup apply requires --stdin --json"}));return Ok(2)}
             let (n,v)=setup::apply(p,bin,input());println!("{v}");Ok(n)}

@@ -14,6 +14,11 @@ use std::{
     process::{Command, Stdio},
 };
 const MARK: &str = ".jarvis-line-owned.json";
+const DEPENDENCIES: [&str; 3] = [
+    "lib/onnxruntime.dll",
+    "lib/libespeak-ng.dll",
+    "share/espeak-ng-data/phondata",
+];
 fn voice(id: &str) -> R<&'static Voice> {
     VOICES
         .iter()
@@ -92,16 +97,52 @@ fn selected(p: &Paths, v: &Voice, cfg: &Value) -> Vec<PathBuf> {
 pub fn ready(p: &Paths, bin: &Path, id: &str, cfg: &Value) -> R<()> {
     let v = voice(id)?;
     let rt = bin.parent().ok_or("Cannot locate native runtime")?;
-    for n in [
-        "lib/onnxruntime.dll",
-        "lib/libespeak-ng.dll",
-        "share/espeak-ng-data/phondata",
-    ] {
+    for n in DEPENDENCIES {
         if !rt.join(n).is_file() {
             return Err(format!("Missing bundled native voice dependency: {n}"));
         }
     }
     pair(&selected(p, v, cfg), v)
+}
+
+/// Invalidate the UI's availability display without re-reading unchanged model weights.
+/// Installation, setup and playback still perform their normal verification.
+pub(super) fn catalog_revision(p: &Paths, bin: &Path, cfg: &Value, language: &str) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    use std::os::windows::fs::MetadataExt;
+    let mut revision = DefaultHasher::new();
+    language.hash(&mut revision);
+    for key in ["line_language", "tts", "command"] {
+        cfg[key].to_string().hash(&mut revision);
+    }
+    for voice in &VOICES {
+        for path in selected(p, voice, cfg) {
+            path.hash(&mut revision);
+            let metadata = io::source(&path)
+                .ok()
+                .flatten()
+                .and_then(|f| f.metadata().ok());
+            metadata
+                .map(|m| (m.len(), m.creation_time(), m.last_write_time()))
+                .hash(&mut revision);
+        }
+    }
+    if let Some(rt) = bin.parent() {
+        for dependency in DEPENDENCIES {
+            rt.join(dependency).is_file().hash(&mut revision);
+        }
+    }
+    if let Some(exe) = cfg["command"][0]
+        .as_str()
+        .map(Path::new)
+        .filter(|p| p.is_absolute())
+    {
+        exe.is_file().hash(&mut revision);
+    }
+    io::system_dir()
+        .is_ok_and(|p| p.join("WindowsPowerShell/v1.0/powershell.exe").is_file())
+        .hash(&mut revision);
+    format!("{:016x}", revision.finish())
 }
 pub fn selection(p: &Paths, bin: &Path, id: &str, cfg: &Value, installed: bool) -> R<Value> {
     let v = voice(id)?;

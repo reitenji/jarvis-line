@@ -6,13 +6,13 @@ For portable use, extract the entire x64 ZIP and open **JarvisLine.exe**. Keep i
 
 An installation can add a UTF-8 `desktop.json` next to `JarvisLine.exe`. For example, `{"ui_language":"en","first_run_piper":true}` opens the English interface and offers to install the English Piper voice when there are no saved speech settings. Accepting the model license downloads and verifies the voice and starts listening. The manager reuses saved settings on later launches. Use `"tr"` for Turkish controls.
 
-1. In **Voice**, choose the backend and spoken language. Select **Save settings**, then **Test voice**. Windows voice uses your installed default speech voice. Piper and Kokoro offer guided English model downloads after you accept the model license. Use **Speech** to choose which updates to hear.
-2. In **Codex**, select **Connect Codex**. Review and trust the registered hooks in Codex. Select **Copy instructions**, paste the block into your project or global `AGENTS.md`, and open a new Codex session.
-3. In **General**, select **Start listening** and give Codex a short task. This page shows the saved voice, watcher, worker and queue. **Refresh** reloads the saved settings and runtime status. Closing the manager leaves the running watcher available for future sessions. Use **Stop listening** to stop it and **Disconnect Codex** to remove this installation’s hooks.
+1. In **Voice**, select a backend, adjust the volume and apply your changes. Play a voice test to hear the result. Piper and Kokoro offer English model downloads after license approval. Use **Speech** to choose which updates to hear and whether to play a completion chime. Refreshing the status preserves your pending edits.
+2. In **Advanced**, select **Connect Codex**. Review the two Jarvis hooks in Codex. Select **Copy instructions**, paste the block into your project or global `AGENTS.md`, and open a new Codex session.
+3. Open the quick panel from the notification area, start listening and give Codex a short task. **Reliability** shows the watcher, audio worker, queue and most recent delivery. Use **Stop** to stop listening and **Disconnect Codex** to remove this installation’s hooks.
 
 Hooks reference the absolute installation path. Disconnect and stop listening before moving the folder. Reconnect from the new location.
 
-The yellow button in the upper right hides the window in the Windows notification area. One click on the tray icon opens a menu with Open Jarvis Line, listening controls, a voice test and Quit manager. The icon is also available while the window is open. Green toggles maximized size. Red closes the window to the tray. Use Quit manager in the tray menu to exit the desktop manager.
+Left-click the icon beside the clock to open the quick panel. It shows the active voice, listening status, queue and attention alerts. Select **Settings** to open the full window. Right-click the icon for the Windows shortcut menu. The yellow and red window buttons hide Settings in the tray. Green toggles maximized size. **Quit manager** exits the desktop manager.
 
 ## Build
 

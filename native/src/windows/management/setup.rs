@@ -8,7 +8,33 @@ use super::{
 use serde_json::{json, Value};
 use std::{ffi::OsString, path::Path};
 
+fn volume_percent(v: &Value) -> Option<u64> {
+    v.as_f64()
+        .or_else(|| v.as_str()?.parse().ok())
+        .filter(|n| (0.0..=1.0).contains(n))
+        .map(|n| (n * 100.).round() as u64)
+}
+
 pub fn inspect(p: &Paths, bin: &Path, lang: Option<&str>) -> R<Value> {
+    inspection(p, bin, lang, false, None)
+}
+
+pub(super) fn desktop(
+    p: &Paths,
+    bin: &Path,
+    lang: Option<&str>,
+    known_catalog: Option<&str>,
+) -> R<Value> {
+    inspection(p, bin, lang, true, known_catalog)
+}
+
+fn inspection(
+    p: &Paths,
+    bin: &Path,
+    lang: Option<&str>,
+    with_status: bool,
+    known_catalog: Option<&str>,
+) -> R<Value> {
     let (cfg, path) = p.raw()?;
     let current = cfg["line_language"]
         .as_str()
@@ -18,6 +44,43 @@ pub fn inspect(p: &Paths, bin: &Path, lang: Option<&str>) -> R<Value> {
         .transpose()?
         .or_else(|| current.clone())
         .unwrap_or("English".into());
+    let data = p.data();
+    let defaults = &data["contract"]["defaults"];
+    let default_backend = if path.is_some() {
+        defaults["tts"].as_str().unwrap()
+    } else {
+        "system"
+    };
+    let current = json!({
+        "tts": cfg["tts"].as_str().filter(|s| contract::BACKENDS.contains(s)).unwrap_or(default_backend),
+        "line_language": current.as_deref().unwrap_or(if path.is_some() { "English" } else { &lang }),
+        "speak_mode": cfg["speak_mode"].as_str().filter(|s| contract::MODES.contains(s)).unwrap_or("final_only"),
+        "attention_enabled": cfg["attention_enabled"] == true,
+        "volume_percent": volume_percent(&cfg["volume"]).or_else(|| volume_percent(&defaults["volume"])),
+        "final_chime_enabled": cfg["final_chime_enabled"] != false,
+    });
+    let mut report = json!({
+        "version": 1, "current": current, "language": lang,
+        "speech_enabled": cfg["speech_enabled"] != false,
+        "ui_options": data["contract"]["ui_options"],
+        "needs_setup": path.is_none(), "config_exists": path.is_some(),
+    });
+    if with_status {
+        let mut status = super::commands::runtime_status(p, bin, &cfg)?;
+        if let Some(last) = super::diagnostics::trace(p)
+            .ok()
+            .and_then(|rows| rows.into_iter().next())
+        {
+            status["last_delivery"] = json!({"phase": last["phase"], "state": last["state"]});
+        }
+        report["status"] = status;
+        let catalog = models::catalog_revision(p, bin, &cfg, &lang);
+        let unchanged = known_catalog == Some(&catalog);
+        report["catalog"] = catalog.into();
+        if unchanged {
+            return Ok(report);
+        }
+    }
     let en = lang == "English";
     let mut choices = vec![];
     let mut env =
@@ -41,9 +104,9 @@ pub fn inspect(p: &Paths, bin: &Path, lang: Option<&str>) -> R<Value> {
         env[format!("{key}_detail")] = detail.clone().into();
         choices.push(json!({"id":id,"label":label,"available":available,"ready":ready,"recommended":recommend,"requires_install":asset&&en&&!ready,"detail":if asset&&!en{"Verified local models support English only."}else{&detail}}));
     }
-    Ok(
-        json!({"version":1,"environment":env,"current":{"tts":cfg["tts"].as_str().filter(|s|contract::BACKENDS.contains(s)).unwrap_or("system"),"line_language":current.as_ref().unwrap_or(&lang),"speak_mode":cfg["speak_mode"].as_str().filter(|s|contract::MODES.contains(s)).unwrap_or("final_only"),"attention_enabled":cfg["attention_enabled"]==true},"language":lang,"backend_options":choices,"ui_options":p.data()["contract"]["ui_options"],"needs_setup":path.is_none(),"config_exists":path.is_some()}),
-    )
+    report["environment"] = env;
+    report["backend_options"] = choices.into();
+    Ok(report)
 }
 fn guidance(bin: &Path, plan: &Value) -> R<Value> {
     let target = plan["agent_target"].as_str().unwrap();
@@ -92,9 +155,22 @@ fn perform(p: &Paths, bin: &Path, plan: &Value, steps: &mut Vec<Value>) -> R<()>
     }
     cfg["tts"] = id.into();
     cfg["line_language"] = plan["language"].clone();
+    let playback_edit =
+        plan.get("volume_percent").is_some() || plan.get("final_chime_enabled").is_some();
+    if !playback_edit || cfg["speak_mode"] != plan["speak_mode"] || plan["speak_mode"] == "off" {
+        cfg["speech_enabled"] = (plan["speak_mode"] != "off").into();
+    }
     cfg["speak_mode"] = plan["speak_mode"].clone();
-    cfg["speech_enabled"] = (plan["speak_mode"] != "off").into();
     cfg["attention_enabled"] = plan["attention_enabled"].clone();
+    if let Some(percent) = plan["volume_percent"].as_u64() {
+        // A whole-percent UI must not round a more precise saved value on unrelated edits.
+        if volume_percent(&cfg["volume"]) != Some(percent) {
+            cfg["volume"] = (percent as f64 / 100.).into();
+        }
+    }
+    if let Some(enabled) = plan["final_chime_enabled"].as_bool() {
+        cfg["final_chime_enabled"] = enabled.into();
+    }
     if install {
         step(
             steps,
