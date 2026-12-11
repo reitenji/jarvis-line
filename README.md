@@ -6,7 +6,7 @@ Hear when Codex finishes a task or needs your input. Jarvis Line speaks a short 
 
 > “The Windows build is ready. All six desktop tests passed.”
 
-**[Download for Windows x64](https://github.com/reitenji/jarvis-line/releases/download/windows-v1.0.0/JarvisLine-Windows-x64-Setup.msi)** · [Portable ZIP](https://github.com/reitenji/jarvis-line/releases/download/windows-v1.0.0/JarvisLine-windows-x86_64.zip) · [Download for Mac (Apple silicon)](https://github.com/reitenji/jarvis-line/releases/download/v0.1.2/JarvisLine-macOS.dmg)
+**[Download for Mac (Apple silicon)](https://github.com/reitenji/jarvis-line/releases/download/v0.1.2/JarvisLine-macOS.dmg)** · [Windows desktop preview](apps/windows/README.md) · [Release roadmap](ROADMAP.md)
 
 ## A voice that fits your workflow
 
@@ -29,7 +29,7 @@ On Windows, click the icon beside the clock to test your voice, see what’s que
 
 | Platform | Release | Guide |
 | --- | --- | --- |
-| Windows x64 | [Desktop 1.0.0 · MSI and portable ZIP](https://github.com/reitenji/jarvis-line/releases/tag/windows-v1.0.0) | [Windows setup and tray controls](apps/windows/README.md) |
+| Windows x64 | Desktop 1.0.0 in testing · MSI and portable ZIP | [Windows setup and tray controls](apps/windows/README.md) |
 | macOS on Apple silicon | [v0.1.2 · ad-hoc-signed preview DMG and checksum](https://github.com/reitenji/jarvis-line/releases/tag/v0.1.2) | [Mac setup, signing and upgrades](apps/macos/JarvisLine/README.md) |
 | Linux x64 or ARM64 | [v0.1.2 · native CLI preview](https://github.com/reitenji/jarvis-line/releases/tag/v0.1.2) | [CLI reference](docs/COMMANDS.md) · [Platform support](docs/SUPPORT-MATRIX.md#platforms) |
 

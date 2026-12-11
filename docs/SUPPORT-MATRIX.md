@@ -1,11 +1,11 @@
 # Support Matrix
 
-The Windows x64 desktop app has reached 1.0.0. The macOS app, Linux CLI,
+The Windows x64 desktop app is in testing for 1.0.0. The macOS app, Linux CLI,
 voice backends and agent integrations have their own support levels listed below.
 
 ## Status Definitions
 
-- **Released** identifies a feature included and tested in a published platform release.
+- **Release candidate** identifies a feature tested in a build awaiting publication.
 - **Validated beta**: exercised in CI and in real local use; still subject to
   pre-1.0 change.
 - **Preview**: implemented and kept buildable, but real-world platform or
@@ -17,7 +17,7 @@ voice backends and agent integrations have their own support levels listed below
 
 Windows users can install the per-user MSI or extract the portable ZIP.
 Both include Desktop 1.0.0 and the 0.1.2 native runtime.
-[Windows release](https://github.com/reitenji/jarvis-line/releases/tag/windows-v1.0.0) · [Windows setup](../apps/windows/README.md)
+[Desktop release roadmap](../ROADMAP.md) · [Windows setup](../apps/windows/README.md)
 
 The v0.1.2 release contains the Apple silicon DMG, Linux x64/ARM64 archives,
 the earlier Windows CLI archive and SHA-256 checksums.
@@ -30,7 +30,7 @@ the earlier Windows CLI archive and SHA-256 checksums.
 | macOS manager app | Preview | Swift tests and DMG smoke checks run in CI; the public DMG is ad-hoc signed and not notarized |
 | Windows x64 CLI, watcher, and queue | Included in Windows Desktop 1.0.0 | Both Windows packages include the native runtime. Automated tests exercise queue delivery and watcher recovery. The package check uses a disposable Windows account. |
 | Windows system TTS | Preview | PowerShell integration is implemented, but playback is not exercised in CI and still needs real-device reports |
-| Windows x64 desktop manager | Released | The Rust/Win32 app includes speech settings, runtime controls and Codex hook setup. The quick panel, native right-click menu and close-to-tray behavior have been exercised on Windows. |
+| Windows x64 desktop manager | Release candidate | The Rust/Win32 app includes speech settings, runtime controls and Codex hook setup. The quick panel, native right-click menu and close-to-tray behavior have been exercised on Windows. |
 | Linux x86-64 and arm64 CLI, watcher, and queue | Preview | Native Linux (glibc) archives include inference and phonemization; headless delivery checks do not certify the host audio stack. Other Linux distributions require separate validation. |
 | Linux system TTS | Preview | Supports `spd-say`, `espeak-ng`, or `espeak`; playback is not exercised in CI, and availability/voice quality depend on the host |
 
@@ -48,7 +48,7 @@ the earlier Windows CLI archive and SHA-256 checksums.
 | Backend | Status | Notes |
 |---|---|---|
 | Kokoro ONNX English defaults | Validated beta on macOS | Model files are downloaded separately and can be verified against pinned official metadata |
-| Piper English guided voice | Released on Windows x64, Preview on macOS | The Windows app offers the English model during first setup after license approval. The Mac downloads the optional model separately from the DMG. Other languages require a matching voice. |
+| Piper English guided voice | Release candidate on Windows x64, Preview on macOS | The Windows app offers the English model during first setup after license approval. The Mac downloads the optional model separately from the DMG. Other languages require a matching voice. |
 | Platform system TTS | Validated beta on macOS; Preview on Windows/Linux | Voice selection and quality are controlled by the operating system |
 | macOS `say` preset | Validated beta | Intended for users who want explicit `say` voice/rate controls |
 | Custom command/API wrapper | Protocol | Command execution is tested; provider behavior, privacy, credentials, and output formats remain the user's responsibility |
