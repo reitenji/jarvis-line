@@ -193,33 +193,6 @@ fn prune(p: &Paths) -> R<bool> {
     .map_err(|e| e.to_string())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-
-    #[test]
-    fn diagnostics_reports_final_delivery_and_queue_phase_from_windows_jobs() {
-        let temp = tempfile::tempdir().unwrap();
-        let p = Paths {
-            home: temp.path().join("profile"),
-            local: temp.path().join("local"),
-        };
-        fs::create_dir_all(p.hooks()).unwrap();
-        let trace = json!({"message_id":"example","event":"completed","phase":"final_answer","ts_ms":42,"text":"private content"});
-        fs::write(p.hooks().join("jarvis_line_trace.jsonl"), trace.to_string()).unwrap();
-        fs::write(
-            p.hooks().join(QUEUE),
-            json!({"jobs":[{"phase":"final_answer","enqueued_ts_ms":now()}]}).to_string(),
-        )
-        .unwrap();
-        let report = snapshot(&p, temp.path()).unwrap();
-        assert_eq!(report["deliveries"][0]["phase"], "final");
-        assert_eq!(report["deliveries"][0]["state"], "completed");
-        assert!(report["deliveries"][0].get("text").is_none());
-        assert_eq!(report["queue"]["phase_counts"]["final"], 1);
-    }
-}
 pub fn run(p: &Paths, bin: &Path, a: &[&str]) -> R<u8> {
     let args: Vec<_> = a.iter().copied().filter(|s| *s != "--json").collect();
     match args.as_slice() {
@@ -266,5 +239,33 @@ pub fn run(p: &Paths, bin: &Path, a: &[&str]) -> R<u8> {
             Ok(if ok { 0 } else { 1 })
         }
         _ => Err("Expected diagnostics snapshot or recover".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn diagnostics_reports_final_delivery_and_queue_phase_from_windows_jobs() {
+        let temp = tempfile::tempdir().unwrap();
+        let p = Paths {
+            home: temp.path().join("profile"),
+            local: temp.path().join("local"),
+        };
+        fs::create_dir_all(p.hooks()).unwrap();
+        let trace = json!({"message_id":"example","event":"completed","phase":"final_answer","ts_ms":42,"text":"private content"});
+        fs::write(p.hooks().join("jarvis_line_trace.jsonl"), trace.to_string()).unwrap();
+        fs::write(
+            p.hooks().join(QUEUE),
+            json!({"jobs":[{"phase":"final_answer","enqueued_ts_ms":now()}]}).to_string(),
+        )
+        .unwrap();
+        let report = snapshot(&p, temp.path()).unwrap();
+        assert_eq!(report["deliveries"][0]["phase"], "final");
+        assert_eq!(report["deliveries"][0]["state"], "completed");
+        assert!(report["deliveries"][0].get("text").is_none());
+        assert_eq!(report["queue"]["phase_counts"]["final"], 1);
     }
 }

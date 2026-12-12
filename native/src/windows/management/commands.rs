@@ -318,7 +318,22 @@ pub(super) fn execute(p: &Paths, bin: &Path, a: &[&str]) -> R<u8> {
             if !flags.contains(&"--yes") || !flags.iter().all(|f|matches!(*f,"--yes"|"--json")){return Err("Confirmation required: pass --yes.".into())}
             let s=models::remove(p,id)?;if flags.contains(&"--json"){print(json!({"version":1,"ok":true,"detail":s}))}else{println!("{s}");Ok(0)}}
         ["voice","uninstall-app",..]=>Err("The Windows portable CLI cannot verify ownership of an application bundle. No files were removed. Use uninstall codex and voice uninstall for explicitly owned items.".into()),
-        ["doctor",flags @ ..] if flags.iter().all(|f|matches!(*f,"--json"|"--fix"))=>{let mut v=health(p,bin)?;if flags.contains(&"--json"){return print(v)}if flags.contains(&"--fix"){lifecycle(bin,"restart")?;v=health(p,bin)?}println!("Jarvis Line doctor");for k in ["watcher","audio_worker","kokoro","piper","system_tts","command_tts"]{println!("[{}] {k}",if v[k]["ok"]==true{"OK"}else{"WARN"})}println!("Selected TTS: {}",v["selected_tts"].as_str().unwrap_or("unknown"));Ok(0)}
+        ["doctor", flags @ ..] if flags.iter().all(|f| matches!(*f, "--json" | "--fix")) => {
+            let mut v = health(p, bin)?;
+            if flags.contains(&"--json") {
+                return print(v);
+            }
+            if flags.contains(&"--fix") {
+                lifecycle(bin, "restart")?;
+                v = health(p, bin)?;
+            }
+            println!("Jarvis Line doctor");
+            for k in ["watcher", "audio_worker", "kokoro", "piper", "system_tts", "command_tts"] {
+                println!("[{}] {k}", if v[k]["ok"] == true { "OK" } else { "WARN" });
+            }
+            println!("Selected TTS: {}", v["selected_tts"].as_str().unwrap_or("unknown"));
+            Ok(0)
+        }
         ["status"]|["status","--json"]=>{let v=health(p,bin)?;if a.len()>1{return print(v)}let c=p.effective()?;let cache=io::read(&p.hooks().join("jarvis_line_latest_messages.json"))?.map(|b|io::obj(&b)).transpose()?.and_then(|v|v["sessions"].as_object().map(|s|s.len())).unwrap_or(0);
             println!("Jarvis Line status\ntts: {}\nwatcher: {} {}\naudio_worker: {} {}\naudio_worker_rss_mb: n/a\naudio_worker_idle_exit_seconds: {}\naudio_worker_max_rss_mb: {}\nqueue_jobs: {}\ncached_sessions: {cache}\nspeak_mode: {}",v["selected_tts"].as_str().unwrap_or("unknown"),if v["watcher"]["ok"]==true{"running"}else{"stopped"},v["watcher"]["pid"],if v["audio_worker"]["running"]==true{"running"}else{"stopped"},v["audio_worker"]["pid"],c["audio_worker_idle_exit_seconds"],c["audio_worker_max_rss_mb"],v["queue_jobs"],c["speak_mode"].as_str().unwrap_or("final_only"));Ok(0)}
         ["diagnostics",args @ ..]=>super::diagnostics::run(p,bin,args),

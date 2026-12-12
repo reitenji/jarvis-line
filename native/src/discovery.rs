@@ -105,13 +105,11 @@ fn decode_path(bytes: &[u8]) -> Option<PathBuf> {
 
 #[cfg(windows)]
 fn decode_path(bytes: &[u8]) -> Option<PathBuf> {
-    if bytes.len() % 2 != 0 {
+    let (units, trailing) = bytes.as_chunks::<2>();
+    if !trailing.is_empty() {
         return None;
     }
-    let wide: Vec<_> = bytes
-        .chunks_exact(2)
-        .map(|p| u16::from_le_bytes([p[0], p[1]]))
-        .collect();
+    let wide: Vec<_> = units.iter().copied().map(u16::from_le_bytes).collect();
     Some(PathBuf::from(std::ffi::OsString::from_wide(&wide)))
 }
 
