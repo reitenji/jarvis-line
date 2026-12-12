@@ -5,6 +5,18 @@ on:
   pull_request:
     paths:
       - apps/desktop/**
+      - apps/windows/app.ico
+      - apps/macos/JarvisLine/Resources/BrandMark.png
+      - native/src/watch/**
+      - native/src/desktop_settings.rs
+      - native/src/audio_output*
+      - native/src/audio_output/**
+      - native/src/integrations/**
+      - native/src/windows/runtime/**
+      - native/src/windows/runtime.rs
+      - native/src/worker*
+      - native/src/worker/**
+      - native/src/delivery.rs
       - scripts/desktop-preview*
       - .github/workflows/desktop-preview.yml
 

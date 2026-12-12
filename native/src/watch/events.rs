@@ -1,8 +1,11 @@
+#[cfg(windows)]
+use super::fresh;
 use super::store::{invalid, LATEST};
 use super::{
     candidates, digest, live, now, read_file, recent, session_key, spawn, stopped, Store, AUDIO,
     QUEUE, STATE, WINDOW,
 };
+use jarvis_line_native::integrations::{self, rules};
 use jarvis_line_native::queue::{jarvis_queue_v1, Job};
 use serde_json::{json, Value};
 use std::{io, path::Path};
@@ -264,52 +267,7 @@ pub(super) fn fresh(event: &Value, cutoff: i64) -> bool {
     });
     (sec - offset) * 1000 + millis >= cutoff
 }
-fn quiet(cfg: &Value) -> bool {
-    let t = (now() / 1000) as libc::time_t;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    #[cfg(unix)]
-    let failed = unsafe { libc::localtime_r(&t, &mut tm) }.is_null();
-    #[cfg(windows)]
-    let failed = unsafe { libc::localtime_s(&mut tm, &t) } != 0;
-    if failed {
-        return true;
-    }
-    let day = (tm.tm_wday + 6) % 7;
-    let names = [
-        "monday",
-        "tuesday",
-        "wednesday",
-        "thursday",
-        "friday",
-        "saturday",
-        "sunday",
-    ];
-    let hit =
-        |v: &str| v.trim().eq_ignore_ascii_case(names[day as usize]) || v.trim() == day.to_string();
-    if cfg["quiet_days"].as_array().is_some_and(|a| {
-        a.iter()
-            .any(|v| v.as_str().is_some_and(hit) || v.as_i64() == Some(day.into()))
-    }) || text(cfg, "quiet_days").split(',').any(hit)
-    {
-        return true;
-    }
-    let minute = |s: &str| -> Option<i32> {
-        let (h, m) = s.trim().split_once(':')?;
-        Some(h.parse::<i32>().ok()? * 60 + m.parse::<i32>().ok()?)
-    };
-    let Some((a, b)) = text(cfg, "quiet_hours")
-        .split_once('-')
-        .and_then(|(a, b)| Some((minute(a)?, minute(b)?)))
-    else {
-        return false;
-    };
-    let n = tm.tm_hour * 60 + tm.tm_min;
-    if a <= b {
-        a <= n && n < b
-    } else {
-        n >= a || n < b
-    }
-}
+
 fn prune(v: &mut Value, field: Option<&str>, cut: i64, max: usize) {
     if let Some(o) = v.as_object_mut() {
         let ts = |v: &Value| field.map_or(v, |k| &v[k]).as_i64().unwrap_or(0);
@@ -336,7 +294,9 @@ fn scheduled(jobs: &mut Vec<Value>, job: Value, limit: usize, ts: i64) -> io::Re
             expires: j["expires_ts_ms"].as_i64().unwrap_or(0),
             priority: priority(text(j, "phase")),
             same_session: (j["session_key"] == new["session_key"]) as u8,
-            same_message: (j["message_id"] == new["message_id"]) as u8,
+            // Match the worker's (session, message) identity even for reused IDs.
+            same_message: (j["session_key"] == new["session_key"]
+                && j["message_id"] == new["message_id"]) as u8,
             same_attention: (j["attention_type"] == new["attention_type"]) as u8,
         })
         .collect();
@@ -361,6 +321,30 @@ fn scheduled(jobs: &mut Vec<Value>, job: Value, limit: usize, ts: i64) -> io::Re
     *jobs = keep[..n as usize].iter().map(|&i| jobs[i].take()).collect();
     Ok(())
 }
+
+#[test]
+fn overlapping_finals_supersede_only_work_from_the_same_session() {
+    // Simulate adapter-local IDs. Hold the consumer while both assistants
+    // publish many turns using the same two session names.
+    let sessions = ["codex:alpha", "claude:alpha", "codex:beta", "claude:beta"];
+    let mut pending = Vec::new();
+    for turn in 0..24 {
+        let now = 1_000_000 + turn * 1000;
+        for phase in ["commentary", "final", "final"] {
+            for key in sessions {
+                let job = json!({"session_key":key,"message_id":format!("{phase}-{turn}"),
+                    "phase":phase,"enqueued_ts_ms":now});
+                scheduled(&mut pending, job, 8, now).unwrap();
+            }
+        }
+        assert_eq!(pending.len(), sessions.len(), "turn {turn}");
+        for (job, key) in pending.iter().zip(sessions) {
+            assert_eq!(job["session_key"], key);
+            assert_eq!(job["message_id"], format!("final-{turn}"));
+        }
+    }
+}
+
 // Published in the same atomic replacement as the job. The worker may drain the
 // queue before the watcher restarts, so the receipt must live outside "jobs".
 pub(super) fn recover_handoff(store: &Store, s: &mut Value) -> io::Result<()> {
@@ -464,61 +448,88 @@ fn receipt(
     let mut r = json!({"id":tag,"message_id":id,"mark":mark,"position":pos,"ts":q["updated_ts_ms"],"session_key":key,"input":input,"cancel":cancel});
     if !cancel {
         r["last_phase"] = s[key]["last_phase"].clone();
-        r["last_line_hash"] = digest(&[text(&s[key], "last_text")], 32).into();
+        r["last_line_hash"] = s[key]["last_line_hash"].clone();
     }
     q["watch_handoff"] = r;
     s["__watch_applied__"] = tag.into();
 }
 
-pub(super) fn admit_record(
-    store: &Store,
-    bin: &Path,
-    s: &mut Value,
-    key: &str,
-    a: Action,
-    cfg: &Value,
-    mark: &str,
-) -> io::Result<bool> {
-    finish(store, bin, s, key, a, cfg, Some((mark, false)))
+// Hook deliveries have no watcher offset, but still need child policy at playback.
+#[derive(Default)]
+pub(super) struct Origin<'a> {
+    mark: Option<&'a str>,
+    child: bool,
+    project: Option<String>,
+    observed_ms: Option<i64>,
 }
 
-pub(super) fn admit_child_record(
-    store: &Store,
-    bin: &Path,
-    s: &mut Value,
-    key: &str,
-    a: Action,
-    cfg: &Value,
-    mark: &str,
-) -> io::Result<bool> {
-    finish(store, bin, s, key, a, cfg, Some((mark, true)))
+impl<'a> Origin<'a> {
+    pub(super) fn record(
+        mark: &'a str,
+        child: bool,
+        project: Option<String>,
+        observed_ms: i64,
+    ) -> Self {
+        Self {
+            mark: Some(mark),
+            child,
+            project,
+            observed_ms: Some(observed_ms),
+        }
+    }
+    pub(super) fn hook(cfg: &Value, payload: &Value) -> Self {
+        Self {
+            project: rules::project(cfg, rules::cwd(payload)),
+            observed_ms: Some(now()),
+            ..Self::default()
+        }
+    }
+    pub(super) fn claude_hook(store: &Store, key: &str, cfg: &Value, payload: &Value) -> Self {
+        let mut origin = Self::hook(cfg, payload);
+        if rules::cwd(payload).is_none()
+            && cfg["project_rules"]
+                .as_array()
+                .is_some_and(|v| !v.is_empty())
+        {
+            // Do not open any file path supplied by a hook. A prior transcript
+            // observation may already have linked this session to a rule.
+            if let Ok(cache) = store.load(LATEST) {
+                let entry = &cache["sessions"][key]["latest"];
+                if entry["session_key"] == key
+                    && entry["updated_ts_ms"]
+                        .as_i64()
+                        .is_some_and(|ts| ts >= now() - WINDOW)
+                {
+                    origin.project = cached_project(entry);
+                }
+            }
+        }
+        origin
+    }
 }
 
-pub(super) fn admit(
-    store: &Store,
-    bin: &Path,
-    s: &mut Value,
-    key: &str,
-    a: Action,
-    cfg: &Value,
-) -> io::Result<bool> {
-    finish(store, bin, s, key, a, cfg, None)
+fn cached_project(entry: &Value) -> Option<String> {
+    entry["project_id"]
+        .as_str()
+        .filter(|id| id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()))
+        .map(str::to_owned)
 }
-fn finish(
+
+pub(super) fn finish(
     store: &Store,
     bin: &Path,
     s: &mut Value,
     key: &str,
     a: Action,
     cfg: &Value,
-    mark: Option<(&str, bool)>,
+    origin: Origin<'_>,
 ) -> io::Result<bool> {
     if stopped(s) {
         return Ok(false);
     }
     let updates_state = !matches!(a, Action::Speak { .. });
-    let queued = publish(store, s, key, a, cfg, mark)?;
-    if mark.is_some() || queued || updates_state {
+    let queued = publish(store, s, key, a, cfg, &origin)?;
+    if origin.mark.is_some() || queued || updates_state {
         store.save(STATE, s)?;
     }
     if queued {
@@ -535,20 +546,9 @@ fn publish(
     key: &str,
     a: Action,
     cfg: &Value,
-    mark: Option<(&str, bool)>,
+    origin: &Origin<'_>,
 ) -> io::Result<bool> {
-    use jarvis_line_native::integrations;
-    let child = mark.is_some_and(|(_, child)| child);
-    let mark = mark.map(|(name, _)| name);
-    let source = integrations::source_of_key(key);
-    if matches!(a, Action::Speak { .. })
-        && source.is_some_and(|src| {
-            !integrations::enabled(cfg, src)
-                || ((child || key.contains("/agent:")) && !integrations::subagents(cfg, src))
-        })
-    {
-        return Ok(false);
-    }
+    let (child, mark) = (origin.child, origin.mark);
     let ts = now();
     let (phase, line, kind, token) = match a {
         Action::Reviewer(r) => {
@@ -603,6 +603,22 @@ fn publish(
     if line.is_empty() {
         return Ok(false);
     }
+    let mut trace_job = json!({"session_key":key, "phase":phase, "attention_type":kind,
+        "subagent":child, "enqueued_ts_ms":origin.observed_ms.unwrap_or(ts)});
+    if let Some(id) = &origin.project {
+        trace_job["project_id"] = id.as_str().into();
+    }
+    let skipped = |reason| {
+        let mut meta = rules::details(cfg, &trace_job, reason);
+        meta["message_id"] = digest(&["skip", key, &phase, &ts.to_string(), &line], 20).into();
+        super::trace_event(&store.hooks, "skipped", Some(&trace_job), meta);
+        Ok(false)
+    };
+    let decision = rules::check(cfg, &trace_job, ts);
+    // Never cache a line from a disabled provider or an excluded subagent.
+    if let Err(reason @ ("assistant_disabled" | "subagent_disabled")) = decision {
+        return skipped(reason);
+    }
     if kind.is_none() {
         let (mut cache, _) = store.load_for_update(LATEST)?;
         if !cache["sessions"].is_object() {
@@ -614,7 +630,16 @@ fn publish(
         if !slot.is_object() {
             *slot = json!({})
         }
-        let entry = json!({"session_key":key,"phase":phase,"jarvis_line":line,"updated_ts_ms":ts,"message_id":digest(&[key,&phase,"",&line],20)});
+        let mut entry = json!({"session_key":key,"phase":phase,"jarvis_line":line,"updated_ts_ms":ts,"message_id":digest(&[key,&phase,"",&line],20)});
+        if decision.is_err() {
+            entry["muted"] = true.into();
+        }
+        if child {
+            entry["subagent"] = true.into();
+        }
+        if let Some(id) = &origin.project {
+            entry["project_id"] = id.as_str().into();
+        }
         slot["latest"] = entry.clone();
         if priority(&phase) == 1 {
             slot["latest_final"] = entry
@@ -622,70 +647,65 @@ fn publish(
         cache["updated_ts_ms"] = ts.into();
         store.save(LATEST, &cache)?;
     }
-    let mode = source
-        .map_or_else(
-            || text(cfg, "speak_mode"),
-            |src| integrations::speech_mode(cfg, src),
-        )
-        .trim()
-        .to_ascii_lowercase();
-    let trace_job = json!({"session_key":key,"phase":if matches!(phase.as_str(),"commentary"|"final"|"final_answer"|"attention"){&phase}else{"unknown"},"attention_type":kind});
-    if cfg["speech_enabled"] == false
-        || quiet(cfg)
-        || matches!(mode.as_str(), "off" | "silent" | "disabled")
-        || if kind.is_some() {
-            cfg["attention_enabled"] != true
-        } else {
-            match mode.as_str() {
-                "both" | "all" | "commentary_and_final" => false,
-                "commentary" | "commentary_only" => phase != "commentary",
-                _ => priority(&phase) != 1,
-            }
-        }
-    {
-        super::trace_event(
-            &store.hooks,
-            "skipped",
-            Some(&trace_job),
-            json!({"reason":"runtime_policy"}),
-        );
-        return Ok(false);
+    if let Err(reason) = decision {
+        return skipped(reason);
     }
     let template = cfg["message_template"]
         .as_str()
         .filter(|v| !v.is_empty())
         .unwrap_or("{line}");
     let line = trim(&template.replace("{line}", &line), cfg);
+    if cfg["repeat_window_seconds"].as_i64().unwrap_or(0) > 0
+        && rules::repeated(s, cfg, &json!({"session_key":key,"jarvis_line":line}), ts)
+    {
+        return skipped("repeat");
+    }
     let identity = kind.map_or_else(|| phase.clone(), |k| format!("attention:{k}"));
     let prev = &s[key];
-    let debounce = cfg["dedupe_window_seconds"]
-        .as_f64()
-        .unwrap_or(if phase == "commentary" { 20.0 } else { 2.0 })
-        * 1000.0;
-    if (prev["last_text"] == line
-        || prev["last_line_hash"]
-            .as_str()
-            .is_some_and(|h| h == digest(&[&line], 32)))
+    let debounce = cfg["dedupe_window_seconds"].as_f64().unwrap_or(
+        if phase == "commentary" && cfg["repeat_window_seconds"].is_null() {
+            20.0
+        } else {
+            2.0
+        },
+    ) * 1000.0;
+    let line_hash = digest(&[&line], 32);
+    let previous_ms = prev["last_ts_ms"].as_i64().unwrap_or(0);
+    // The admission debounce includes pending jobs. A cancelled or muted job
+    // from the previous listening interval must not suppress the next retry.
+    if (prev["last_text"] == line || prev["last_line_hash"] == line_hash)
         && (prev["last_phase"] == identity
             || priority(&phase) == 1 && priority(text(prev, "last_phase")) == 1)
-        && (priority(&phase) == 1
-            || ts.saturating_sub(prev["last_ts_ms"].as_i64().unwrap_or(0)) < debounce as i64)
+        && previous_ms
+            >= integrations::active_since(
+                cfg,
+                integrations::source_of_key(key).unwrap_or("manual"),
+                child || key.contains("/agent:"),
+            )
+        && ts.saturating_sub(previous_ms) < debounce as i64
     {
-        super::trace_event(
-            &store.hooks,
-            "skipped",
-            Some(&trace_job),
-            json!({"reason":"debounced"}),
-        );
-        return Ok(false);
+        return skipped("debounced");
     }
     let (mut q, _) = store.load_for_update(QUEUE)?;
-    let id = digest(&[key, &phase, kind.unwrap_or(""), &line], 20);
+    // A new publication of identical words is a new message. Replaying the
+    // same watcher offset after a crash must still produce the same id.
+    let publication = mark.map_or_else(
+        || ts.to_string(),
+        |m| {
+            let pos = &s["__watch_offsets__"][m];
+            format!("{}:{}:{}", pos["dev"], pos["ino"], pos["offset"])
+        },
+    );
+    let id = digest(&[key, &phase, kind.unwrap_or(""), &line, &publication], 20);
     if already_published(&q, s, mark, &id) {
         apply_handoff(&q, s)?;
         return Ok(false);
     }
-    let mut job = json!({"message_id":id,"session_key":key,"phase":phase,"jarvis_line":line,"enqueued_ts_ms":ts});
+    let mut job = json!({"message_id":id,"session_key":key,"phase":phase,"jarvis_line":line,
+        "enqueued_ts_ms":trace_job["enqueued_ts_ms"]});
+    if let Some(id) = &origin.project {
+        job["project_id"] = id.as_str().into();
+    }
     if child {
         job["subagent"] = true.into();
     }
@@ -718,7 +738,7 @@ fn publish(
     s.as_object_mut()
         .unwrap()
         .retain(|k, v| k.starts_with("__") || v["last_ts_ms"].as_i64().unwrap_or(0) >= ts - WINDOW);
-    s[key] = json!({"last_text":line,"last_phase":identity,"last_ts_ms":ts});
+    s[key] = json!({"last_line_hash":line_hash,"last_phase":identity,"last_ts_ms":ts});
     let input = token
         .as_deref()
         .filter(|_| kind == Some("input_required"))
@@ -726,46 +746,65 @@ fn publish(
     receipt(&mut q, s, mark, key, &id, input.as_deref(), false);
     store.save(QUEUE, &q)?;
     store.log("queued-audio", key);
-    super::trace_event(
-        &store.hooks,
-        "queued",
-        Some(&trace_job),
-        json!({"message_id":id}),
-    );
+    let mut meta = rules::details(cfg, &trace_job, "allowed");
+    meta["message_id"] = id.into();
+    super::trace_event(&store.hooks, "queued", Some(&trace_job), meta);
     Ok(true)
 }
-fn codex_hook_allowed(store: &Store, cfg: &Value, key: &str, payload: &Value) -> io::Result<bool> {
-    use jarvis_line_native::integrations;
+/// Hook delivery may lag the corresponding transcript. Use the same activation
+/// boundary on both paths before touching the latest-message cache. Providers
+/// that omit the optional timestamp still use the time of receipt.
+pub(super) fn hook_current(cfg: &Value, source: &str, child: bool, payload: &Value) -> bool {
+    if payload["timestamp"].is_null() {
+        return true;
+    }
+    let cutoff = integrations::transcript_since(cfg, source, child, now());
+    cutoff == 0 || fresh(payload, cutoff)
+}
+
+fn codex_hook_origin(
+    store: &Store,
+    cfg: &Value,
+    key: &str,
+    payload: &Value,
+) -> io::Result<Option<Origin<'static>>> {
     if !integrations::enabled(cfg, "codex") {
-        return Ok(false);
+        return Ok(None);
     }
-    if integrations::subagents(cfg, "codex") {
-        return Ok(true);
-    }
-    if !payload["agent_id"].is_null()
-        || payload["source"]
-            .get("subagent")
-            .is_some_and(|v| !v.is_null())
-    {
-        return Ok(false);
-    }
-    let Some(id) = key.strip_prefix("codex:") else {
-        return Ok(true);
-    };
-    let state = store.state()?;
-    for path in candidates(store, &state, Some(id))
-        .into_iter()
-        .filter(|p| session_key(p) == key)
-        .take(2)
-    {
-        if read_file(&path)
-            .and_then(|mut f| integrations::CodexOrigin::child_header(&mut f))
-            .unwrap_or(false)
+    let mut origin = Origin::hook(cfg, payload);
+    origin.child =
+        !payload["agent_id"].is_null() || integrations::codex_child_source(&payload["source"]);
+    if let Some(id) = key.strip_prefix("codex:") {
+        for path in candidates(store, &store.state()?, Some(id))
+            .into_iter()
+            .filter(|p| session_key(p) == key)
+            .take(2)
         {
-            return Ok(false);
+            let Ok(mut f) = read_file(&path) else {
+                continue;
+            };
+            let Ok(header) = integrations::CodexOrigin::header(&mut f) else {
+                continue;
+            };
+            origin.child |= header.is_child();
+            if origin.project.is_none()
+                && rules::cwd(payload).is_none()
+                && cfg["project_rules"]
+                    .as_array()
+                    .is_some_and(|v| !v.is_empty())
+            {
+                use std::io::{Seek, SeekFrom};
+                let recent = f
+                    .seek(SeekFrom::End(0))
+                    .ok()
+                    .and_then(|_| rules::recent_cwd(&mut f, false).ok().flatten());
+                origin.project = rules::project(cfg, recent.as_deref().or(header.cwd()));
+            }
         }
     }
-    Ok(true)
+    Ok(((!origin.child || integrations::subagents(cfg, "codex"))
+        && hook_current(cfg, "codex", origin.child, payload))
+    .then_some(origin))
 }
 pub(super) fn permission(store: &Store, bin: &Path, p: &Value) -> io::Result<()> {
     let id = text(p, "session_id");
@@ -777,9 +816,9 @@ pub(super) fn permission(store: &Store, bin: &Path, p: &Value) -> io::Result<()>
         return Ok(());
     }
     let key = format!("codex:{id}");
-    if !codex_hook_allowed(store, &cfg, &key, p)? {
+    let Some(origin) = codex_hook_origin(store, &cfg, &key, p)? else {
         return Ok(());
-    }
+    };
     let s = store.state()?;
     let cached = &s["__approval_contexts__"][&key];
     let mut r = [
@@ -825,7 +864,7 @@ pub(super) fn permission(store: &Store, bin: &Path, p: &Value) -> io::Result<()>
     }
     let _lock = store.lock()?;
     let mut s = store.state()?;
-    admit(
+    finish(
         store,
         bin,
         &mut s,
@@ -837,6 +876,7 @@ pub(super) fn permission(store: &Store, bin: &Path, p: &Value) -> io::Result<()>
             token: None,
         },
         &cfg,
+        origin,
     )
     .map(|_| ())
 }
@@ -898,7 +938,7 @@ pub(super) fn emit(store: &Store, bin: &Path, args: &[&str]) -> io::Result<()> {
     let cfg = store.config()?;
     let _lock = store.lock()?;
     let mut s = store.state()?;
-    let queued = admit(store, bin, &mut s, &key, a, &cfg)?;
+    let queued = finish(store, bin, &mut s, &key, a, &cfg, Origin::default())?;
     if queued {
         println!("Queued Jarvis Line event for {source}.")
     } else {
@@ -978,9 +1018,9 @@ pub(super) fn notify(store: &Store, bin: &Path, v: &Value) -> io::Result<()> {
         return Ok(());
     };
     let cfg = store.config()?;
-    if !codex_hook_allowed(store, &cfg, &key, v)? {
+    let Some(mut origin) = codex_hook_origin(store, &cfg, &key, v)? else {
         return Ok(());
-    }
+    };
     let mut parts = Vec::new();
     for k in [
         "last-assistant-message",
@@ -1007,10 +1047,17 @@ pub(super) fn notify(store: &Store, bin: &Path, v: &Value) -> io::Result<()> {
         loop {
             let latest = store.load(LATEST)?;
             let entry = &latest["sessions"][&key]["latest_final"];
+            let child = origin.child || entry["subagent"] == true;
+            let since = jarvis_line_native::integrations::active_since(&cfg, "codex", child);
             if entry["session_key"] == key
+                && entry["muted"] != true
                 && priority(text(entry, "phase")) == 1
-                && entry["updated_ts_ms"].as_i64().unwrap_or(0) >= start - 30_000
+                && entry["updated_ts_ms"].as_i64().unwrap_or(0) >= since.max(start - 30_000)
             {
+                origin.child = child;
+                if origin.project.is_none() && rules::cwd(v).is_none() {
+                    origin.project = cached_project(entry);
+                }
                 break Some(spoken(
                     text(entry, "phase"),
                     text(entry, "jarvis_line").into(),
@@ -1025,7 +1072,7 @@ pub(super) fn notify(store: &Store, bin: &Path, v: &Value) -> io::Result<()> {
     if let Some(a) = a {
         let _lock = store.lock()?;
         let mut s = store.state()?;
-        admit(store, bin, &mut s, &key, a, &cfg)?;
+        finish(store, bin, &mut s, &key, a, &cfg, origin)?;
         if !live(&s[super::WATCH]) {
             drop(_lock);
             super::launch(store, bin, false)?;

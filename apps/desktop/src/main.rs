@@ -1,5 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+#[path = "../../../native/src/desktop_settings.rs"]
+mod desktop_settings;
 mod runtime;
 mod shell;
 mod ui;

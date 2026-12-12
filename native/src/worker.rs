@@ -3,6 +3,7 @@ mod jobs;
 mod playback;
 mod trace;
 use crate::watch::digest;
+use jarvis_line_native::integrations::rules;
 use serde_json::Value;
 use std::env;
 use std::fs::{self, File, OpenOptions};
@@ -165,8 +166,8 @@ impl Runtime {
     fn check(&self, job: &Value, nonce: Option<&str>) -> playback::Result<Value> {
         use playback::Error::Skip;
         let cfg = configuration().map_err(|_| Skip("config_unavailable"))?;
-        jobs::policy_for_job(&cfg, job).map_err(Skip)?;
         let now = now_ms();
+        jobs::policy_for_job(&cfg, job, now).map_err(Skip)?;
         let exp = jobs::timestamp(&job["expires_ts_ms"]).map_err(|_| Skip("invalid_expiry"))?;
         if exp != 0 && exp <= now {
             return Err(Skip("expired"));
@@ -178,6 +179,9 @@ impl Runtime {
                 .unwrap_or_default();
             if !Self::owns(&st, nonce) || Self::revoked(&st) {
                 return Err(Skip("retired"));
+            }
+            if rules::repeated(&st, &cfg, job, now) {
+                return Err(Skip("repeat"));
             }
             if jobs::priority(jobs::field(job, "phase")) == 2 {
                 let q = read_json(&self.queue)
@@ -207,22 +211,23 @@ impl Runtime {
                 Err(_) => return Err(playback::Error::Before("audio_lock")),
             }
         };
-        let fresh = self.check(job, nonce)?;
+        let mut fresh = self.check(job, nonce)?;
+        rules::apply_output(&mut fresh, job);
         let cfg = preview.unwrap_or(&fresh);
         let phase = jobs::field(job, "phase");
-        jobs::policy_for_job(cfg, job).map_err(playback::Error::Skip)?;
+        jobs::policy_for_job(cfg, job, now_ms()).map_err(playback::Error::Skip)?;
         let text = jobs::field(job, "jarvis_line").trim();
         if text.is_empty() {
             return Err(playback::Error::Skip("empty_line"));
         }
+        let _speaking = rules::Speaking::start(&self.hooks);
         if nonce.is_some() {
-            trace::event(
-                &self.hooks,
-                "speaking",
-                Some(job),
-                serde_json::json!({"backend":cfg["tts"].as_str().unwrap_or("kokoro"),
-              "queue_delay_ms":now_ms().saturating_sub(jobs::timestamp(&job["enqueued_ts_ms"]).unwrap_or_default()).max(0)}),
-            );
+            let mut meta = rules::details(cfg, job, "allowed");
+            meta["queue_delay_ms"] = now_ms()
+                .saturating_sub(jobs::timestamp(&job["enqueued_ts_ms"]).unwrap_or_default())
+                .max(0)
+                .into();
+            trace::event(&self.hooks, "speaking", Some(job), meta);
             if jobs::priority(phase) == 1 && cfg["final_chime_enabled"] != false {
                 let chime_guard = || {
                     let current = self.check(job, nonce)?;
@@ -240,7 +245,24 @@ impl Runtime {
                 }
             }
         }
-        playback::speak(bin, &self.home, cfg, text, &guard, &audio_lock)
+        playback::speak(bin, &self.home, cfg, text, &guard, &audio_lock)?;
+        if let Some(nonce) =
+            nonce.filter(|_| cfg["repeat_window_seconds"].as_i64().unwrap_or(0) > 0)
+        {
+            // Playback has already succeeded. A failed history write cannot retry the line.
+            let _ = (|| -> io::Result<()> {
+                let _lock = self.lock()?;
+                let mut state = read_json(&self.state)?.unwrap_or_default();
+                if Self::owns(&state, nonce)
+                    && !Self::revoked(&state)
+                    && rules::remember(&mut state, cfg, job, now_ms())
+                {
+                    save(&state, &self.state, &self.temp)?;
+                }
+                Ok(())
+            })();
+        }
+        Ok(())
     }
 }
 
@@ -345,7 +367,7 @@ fn active(bin: &Path, home: &Path, nonce: &str) -> io::Result<()> {
                         "cancelled" | "expired" => s,
                         _ => "skipped",
                     },
-                    serde_json::json!({"reason":s}),
+                    rules::details(&configuration().unwrap_or_default(), &job, s),
                 ),
                 Err(e) => ("failed", serde_json::json!({"reason":e.reason()})),
             };
@@ -408,7 +430,7 @@ pub fn test_speech(cfg: &Value, text: &str) -> Result<(), String> {
     fs::create_dir_all(&rt.hooks).map_err(|_| "cannot open audio directory")?;
     rt.play(
         exe.parent().ok_or("cannot locate native runtime")?,
-        &serde_json::json!({"phase":"final","jarvis_line":text}),
+        &serde_json::json!({"phase":"final","jarvis_line":text,"enqueued_ts_ms":now_ms()}),
         None,
         Some(cfg),
     )

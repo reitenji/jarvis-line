@@ -46,7 +46,9 @@ is model metadata, not a separate installer download.
 Run the offline real-model check with `VOICE_TEST_RUNTIME` pointing to the
 staged runtime, `VOICE_TEST_KOKORO_DIR` to the model pair,
 `VOICE_TEST_PIPER_MODEL` to the ONNX file, and `VOICE_TEST_OUTPUT` to a new
-directory. It writes proof WAVs but does not play them:
+directory. The check writes WAV files without playback. By default it tests
+both engines. Set `VOICE_TEST_ENGINE` to `piper` or `kokoro` to test just
+that engine with its matching model files.
 
 ```sh
 cargo test --locked --manifest-path native/Cargo.toml --lib voices::tests -- --include-ignored --nocapture

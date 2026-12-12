@@ -1,10 +1,10 @@
 # Support matrix
 
-Jarvis Line v1.2.0 ships a shared Rust and GPUI desktop for Windows x64 and Apple silicon Macs. Linux uses the native CLI.
+Jarvis Line v1.3.0 ships a shared Rust and GPUI desktop for Windows x64 and Apple silicon Macs. Linux uses the native CLI.
 
 ## Platforms
 
-[Release downloads and SHA-256 checksums](https://github.com/reitenji/jarvis-line/releases/tag/v1.2.0) · [Build verification](RUST-RUNTIME.md#verify-a-build)
+[Release downloads and SHA-256 checksums](https://github.com/reitenji/jarvis-line/releases/tag/v1.3.0) · [Build verification](RUST-RUNTIME.md#verify-a-build)
 
 | Platform | Packages | Controls and limits |
 | --- | --- | --- |
@@ -14,16 +14,18 @@ Jarvis Line v1.2.0 ships a shared Rust and GPUI desktop for Windows x64 and Appl
 
 ## Desktop controls
 
+See [speech and playback](../apps/desktop/README.md#speech-and-playback) for timed pauses, stop shortcuts and project rules. Full-screen detection uses window geometry and can also trigger for video or presentations. Linux has no desktop device picker or automatic full-screen detection.
+
 Both desktop apps share [the same settings window](../apps/desktop/README.md). Left-click the tray or menu bar icon to check the queue and listening status. Right-click for shortcuts.
 
 | Page | Available controls |
 | --- | --- |
 | General | Voice test, start or stop listening, Setup Assistant and taskbar or Dock preference |
-| Speech | Global speech, mode, language, quiet hours, spoken length, attention alerts, completion chime and its volume |
-| Voice | Engine, volume, fallback, system voice, Kokoro options and managed downloads |
+| Speech | Global speech, mode, language, quiet hours, spoken length, attention alerts, completion chime, game mode, repeat filtering and project rules |
+| Voice | Engine, volume, fallback, system voice, Kokoro options, managed downloads, output device and per-assistant Piper voices |
 | Updates | Stable release check, automatic check interval and confirmed, digest-verified package update |
-| Reliability | Watcher, worker, pending queue, recovery actions, recent deliveries, log paths and storage review |
-| Advanced | Queue size, speech without a prefix and a custom speech executable |
+| Reliability | Watcher, worker, pending queue, recovery actions, delivery and skip reasons, log paths and storage review |
+| Advanced | Appearance, portable settings, queue size, speech without a prefix and a custom speech executable |
 | Integrations | Independent Codex and Claude Code controls for speech, mode, delegated sessions, hooks and instructions. The optional Codex plugin has its own setup command. |
 
 Windows uses the MSI wizard or a new portable folder for upgrades. On Mac, Jarvis stages the replacement, swaps the app and reopens it. See [update steps](../apps/desktop/README.md#updates).

@@ -134,24 +134,32 @@ fn managed_voice_cannot_be_removed_during_render() {
 #[ignore = "requires staged native libraries, local verified models and a new output directory"]
 fn real_models_render_with_tempo_and_volume() {
     use std::path::PathBuf;
-    let out = PathBuf::from(std::env::var_os("VOICE_TEST_OUTPUT").unwrap());
-    let runtime = PathBuf::from(std::env::var_os("VOICE_TEST_RUNTIME").unwrap());
+    let path = |name: &str| {
+        PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("Set {name} for this test")))
+    };
+    let out = path("VOICE_TEST_OUTPUT");
+    let runtime = path("VOICE_TEST_RUNTIME");
+    let engine = std::env::var("VOICE_TEST_ENGINE").unwrap_or_else(|_| "both".into());
+    assert!(
+        matches!(engine.as_str(), "piper" | "kokoro" | "both"),
+        "Choose piper, kokoro or both"
+    );
     std::fs::create_dir(&out).unwrap();
-    let kokoro = PathBuf::from(std::env::var_os("VOICE_TEST_KOKORO_DIR").unwrap());
-    let piper = PathBuf::from(std::env::var_os("VOICE_TEST_PIPER_MODEL").unwrap());
-    for (name, rate, base) in [
-        (
-            "kokoro",
-            24000,
-            json!({"tts":"kokoro","model_path":kokoro.join("kokoro-v1.0.onnx"),
-            "voices_path":kokoro.join("voices-v1.0.bin")}),
-        ),
-        (
-            "piper",
-            22050,
-            json!({"tts":"piper","piper_model_path":piper}),
-        ),
-    ] {
+    for name in ["kokoro", "piper"] {
+        if engine != "both" && engine != name {
+            continue;
+        }
+        let (expected, rate, base) = if name == "kokoro" {
+            let dir = path("VOICE_TEST_KOKORO_DIR");
+            let model = dir.join("kokoro-v1.0.onnx");
+            let cfg =
+                json!({"tts":name,"model_path":model,"voices_path":dir.join("voices-v1.0.bin")});
+            (model, 24000, cfg)
+        } else {
+            let model = path("VOICE_TEST_PIPER_MODEL");
+            let cfg = json!({"tts":name,"piper_model_path":model});
+            (model, 22050, cfg)
+        };
         let mut results = Vec::new();
         for (label, volume) in [
             ("normal", 0.8),
@@ -173,11 +181,6 @@ fn real_models_render_with_tempo_and_volume() {
                 .unwrap();
             let elapsed = started.elapsed();
             let cached = MODEL.lock().unwrap();
-            let expected = if name == "kokoro" {
-                kokoro.join("kokoro-v1.0.onnx")
-            } else {
-                piper.clone()
-            };
             assert_eq!(
                 cached.as_ref().map(|(key, _)| key.0.clone()),
                 keep.then(|| expected.canonicalize().unwrap())

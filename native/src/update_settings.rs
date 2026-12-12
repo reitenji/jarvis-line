@@ -67,6 +67,18 @@ pub fn effective(config: &mut Value) {
 }
 
 pub fn validate_edit(edits: &Value) -> Result<(), String> {
+    for key in crate::desktop_settings::defaults()
+        .as_object()
+        .unwrap()
+        .keys()
+    {
+        if edits
+            .get(key)
+            .is_some_and(|v| !crate::desktop_settings::valid(key, v))
+        {
+            return Err(format!("Invalid value for {key}."));
+        }
+    }
     if edits.get("update_index_url").is_some()
         || edits.get("update_source").is_some_and(|v| v != "git")
     {
@@ -79,6 +91,23 @@ pub fn validate_edit(edits: &Value) -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn desktop_patch_rejects_ambiguous_rules_and_invalid_audio_preferences() {
+        for bad in [
+            json!({"project_rules":[{"path":"../a","mode":"off"}]}),
+            json!({"output_device":55}),
+            json!({"desktop_theme":"foo"}),
+            json!({"game_mode":true}),
+            json!({"repeat_window_seconds":999}),
+            json!({"codex_piper_model":"setup.exe"}),
+            json!({"silence_before_ms":-1}),
+        ] {
+            assert!(validate_edit(&bad).is_err(), "{bad}");
+        }
+        let folder = std::env::temp_dir();
+        assert!(validate_edit(&json!({"project_rules":[{"path":folder,"mode":"final_only","volume_percent":45}],"game_mode":"auto","desktop_theme":"system","repeat_window_seconds":15})).is_ok());
+    }
 
     #[test]
     fn update_repo_accepts_public_urls_and_nullable_default() {

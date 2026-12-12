@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.3.0 - 2026-12-12
+
+### Speech and focus
+
+- Pause all speech for 15, 30 or 60 minutes from the tray or menu bar. Stop current and pending speech with **Ctrl + Alt + J** on Windows or **Command + Option + J** on Mac.
+- Let only enabled attention alerts through during full-screen games and presentations. Set speech mode and volume by project folder, or filter repeated lines in a session.
+- Choose a playback device for Jarvis and separate local Piper models for Codex and Claude Code. Jarvis skips speech if the selected device disconnects.
+- Review recent deliveries in **Reliability** to see which assistant and rule triggered or suppressed a line.
+
+### Desktop
+
+- Choose light, dark or system appearance. Settings and the quick panel display the original Jarvis Line icon. A moving waveform shows when audio is playing.
+- Import and export portable preferences from **Advanced**. Review changes before applying. Commands, devices, local paths and hook registrations stay on the original machine.
+- Use the keyboard from the first screen. Tab reveals focused controls and Escape cancels a choice. The compact panel fits short displays and follows the tray icon across monitors.
+- Prepare Codex or Claude Code instructions in Setup Assistant. Connecting Claude Code still requires separate confirmation.
+
+### Reliability
+
+- Preserve subagent identity, keep simultaneous sessions separate and ignore timestamped hooks from before a stop or pause. Cancelled lines no longer suppress a fresh retry after Stop.
+- Retry short Windows file conflicts when saving settings, the queue or the watcher position. Read older UTF-8 settings and hook files with a byte order mark while preserving the original backup.
+- Check for early launch failures during portable Windows and Mac updates and attempt rollback. Windows recognizes the standard MSI location across path formats.
+- Share status between open windows, check once a minute when the tray is idle and limit Windows recent-delivery reads to 256 KiB.
+
 ## 1.2.0 - 2026-12-12
 
 - The Windows installer, Windows portable ZIP and Apple silicon DMG now ship one Rust desktop built with GPUI. The quick panel, setup flow, settings and diagnostics use the same controls on both systems.

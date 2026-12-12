@@ -1,5 +1,5 @@
-use super::Request;
-use gpui::{App, DisplayId, Window};
+use super::{Request, SettingsSource};
+use gpui::{App, Bounds, DisplayId, Pixels, Window, point, px, size};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
@@ -45,7 +45,10 @@ pub(super) fn reopened(tx: &async_channel::Sender<Request>, tray_only: bool) -> 
     let tx = tx.clone();
     std::thread::spawn(move || {
         while unsafe { WaitForSingleObject(event.as_raw_handle(), INFINITE) == WAIT_OBJECT_0 } {
-            if tx.try_send(Request::Settings).is_err() {
+            if tx
+                .try_send(Request::Settings(SettingsSource::Reopen))
+                .is_err()
+            {
                 break;
             }
         }
@@ -78,14 +81,19 @@ pub(super) fn anchor(
     _tray: &tray_icon::TrayIcon,
     rect: tray_icon::Rect,
     _cx: &App,
-) -> Option<(DisplayId, f32, f32)> {
-    let x = rect.position.x as f32 + rect.size.width as f32 * 0.5;
-    let y = rect.position.y as f32 + rect.size.height as f32 * 0.5;
+) -> Option<(DisplayId, Bounds<Pixels>)> {
+    if rect.size.width == 0 || rect.size.height == 0 {
+        return None;
+    }
+    // MonitorFromPoint takes physical virtual-desktop coordinates. Select
+    // the monitor before converting the icon's edges to logical pixels.
+    let x = rect.position.x + f64::from(rect.size.width) * 0.5;
+    let y = rect.position.y + f64::from(rect.size.height) * 0.5;
     let monitor = unsafe {
         MonitorFromPoint(
             POINT {
-                x: x as i32,
-                y: y as i32,
+                x: x.floor() as i32,
+                y: y.floor() as i32,
             },
             MONITOR_DEFAULTTONEAREST,
         )
@@ -100,13 +108,26 @@ pub(super) fn anchor(
     {
         return None;
     }
-    // GPUI's Windows display IDs are HMONITOR values. Its coordinates are
-    // logical pixels relative to the virtual desktop, scaled by that monitor.
     Some((
         DisplayId::new(monitor as u64),
-        x * 96. / dpi_x as f32,
-        y * 96. / dpi_y as f32,
+        logical_icon(rect, dpi_x, dpi_y),
     ))
+}
+
+fn logical_icon(rect: tray_icon::Rect, dpi_x: u32, dpi_y: u32) -> Bounds<Pixels> {
+    // Match GPUI's visible_bounds, including the virtual desktop origin.
+    let scale_x = dpi_x as f32 / 96.;
+    let scale_y = dpi_y as f32 / 96.;
+    Bounds::new(
+        point(
+            px(rect.position.x as f32 / scale_x),
+            px(rect.position.y as f32 / scale_y),
+        ),
+        size(
+            px(rect.size.width as f32 / scale_x),
+            px(rect.size.height as f32 / scale_y),
+        ),
+    )
 }
 
 fn preference() -> Option<PathBuf> {
@@ -183,5 +204,24 @@ pub(super) fn set_style(window: &Window, show: bool) -> Result<(), String> {
             ShowWindow(handle, SW_SHOW);
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tray_icon::dpi::{PhysicalPosition, PhysicalSize};
+
+    #[test]
+    fn mixed_dpi_scales_the_whole_tray_rect_from_the_virtual_desktop_origin() {
+        for dpi in [96, 120, 144, 168, 192] {
+            let scale = f64::from(dpi) / 96.;
+            let rect = tray_icon::Rect {
+                position: PhysicalPosition::new(-220. * scale, -40. * scale),
+                size: PhysicalSize::new((24. * scale) as u32, (32. * scale) as u32),
+            };
+            let expected = Bounds::new(point(px(-220.), px(-40.)), size(px(24.), px(32.)));
+            assert_eq!(logical_icon(rect, dpi, dpi), expected);
+        }
     }
 }
