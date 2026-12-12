@@ -7,6 +7,8 @@
 - The quick panel uses the full tray icon position, including overflow icons and taskbars on another monitor. Opening a new Settings window from the tray uses that monitor.
 - The Windows updater recognizes the standard MSI installation across path formats and rejects empty portable executables. A launch failure rolls back the staged portable copy or tries to restore the previous Mac bundle.
 - Codex hooks preserve subagent identity through playback. Re-enabling speech filters older timestamped records and queued jobs for affected sessions.
+- The speech queue keeps replies from different sessions separate even when their message IDs match.
+- Windows reads settings and Codex hook files saved with a UTF-8 byte order mark. Migration backups preserve the original file bytes.
 
 ## 1.2.0 - 2026-12-12
 
