@@ -140,6 +140,8 @@ pub fn value_label(key: &str, value: &Value) -> String {
         "kokoro" => "Kokoro",
         "command" => "Custom command",
         "inherit" => "Use global mode",
+        "codex" if key == "agent_target" => "Codex",
+        "claude" if key == "agent_target" => "Claude Code",
         "final_only" => "Completions only",
         "commentary_and_final" => "Progress and completions",
         "off" => "Off",
@@ -159,8 +161,14 @@ pub fn setup_defaults(current: &Value) -> Value {
         form[key] = current[key].clone();
     }
     form["before"] = form.clone();
+    form["agent_target"] = json!("codex");
     form["instruction_scope"] = json!("global");
-    for key in ["start_runtime", "test_voice", "install_codex_hook"] {
+    for key in [
+        "start_runtime",
+        "test_voice",
+        "install_codex_hook",
+        "install_claude_hook",
+    ] {
         form[key] = json!(false);
     }
     form
@@ -257,6 +265,7 @@ mod tests {
             "install_kokoro",
             "accept_kokoro_license",
             "install_codex_hook",
+            "install_claude_hook",
             "start_runtime",
             "test_voice",
         ] {

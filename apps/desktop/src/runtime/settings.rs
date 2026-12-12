@@ -1,6 +1,6 @@
 //! Translate the compact desktop form into the native CLI's reviewed setup request or
 //! a minimal settings patch. Neither operation writes a user file from the GUI.
-use super::{Result, Value, json};
+use super::{Assistant, Result, Value, json};
 
 const SCHEDULE: [&str; 4] = [
     "cleanup_enabled",
@@ -293,11 +293,13 @@ pub(super) fn reviewed(request: &Value, current: &Value) -> Result<Value> {
         review[key] = request[key].clone();
     }
     for key in [
+        "agent_target",
         "instruction_scope",
         "project_path",
         "start_runtime",
         "test_voice",
         "install_codex_hook",
+        "install_claude_hook",
         "install_kokoro",
         "install_piper",
         "accept_kokoro_license",
@@ -314,8 +316,9 @@ pub(super) fn reviewed(request: &Value, current: &Value) -> Result<Value> {
 }
 
 pub(super) fn make_plan(request: &Value, windows: bool) -> Result<Value> {
+    let target = Assistant::setup_target(request)?;
     let mut plan = json!({
-        "version":1,"agent_target":"codex",
+        "version":1,"agent_target":target.id(),
         "language":request.get("language").unwrap_or(&request["line_language"]),
         "tts":request["tts"], "speak_mode":request["speak_mode"],
         "attention_enabled":request["attention_enabled"],
@@ -332,6 +335,7 @@ pub(super) fn make_plan(request: &Value, windows: bool) -> Result<Value> {
         "start_runtime",
         "test_voice",
         "install_codex_hook",
+        "install_claude_hook",
         "install_kokoro",
         "install_piper",
         "accept_kokoro_license",
@@ -342,6 +346,13 @@ pub(super) fn make_plan(request: &Value, windows: bool) -> Result<Value> {
             .map_or(Some(false), Value::as_bool)
             .ok_or("Invalid setup choice")?;
         plan[name] = flag.into();
+    }
+    for assistant in [Assistant::Codex, Assistant::Claude] {
+        if assistant != target && plan[assistant.hook_key()] == true {
+            return Err(
+                "The selected hooks do not match the assistant. Review setup again.".into(),
+            );
+        }
     }
     for id in ["piper", "kokoro"] {
         let download = plan[format!("install_{id}")] == true;

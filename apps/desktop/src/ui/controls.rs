@@ -90,7 +90,7 @@ fn button_base(
     intent: Intent,
 ) -> Stateful<Div> {
     let label = label.into();
-    div()
+    super::keyboard::revealable(div(), cx)
         .id(SharedString::from(id.into()))
         .focusable()
         .tab_stop(true)
@@ -134,7 +134,7 @@ pub fn toggle(
     on: bool,
     intent: Intent,
 ) -> Stateful<Div> {
-    row()
+    super::keyboard::revealable(row(), cx)
         .id(SharedString::from(format!("switch-{key}")))
         .cursor_pointer()
         .focusable()
@@ -212,6 +212,7 @@ impl Desktop {
             }
             "speak_mode" => json!(["final_only", "commentary_and_final", "off"]),
             "instruction_scope" => json!(["global", "project"]),
+            "agent_target" if form == Form::Setup => json!(["codex", "claude"]),
             "tts" => Value::Array(
                 self.info["backend_options"]
                     .as_array()
@@ -262,6 +263,7 @@ impl Desktop {
                 format!("{label}    ▾"),
                 Intent::ShowOptions(form, key, name, options),
             )
+            .track_focus(&self.keyboard.picker_handle(form, key, cx))
             .max_w(px(250.))
             .overflow_hidden()
             .aria_label(SharedString::from(format!("{name}, {label}"))),

@@ -3,6 +3,9 @@ use super::{Desktop, setup_defaults, state::Page};
 use gpui::{Bounds, WindowBounds, WindowKind, WindowOptions, prelude::*, px, size};
 use serde_json::json;
 
+#[cfg(test)]
+mod keyboard_tests;
+
 fn fixture(page: Page, quick: bool) -> Desktop {
     let mut app = Desktop {
         page,
@@ -30,6 +33,8 @@ fn fixture(page: Page, quick: bool) -> Desktop {
 }
 
 pub fn render() {
+    let compact = std::env::args_os().skip(3).any(|arg| arg == "--compact");
+    let claude = std::env::args_os().skip(3).any(|arg| arg == "--claude");
     let output = std::path::PathBuf::from(
         std::env::args_os()
             .nth(2)
@@ -57,10 +62,11 @@ pub fn render() {
                     .map(|page| (page, false))
                     .chain([(Page::General, true)])
                 {
-                    let extent = if quick {
-                        size(px(368.), px(454.))
-                    } else {
-                        size(px(824.), px(696.))
+                    let extent = match (quick, compact) {
+                        (true, true) => size(px(302.), px(390.)),
+                        (true, false) => size(px(368.), px(454.)),
+                        (false, true) => size(px(640.), px(440.)),
+                        (false, false) => size(px(824.), px(696.)),
                     };
                     let name = if quick { "Quick" } else { page.name() };
                     let window = cx
@@ -76,7 +82,16 @@ pub fn render() {
                                 focus: false,
                                 ..Default::default()
                             },
-                            move |_, cx| cx.new(|_| fixture(page, quick)),
+                            move |_, cx| {
+                                cx.new(|_| {
+                                    let mut view = fixture(page, quick);
+                                    if claude {
+                                        view.setup["agent_target"] = "claude".into();
+                                        view.setup["install_claude_hook"] = true.into();
+                                    }
+                                    view
+                                })
+                            },
                         )
                         .await
                         .expect("Create offscreen window");

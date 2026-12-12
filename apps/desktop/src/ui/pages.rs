@@ -122,7 +122,7 @@ impl Desktop {
                     ),
                 ),
                 setting(
-                    "Voice and Codex setup",
+                    "Voice and assistant setup",
                     "",
                     button(cx, "setup", "Setup Assistant", Navigate(Page::Setup)),
                 ),
@@ -322,19 +322,9 @@ impl Desktop {
     fn integration_panel(&self, cx: &Context<Self>, agent: Assistant) -> Div {
         let id = agent.id();
         let registered = self.integrations.values[id]["registered"] == true;
-        let (enabled, mode, subagents, file) = match agent {
-            Assistant::Codex => (
-                "codex/enabled",
-                "codex/speak_mode",
-                "codex/subagents",
-                "AGENTS.md",
-            ),
-            Assistant::Claude => (
-                "claude/enabled",
-                "claude/speak_mode",
-                "claude/subagents",
-                "CLAUDE.md",
-            ),
+        let (enabled, mode, subagents) = match agent {
+            Assistant::Codex => ("codex/enabled", "codex/speak_mode", "codex/subagents"),
+            Assistant::Claude => ("claude/enabled", "claude/speak_mode", "claude/subagents"),
         };
         let (state, label) = if registered {
             ("Registered", "Disconnect")
@@ -376,7 +366,7 @@ impl Desktop {
                 self.picker(cx, Integrations, mode, "Speak mode"),
                 self.switch(cx, Integrations, subagents, "Include subagents", ""),
                 setting(
-                    file,
+                    agent.instruction_file(),
                     "Paste into your project or global instructions.",
                     button(
                         cx,
@@ -583,23 +573,38 @@ impl Desktop {
     }
 
     fn complete_page(&self, cx: &Context<Self>) -> Div {
+        let agent = Assistant::setup_target(&self.setup).unwrap_or(Assistant::Codex);
+        let instructions = match agent {
+            Assistant::Claude if self.setup[agent.hook_key()] == true => {
+                "Paste the spoken-line instructions in CLAUDE.md. Start a new local Claude Code session to load the hooks."
+            }
+            Assistant::Claude => {
+                "Paste the spoken-line instructions in CLAUDE.md. Check Claude Code in Integrations, then start a new local session."
+            }
+            Assistant::Codex => {
+                "Paste the spoken-line instructions in AGENTS.md. Review any new commands in Codex under /hooks and start a new session."
+            }
+        };
         let actions = row()
             .when(!self.instructions.is_empty(), |r| {
                 r.child(button(cx, "copy-setup", "Copy instructions", CopySetup))
             })
             .child(primary(cx, "done", "Done", Navigate(Page::General)));
-        col().gap_4()
+        col()
+            .gap_4()
             .child(heading("Your settings are saved."))
-            .child(hint("Paste the spoken-line instructions in AGENTS.md. Review any new commands in Codex under /hooks and start a new session."))
+            .child(hint(instructions))
             .child(actions)
     }
 
     fn review_page(&self, cx: &Context<Self>) -> Div {
         let data = &self.setup;
+        let agent = Assistant::setup_target(data).unwrap_or(Assistant::Codex);
         let mut base = col().gap_4();
         base = base.child(block(
             "Your choices",
             vec![
+                setting("Assistant", agent.instruction_file(), hint(agent.label())),
                 setting(
                     "Voice",
                     value_label("tts", &data["tts"]),
@@ -607,19 +612,31 @@ impl Desktop {
                 ),
                 setting(
                     "Speech",
-                    "",
+                    if data["attention_enabled"] == true {
+                        "Attention alerts on"
+                    } else {
+                        "Attention alerts off"
+                    },
                     hint(value_label("speak_mode", &data["speak_mode"])),
                 ),
                 setting(
                     "Instructions",
-                    data["project_path"].as_str().unwrap_or_default(),
+                    if data["instruction_scope"] == "project" {
+                        data["project_path"].as_str().unwrap_or_default()
+                    } else {
+                        ""
+                    },
                     hint(value_label("instruction_scope", &data["instruction_scope"])),
                 ),
                 setting(
-                    "Direct hooks",
-                    "",
-                    hint(if data["install_codex_hook"] == true {
-                        "Register"
+                    format!("{} hooks", agent.label()),
+                    "Applies to this account.",
+                    hint(if data[agent.hook_key()] == true {
+                        if agent == Assistant::Claude {
+                            "Register and enable speech"
+                        } else {
+                            "Register"
+                        }
                     } else {
                         "Keep unchanged"
                     }),
@@ -667,18 +684,18 @@ impl Desktop {
                 ],
             ));
         }
-        base.child(
-            row()
-                .child(button(cx, "back", "Back", Navigate(Page::Setup)))
-                .child(primary(cx, "apply-setup", "Apply setup", FinishSetup)),
-        )
+        base
     }
 
     fn setup_page(&self, cx: &Context<Self>) -> Div {
         let data = &self.setup;
-        let base = col().gap_4();
+        let agent = Assistant::setup_target(data).unwrap_or(Assistant::Codex);
+        let base = col().gap_3();
         let project = data["instruction_scope"] == "project";
-        let mut options = vec![self.picker(cx, Setup, "instruction_scope", "Instruction scope")];
+        let mut options = vec![
+            self.picker(cx, Setup, "agent_target", "Assistant"),
+            self.picker(cx, Setup, "instruction_scope", "Instruction scope"),
+        ];
         if project {
             options.push(setting(
                 "Project",
@@ -692,9 +709,17 @@ impl Desktop {
             self.switch(
                 cx,
                 Setup,
-                "install_codex_hook",
-                "Register direct Codex hooks",
-                "Leave off if using the plugin.",
+                agent.hook_key(),
+                if agent == Assistant::Claude {
+                    "Connect Claude Code"
+                } else {
+                    "Register direct Codex hooks"
+                },
+                if agent == Assistant::Claude {
+                    "Register hooks and enable speech for this account."
+                } else {
+                    "Leave off if using the plugin."
+                },
             ),
             self.switch(
                 cx,
@@ -705,31 +730,22 @@ impl Desktop {
             ),
             self.switch(cx, Setup, "test_voice", "Play a voice test after setup", ""),
         ]);
+        let rows = |items: Vec<Div>| {
+            items
+                .into_iter()
+                .map(|r| r.min_h(gpui::px(44.)).py(gpui::px(5.)))
+                .collect()
+        };
         base.child(block(
             "Speech",
-            vec![
+            rows(vec![
                 self.picker(cx, Setup, "line_language", "Language"),
                 self.picker(cx, Setup, "tts", "Voice engine"),
                 self.picker(cx, Setup, "speak_mode", "Speak mode"),
                 self.switch(cx, Setup, "attention_enabled", "Attention alerts", ""),
-            ],
+            ]),
         ))
-        .child(block("Connect and start", options))
-        .child(
-            row()
-                .child(button(
-                    cx,
-                    "cancel-setup",
-                    "Cancel",
-                    Navigate(Page::General),
-                ))
-                .child(primary(
-                    cx,
-                    "review",
-                    "Review setup",
-                    Navigate(Page::Review),
-                )),
-        )
+        .child(block("Connect and start", rows(options)))
     }
 
     fn models(&self, cx: &Context<Self>) -> Div {

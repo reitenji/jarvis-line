@@ -2,6 +2,7 @@ mod controls;
 #[cfg(feature = "visual-tests")]
 pub(crate) mod fixtures;
 mod frame;
+mod keyboard;
 mod pages;
 mod state;
 
@@ -13,7 +14,7 @@ use gpui::{ClipboardItem, Context, PathPromptOptions, Window, prelude::*};
 use serde_json::{Value, json};
 use state::{Draft, Page, setup_defaults, setup_request};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Form {
     Settings,
     Voice,
@@ -45,7 +46,7 @@ enum Intent {
     Quit,
 }
 enum Overlay {
-    Options(Form, &'static str, &'static str, Vec<Value>),
+    Options(keyboard::Picker),
     Confirm(String, String, Action),
 }
 #[derive(Default)]
@@ -64,6 +65,7 @@ pub struct Desktop {
     storage: Value,
     release: Value,
     overlay: Option<Overlay>,
+    keyboard: keyboard::Keyboard,
     pending: Option<Action>,
     queued: Option<Action>,
     notice: String,
@@ -139,7 +141,7 @@ impl Desktop {
         self.overlay = None;
         self.message("", false);
         if page == Page::Setup && self.page != Page::Review {
-            if self.prefs.dirty() {
+            if self.prefs.dirty() || self.integrations.dirty() || self.voice.dirty() {
                 self.message("Apply or revert your changes before starting setup.", true);
                 return;
             }
@@ -166,6 +168,11 @@ impl Desktop {
             Form::Voice => &mut self.voice.values,
             Form::Integrations => &mut self.integrations.values,
             Form::Setup => {
+                if key == "agent_target" && self.setup[key] != value {
+                    for assistant in [Assistant::Codex, Assistant::Claude] {
+                        self.setup[assistant.hook_key()] = false.into();
+                    }
+                }
                 if key == "tts" || key == "line_language" {
                     self.accepted_license = false;
                 }
@@ -216,6 +223,7 @@ impl Desktop {
     }
     fn handle(&mut self, event: Intent, window: &mut Window, cx: &mut Context<Self>) {
         use Intent::*;
+        let had_overlay = self.overlay.is_some();
         match event {
             Close => {
                 shell::close(window, cx);
@@ -251,7 +259,10 @@ impl Desktop {
             Run(a) => self.dispatch(a, cx),
             Select(form, key, value) => self.select(form, key, value),
             ShowOptions(form, key, name, options) => {
-                self.overlay = Some(Overlay::Options(form, key, name, options))
+                let current = controls::get(self.form(form), key);
+                if let Some(picker) = keyboard::Picker::new(form, key, name, options, current) {
+                    self.overlay = Some(Overlay::Options(picker));
+                }
             }
             Confirm(_, _, Action::InstallUpdate(_))
                 if self.prefs.dirty() || self.integrations.dirty() || self.voice.dirty() =>
@@ -303,6 +314,13 @@ impl Desktop {
             AcceptLicense => self.accepted_license = !self.accepted_license,
             FinishSetup => {
                 match setup_request(&self.setup, self.missing_model(), self.accepted_license) {
+                    Ok(data) if data["install_claude_hook"] == true => {
+                        self.overlay=Some(Overlay::Confirm(
+                            "Connect Claude Code?".into(),
+                            "Register hooks for this account and allow Jarvis Line to read local sessions in ~/.claude/projects for spoken updates. The instruction scope only determines where to paste CLAUDE.md instructions.".into(),
+                            Action::Setup(data),
+                        ));
+                    }
                     Ok(data) => self.dispatch(Action::Setup(data), cx),
                     Err(e) => self.message(e, true),
                 }
@@ -324,6 +342,10 @@ impl Desktop {
                     _=>self.message("Paste a JSON array with an absolute executable path and a {text} argument.",true),
                 }
             }
+        }
+        if had_overlay != self.overlay.is_some() {
+            self.keyboard
+                .changed_overlay(self.overlay.is_some(), window, cx);
         }
         cx.notify();
     }
@@ -457,6 +479,7 @@ impl Desktop {
             }
             TestVoice => self.message("Voice test finished.", false),
             Setup(_) => {
+                self.integrations = Draft::default();
                 self.instructions = data["instruction"]["text"]
                     .as_str()
                     .unwrap_or_default()

@@ -151,6 +151,32 @@ fn mac_voice_switch_applies_reviewed_command_edits() {
 }
 
 #[test]
+fn setup_keeps_hooks_bound_to_the_reviewed_assistant() {
+    let current = draft();
+    let mut request = current.clone();
+    request["before"] = current.clone();
+    request["agent_target"] = "claude".into();
+    request["install_claude_hook"] = true.into();
+    let review = settings::reviewed(&request, &current).unwrap();
+    for windows in [true, false] {
+        let plan = make_plan(&review, windows).unwrap();
+        assert_eq!(plan["agent_target"], "claude");
+        assert_eq!(plan["install_claude_hook"], true);
+        assert_eq!(plan["install_codex_hook"], false);
+        assert_eq!(plan["start_runtime"], false);
+        let mut mismatched = review.clone();
+        mismatched["install_codex_hook"] = true.into();
+        assert!(make_plan(&mismatched, windows).is_err());
+        mismatched["agent_target"] = "codex".into();
+        mismatched["install_codex_hook"] = false.into();
+        assert!(make_plan(&mismatched, windows).is_err());
+        mismatched["agent_target"] = "other".into();
+        mismatched["install_claude_hook"] = false.into();
+        assert!(make_plan(&mismatched, windows).is_err());
+    }
+}
+
+#[test]
 fn reviewed_setup_never_defaults_to_side_effects() {
     let mut request = draft();
     request["tts"] = "piper".into();
@@ -158,6 +184,7 @@ fn reviewed_setup_never_defaults_to_side_effects() {
         let plan = make_plan(&request, windows).unwrap();
         for key in [
             "install_codex_hook",
+            "install_claude_hook",
             "start_runtime",
             "test_voice",
             "install_piper",
@@ -209,6 +236,8 @@ fn reject_unreviewed_or_invalid_settings() {
         json!({"install_piper":true}),
         json!({"start_runtime":true}),
         json!({"install_codex_hook":true}),
+        json!({"install_claude_hook":true}),
+        json!({"agent_target":"claude"}),
         json!({"volume_percent":101}),
         json!({"command_editor":"cmd /c x"}),
         json!({"maintenance":{"junk":false}}),

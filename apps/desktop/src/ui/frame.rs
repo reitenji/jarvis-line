@@ -65,7 +65,7 @@ impl Desktop {
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
-                        .tab_stop(true)
+                        .tab_stop(self.overlay.is_none())
                         .focusable()
                         .role(Role::Button)
                         .aria_label(name)
@@ -163,13 +163,7 @@ impl Desktop {
             )
     }
     fn footer(&self, cx: &Context<Self>) -> Div {
-        let dirty = if self.page == Page::Integrations {
-            self.integrations.dirty()
-        } else if self.page == Page::Models {
-            self.voice.dirty()
-        } else {
-            self.prefs.dirty() && !matches!(self.page, Page::Setup | Page::Review | Page::Complete)
-        };
+        let dirty = self.current_dirty();
         let text = match self.queued.as_ref().or(self.pending.as_ref()) {
             Some(Action::InstallUpdate(_)) => "Downloading and verifying the update…",
             Some(Action::CheckUpdate) => "Checking GitHub for updates…",
@@ -184,7 +178,8 @@ impl Desktop {
             Some(Action::TestVoice) => "Playing the voice sample…",
             Some(_) => "Working…",
         };
-        if !dirty && text.is_empty() {
+        let setup = self.online && matches!(self.page, Page::Setup | Page::Review);
+        if !dirty && text.is_empty() && !setup {
             return div();
         }
         row()
@@ -205,8 +200,37 @@ impl Desktop {
                 r.child(button(cx, "revert", "Revert", Intent::Revert))
                     .child(primary(cx, "apply", "Apply", Intent::Save))
             })
+            .when(setup && !self.busy(), |r| {
+                let actions = row()
+                    .flex_shrink_0()
+                    .debug_selector(|| "setup-actions".into());
+                r.child(if self.page == Page::Setup {
+                    actions
+                        .child(button(
+                            cx,
+                            "cancel-setup",
+                            "Cancel",
+                            Intent::Navigate(Page::General),
+                        ))
+                        .child(primary(
+                            cx,
+                            "review",
+                            "Review setup",
+                            Intent::Navigate(Page::Review),
+                        ))
+                } else {
+                    actions
+                        .child(button(cx, "back", "Back", Intent::Navigate(Page::Setup)))
+                        .child(primary(
+                            cx,
+                            "apply-setup",
+                            "Apply setup",
+                            Intent::FinishSetup,
+                        ))
+                })
+            })
     }
-    fn quick(&self, cx: &Context<Self>) -> Div {
+    fn quick(&self, compact: bool, cx: &Context<Self>) -> Div {
         let cfg = &self.info["current"];
         let status = &self.info["status"];
         let n = status["queue_jobs"].as_u64().unwrap_or(0);
@@ -219,6 +243,7 @@ impl Desktop {
         let mut changes = cfg.clone();
         changes["attention_enabled"] = (!attention).into();
         let request = serde_json::json!({"before":cfg,"changes":changes});
+        let item = |r: Div| r.min_h(px(if compact { 38. } else { 46. })).py(px(5.));
         let options = col()
             .flex_shrink_0()
             .bg(rgb(PANEL))
@@ -226,18 +251,18 @@ impl Desktop {
             .border_1()
             .border_color(rgb(LINE))
             .px_3()
-            .child(setting(
+            .child(item(setting(
                 "Voice",
                 "",
                 hint(value_label("tts", &cfg["tts"])).text_color(rgb(ACCENT)),
-            ))
+            )))
             .child(
-                setting("Speak mode", "", hint(mode))
+                item(setting("Speak mode", "", hint(mode)))
                     .border_t_1()
                     .border_color(rgb(LINE)),
             )
             .child(
-                setting(
+                item(setting(
                     "Audio worker",
                     "",
                     hint(if status["audio_worker"]["running"] == true {
@@ -247,12 +272,12 @@ impl Desktop {
                     } else {
                         "Stopped"
                     }),
-                )
+                ))
                 .border_t_1()
                 .border_color(rgb(LINE)),
             )
             .child(
-                setting(
+                item(setting(
                     "Queue",
                     "",
                     hint(if n == 0 {
@@ -260,12 +285,12 @@ impl Desktop {
                     } else {
                         format!("{n} pending")
                     }),
-                )
+                ))
                 .border_t_1()
                 .border_color(rgb(LINE)),
             )
             .child(
-                setting(
+                item(setting(
                     "Attention alerts",
                     "",
                     toggle(
@@ -275,19 +300,20 @@ impl Desktop {
                         attention,
                         Intent::Run(Action::Save(request)),
                     ),
-                )
+                ))
                 .border_t_1()
                 .border_color(rgb(LINE)),
             );
         col()
-            .size_full()
-            .p_4()
-            .gap_3()
+            .min_h_full()
+            .when(compact, |e| e.p_3().gap_2())
+            .when(!compact, |e| e.p_4().gap_3())
             .bg(rgb(BG))
             .border_1()
             .border_color(rgb(LINE))
             .child(
                 row()
+                    .flex_shrink_0()
                     .child(waveform())
                     .child(
                         col()
@@ -300,6 +326,7 @@ impl Desktop {
             .when(self.online, |body| {
                 body.child(options).child(
                     row()
+                        .flex_shrink_0()
                         .child(
                             primary(cx, "test", "Test voice", Intent::Run(Action::TestVoice))
                                 .flex_1(),
@@ -325,18 +352,30 @@ impl Desktop {
                 )
             })
             .child(
-                hint(self.notice.chars().take(75).collect::<String>())
-                    .text_color(rgb(if self.error { RED } else { SECONDARY }))
+                col()
                     .flex_1()
-                    .overflow_hidden(),
+                    .justify_center()
+                    .when(!self.notice.is_empty(), |view| {
+                        view.child(
+                            hint(self.notice.chars().take(75).collect::<String>())
+                                .text_color(rgb(if self.error { RED } else { SECONDARY }))
+                                .flex_shrink_0(),
+                        )
+                    }),
             )
             .child(
                 row()
+                    .flex_shrink_0()
+                    .debug_selector(|| "tray-actions".into())
                     .child(button(cx, "settings", "Settings", Intent::Settings).flex_1())
                     .child(button(cx, "quit", "Quit", Intent::Quit)),
             )
     }
     fn overlay(&self, overlay: &Overlay, cx: &Context<Self>) -> Div {
+        let label = match overlay {
+            Overlay::Confirm(title, ..) => title.clone(),
+            Overlay::Options(picker) => picker.name.to_owned(),
+        };
         let body = match overlay {
             Overlay::Confirm(title, text, action) => {
                 let label = match action {
@@ -347,6 +386,7 @@ impl Desktop {
                     Action::Connect(_, true) => "Connect",
                     Action::Connect(_, false) => "Disconnect",
                     Action::SaveIntegrations(_) => "Enable and apply",
+                    Action::Setup(_) => "Connect and apply",
                     _ => "Continue",
                 };
                 col()
@@ -356,45 +396,63 @@ impl Desktop {
                     .child(
                         row()
                             .justify_end()
-                            .child(button(cx, "cancel", "Cancel", Intent::Cancel))
+                            .child(
+                                button(cx, "cancel", "Cancel", Intent::Cancel)
+                                    .when_some(self.keyboard.dialog(), |el, h| el.track_focus(&h)),
+                            )
                             .child(primary(cx, "approve", label, Intent::Approve)),
                     )
             }
-            Overlay::Options(form, key, name, options) => {
-                let current = get(self.form(*form), key);
+            Overlay::Options(picker) => {
+                let key = picker.key;
+                let current = get(self.form(picker.form), key);
                 col()
                     .gap_3()
-                    .child(row().justify_between().child(heading(*name)).child(button(
-                        cx,
-                        "cancel",
-                        "Close",
-                        Intent::Cancel,
-                    )))
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(heading(picker.name))
+                            .child(button(cx, "cancel", "Close", Intent::Cancel)),
+                    )
                     .child(
                         col()
                             .id("picker-list")
+                            .role(Role::ListBox)
+                            .aria_label(picker.name)
+                            .when_some(self.keyboard.dialog(), |r, h| r.track_focus(&h))
+                            .tab_stop(true)
+                            .track_scroll(&picker.scroll)
                             .gap_1()
                             .max_h(px(330.))
                             .overflow_y_scroll()
-                            .children(options.iter().enumerate().map(|(i, item)| {
+                            .children(picker.options.iter().enumerate().map(|(i, item)| {
                                 let value = value_label(key.rsplit('/').next().unwrap(), item);
                                 button(
                                     cx,
                                     format!("option-{key}-{i}"),
                                     value,
-                                    Intent::Select(*form, key, item.clone()),
+                                    Intent::Select(picker.form, key, item.clone()),
                                 )
+                                .tab_stop(false)
+                                .role(Role::ListBoxOption)
+                                .aria_selected(item == current)
                                 .justify_start()
                                 .w_full()
-                                .when(item == current, |r| {
-                                    r.bg(rgb(SELECTED)).border_color(rgb(ACCENT))
+                                .when(item == current, |r| r.bg(rgb(SELECTED)))
+                                .when(i == picker.cursor, |r| {
+                                    r.aria_active_descendant().border_color(rgb(ACCENT))
                                 })
                             })),
                     )
             }
         };
         row().size_full().justify_center().bg(rgb(SIDE)).child(
-            body.w(px(420.))
+            body.id("dialog")
+                .role(Role::Dialog)
+                .aria_label(SharedString::from(label))
+                .w(px(420.))
+                .max_h_full()
+                .overflow_y_scroll()
                 .bg(rgb(PANEL))
                 .p_5()
                 .border_1()
@@ -405,7 +463,10 @@ impl Desktop {
 }
 
 impl Render for Desktop {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let focus = self
+            .keyboard
+            .root(self.page, self.overlay.is_some(), window, cx);
         let root = col()
             .size_full()
             .text_color(rgb(INK))
@@ -413,24 +474,23 @@ impl Render for Desktop {
             .text_size(px(15.))
             .line_height(px(21.))
             .id("jarvis")
+            .track_focus(&focus)
+            .tab_stop(false)
             .role(Role::Application)
             .aria_label("Jarvis Line")
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                match event.keystroke.key.as_str() {
-                    "tab" => {
-                        if event.keystroke.modifiers.shift {
-                            window.focus_prev(cx)
-                        } else {
-                            window.focus_next(cx)
-                        }
-                        cx.stop_propagation();
-                    }
-                    "escape" if this.overlay.is_some() => this.handle(Intent::Cancel, window, cx),
-                    _ => (),
-                }
-            }));
+            .on_key_down(cx.listener(Self::key_down));
         if self.quick {
-            return root.child(self.quick(cx));
+            let compact = window.viewport_size().height < px(440.);
+            return root.child(
+                col()
+                    .id("quick-panel")
+                    .track_focus(&self.keyboard.region(cx))
+                    .tab_stop(false)
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.keyboard.content)
+                    .child(self.quick(compact, cx).flex_shrink_0()),
+            );
         }
         let root = root.child(self.header(cx));
         if let Some(overlay) = &self.overlay {
@@ -445,6 +505,7 @@ impl Render for Desktop {
                     .px_6()
                     .pt_5()
                     .pb_4()
+                    .flex_shrink_0()
                     .justify_between()
                     .child(
                         heading(self.page.name())
@@ -461,6 +522,9 @@ impl Render for Desktop {
             .child(
                 col()
                     .id(SharedString::from(format!("content-{}", self.page.name())))
+                    .track_focus(&self.keyboard.region(cx))
+                    .tab_stop(false)
+                    .track_scroll(&self.keyboard.content)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()

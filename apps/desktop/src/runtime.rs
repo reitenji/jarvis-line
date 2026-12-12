@@ -26,6 +26,26 @@ pub enum Assistant {
 }
 
 impl Assistant {
+    pub fn setup_target(request: &Value) -> Result<Self> {
+        match request.get("agent_target") {
+            None => Ok(Self::Codex),
+            Some(target) if target == "codex" => Ok(Self::Codex),
+            Some(target) if target == "claude" => Ok(Self::Claude),
+            _ => Err("Choose Codex or Claude Code in Setup Assistant.".into()),
+        }
+    }
+    pub fn instruction_file(self) -> &'static str {
+        match self {
+            Self::Codex => "AGENTS.md",
+            Self::Claude => "CLAUDE.md",
+        }
+    }
+    pub fn hook_key(self) -> &'static str {
+        match self {
+            Self::Codex => "install_codex_hook",
+            Self::Claude => "install_claude_hook",
+        }
+    }
     pub fn id(self) -> &'static str {
         match self {
             Self::Codex => "codex",
