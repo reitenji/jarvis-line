@@ -38,8 +38,27 @@ fn phase(value: &Value) -> Option<&'static str> {
     }
 }
 pub(super) fn trace(p: &Paths) -> R<Vec<Value>> {
-    let Some(b) = io::read(&p.hooks().join("jarvis_line_trace.jsonl"))? else {
+    use std::io::{Read, Seek, SeekFrom};
+    let Some(mut file) = io::source(&p.hooks().join("jarvis_line_trace.jsonl"))? else {
         return Ok(vec![]);
+    };
+    // Bound memory and disk reads even if a busy session has a long trace.
+    const CAP: u64 = 256 * 1024;
+    let start = file
+        .metadata()
+        .map_err(|e| e.to_string())?
+        .len()
+        .saturating_sub(CAP);
+    file.seek(SeekFrom::Start(start))
+        .map_err(|e| e.to_string())?;
+    let mut data = Vec::new();
+    file.take(CAP)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    let b = if start == 0 {
+        data.as_slice()
+    } else {
+        data.splitn(2, |b| *b == b'\n').nth(1).unwrap_or_default()
     };
     let mut grouped = BTreeMap::<String, Value>::new();
     for line in b
@@ -70,6 +89,7 @@ pub(super) fn trace(p: &Paths) -> R<Vec<Value>> {
         );
         rec["updated_ts_ms"] = ts.into();
         rec["state"] = event.into();
+        crate::delivery::copy_decision(&v, rec);
         if let Some(ph) = phase(&v["phase"]) {
             rec["phase"] = ph.into()
         }
@@ -193,33 +213,6 @@ fn prune(p: &Paths) -> R<bool> {
     .map_err(|e| e.to_string())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-
-    #[test]
-    fn diagnostics_reports_final_delivery_and_queue_phase_from_windows_jobs() {
-        let temp = tempfile::tempdir().unwrap();
-        let p = Paths {
-            home: temp.path().join("profile"),
-            local: temp.path().join("local"),
-        };
-        fs::create_dir_all(p.hooks()).unwrap();
-        let trace = json!({"message_id":"example","event":"completed","phase":"final_answer","ts_ms":42,"text":"private content"});
-        fs::write(p.hooks().join("jarvis_line_trace.jsonl"), trace.to_string()).unwrap();
-        fs::write(
-            p.hooks().join(QUEUE),
-            json!({"jobs":[{"phase":"final_answer","enqueued_ts_ms":now()}]}).to_string(),
-        )
-        .unwrap();
-        let report = snapshot(&p, temp.path()).unwrap();
-        assert_eq!(report["deliveries"][0]["phase"], "final");
-        assert_eq!(report["deliveries"][0]["state"], "completed");
-        assert!(report["deliveries"][0].get("text").is_none());
-        assert_eq!(report["queue"]["phase_counts"]["final"], 1);
-    }
-}
 pub fn run(p: &Paths, bin: &Path, a: &[&str]) -> R<u8> {
     let args: Vec<_> = a.iter().copied().filter(|s| *s != "--json").collect();
     match args.as_slice() {
@@ -266,5 +259,55 @@ pub fn run(p: &Paths, bin: &Path, a: &[&str]) -> R<u8> {
             Ok(if ok { 0 } else { 1 })
         }
         _ => Err("Expected diagnostics snapshot or recover".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn recent_trace_discards_an_incomplete_first_line_and_old_history() {
+        let temp = tempfile::tempdir().unwrap();
+        let p = Paths {
+            home: temp.path().join("profile"),
+            local: temp.path().join("local"),
+        };
+        fs::create_dir_all(p.hooks()).unwrap();
+        let old = json!({"message_id":"old","event":"completed","ts_ms":1});
+        let latest = json!({"message_id":"new","event":"skipped","ts_ms":3,"source":"claude","reason":"game_mode","setting":"final_only","rule":"project","text":"private"});
+        let rows = format!("{old}\n{}\n{latest}\n", "x".repeat(300 * 1024));
+        fs::write(p.hooks().join("jarvis_line_trace.jsonl"), rows).unwrap();
+        let result = trace(&p).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0]["reason"], "game_mode");
+        assert_eq!(result[0]["source"], "claude");
+        assert!(result[0].get("text").is_none());
+    }
+
+    #[test]
+    fn diagnostics_reports_final_delivery_and_queue_phase_from_windows_jobs() {
+        let temp = tempfile::tempdir().unwrap();
+        let p = Paths {
+            home: temp.path().join("profile"),
+            local: temp.path().join("local"),
+        };
+        fs::create_dir_all(p.hooks()).unwrap();
+        let trace = json!({"message_id":"example","event":"completed","phase":"final_answer","ts_ms":42,"text":"private content","source":"codex","reason":"allowed","setting":"final_only","rule":"assistant","project":true,"assistant_voice":true});
+        fs::write(p.hooks().join("jarvis_line_trace.jsonl"), trace.to_string()).unwrap();
+        fs::write(
+            p.hooks().join(QUEUE),
+            json!({"jobs":[{"phase":"final_answer","enqueued_ts_ms":now()}]}).to_string(),
+        )
+        .unwrap();
+        let report = snapshot(&p, temp.path()).unwrap();
+        assert_eq!(report["deliveries"][0]["phase"], "final");
+        assert_eq!(report["deliveries"][0]["state"], "completed");
+        assert_eq!(report["deliveries"][0]["rule"], "assistant");
+        assert_eq!(report["deliveries"][0]["setting"], "final_only");
+        assert_eq!(report["deliveries"][0]["source"], "codex");
+        assert!(report["deliveries"][0].get("text").is_none());
+        assert_eq!(report["queue"]["phase_counts"]["final"], 1);
     }
 }

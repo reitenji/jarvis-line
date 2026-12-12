@@ -1,4 +1,4 @@
-use gpui::{ActivationPolicy, App, DisplayId, Window};
+use gpui::{ActivationPolicy, App, Bounds, DisplayId, Pixels, Window, point, px, size};
 use objc2_foundation::{MainThreadMarker, NSRect, NSUserDefaults, ns_string};
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -10,7 +10,7 @@ pub(super) fn anchor(
     tray: &tray_icon::TrayIcon,
     _rect: tray_icon::Rect,
     cx: &App,
-) -> Option<(DisplayId, f32, f32)> {
+) -> Option<(DisplayId, Bounds<Pixels>)> {
     let button = tray.ns_status_item()?.button(MainThreadMarker::new()?)?;
     let frame = button.window()?.frame();
     let x = frame.origin.x + frame.size.width / 2.;
@@ -25,7 +25,11 @@ pub(super) fn anchor(
         let left = x - screen.origin.x;
         let top = y - screen.origin.y;
         if (0.0..screen.size.width).contains(&left) && (0.0..screen.size.height).contains(&top) {
-            return Some((display.id(), left as f32, top as f32));
+            let icon = Bounds::centered_at(
+                point(px(left as f32), px(top as f32)),
+                size(px(frame.size.width as f32), px(frame.size.height as f32)),
+            );
+            return Some((display.id(), icon));
         }
     }
     None

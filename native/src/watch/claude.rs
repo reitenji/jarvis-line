@@ -1,5 +1,5 @@
 //! Unix stdin hook entry point. Hook errors must never alter provider decisions.
-use super::{claude_events, events::admit, launch_for, Store};
+use super::{claude_events, events, launch_for, Store};
 use serde_json::Value;
 use std::{
     io::{self, Read},
@@ -43,7 +43,15 @@ pub(super) fn hook(store: &Store, bin: &Path, event: &str) -> io::Result<()> {
     if let Some(a) = claude_events::hook_action(&p, event, &cfg) {
         let _lock = store.lock()?;
         let mut s = store.state()?;
-        admit(store, bin, &mut s, &key, a, &cfg)?;
+        events::finish(
+            store,
+            bin,
+            &mut s,
+            &key,
+            a,
+            &cfg,
+            events::Origin::claude_hook(store, &key, &cfg, &p),
+        )?;
     }
     if matches!(event, "SessionStart" | "Stop") {
         launch_for(store, bin, false, p["session_id"].as_str())?;

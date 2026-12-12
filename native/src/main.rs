@@ -1,5 +1,7 @@
 #[cfg(unix)]
 mod auxiliary;
+mod delivery;
+mod desktop_settings;
 mod help;
 #[cfg(unix)]
 mod instruction_file;
@@ -39,6 +41,13 @@ fn main() -> ExitCode {
         return code;
     }
     match args.as_slice() {
+        #[cfg(any(windows, target_os = "macos"))]
+        [cmd, sub, flag] if cmd == "audio" && sub == "devices" && flag == "--json" => {
+            return report(
+                jarvis_line_native::audio_output::devices()
+                    .map(|items| println!("{}", serde_json::json!({"devices":items}))),
+            );
+        }
         [v] if v == "-V" || v == "--version" => {
             println!("jarvis-line {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;

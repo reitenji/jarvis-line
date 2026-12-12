@@ -60,6 +60,16 @@ answered request. They do not contain the original Codex request or answer.
 Temporary Kokoro audio is deleted after playback by default. A crash or forced
 shutdown can leave temporary files behind under `~/.jarvis-line/tts/generated`.
 
+### Playback controls and portable settings
+
+Project rules store your selected folder paths in local settings. Queued rules use a folder fingerprint. The optional repeat filter remembers digests of completed lines. Delivery diagnostics use fixed labels for the assistant, speech mode, rule and outcome. A short-lived `.jarvis-speaking` marker in the hooks folder drives the waveform.
+
+Full-screen detection compares window bounds with display bounds. It takes no screenshots and saves no titles. The desktop registers a single stop shortcut. Device names and identifiers come from the local operating system. A chosen output identifier and custom Piper paths stay in the local profile.
+
+When macOS system speech needs a specific device or a volume adjustment, Jarvis can render a temporary WAV in a private directory before playback. Normal cleanup removes it. A crash may leave audio files behind.
+
+Exported settings include speech choices and schedules. The export excludes commands, device identifiers, project folders, model paths, hook registrations, transcripts and timers. Import validates allowed fields before showing a draft.
+
 ## Network Activity
 
 Jarvis Line's watcher, queue, and system/Kokoro speech paths run locally. The

@@ -5,18 +5,6 @@ use gpui::{
 };
 use serde_json::{Value, json};
 
-pub const INK: u32 = 0xf3f6fb;
-pub const SECONDARY: u32 = 0xaebaca;
-pub const BG: u32 = 0x15181e;
-pub const SIDE: u32 = 0x101217;
-pub const PANEL: u32 = 0x20242c;
-pub const SURFACE: u32 = 0x2c323c;
-pub const LINE: u32 = 0x343a45;
-pub const ACCENT: u32 = 0x84cfff;
-pub const GREEN: u32 = 0x65d9aa;
-pub const RED: u32 = 0xff948e;
-pub const SELECTED: u32 = 0x204765;
-
 pub fn row() -> Div {
     div().flex().items_center().gap_2()
 }
@@ -27,30 +15,14 @@ pub fn hint(text: impl Into<String>) -> Div {
     div()
         .text_size(px(13.))
         .line_height(px(19.))
-        .text_color(rgb(SECONDARY))
+        .opacity(0.8)
         .child(text.into())
 }
 pub fn heading(text: impl Into<String>) -> Div {
     div()
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(INK))
         .text_size(px(15.))
         .child(text.into())
-}
-pub fn block(title: &'static str, rows: Vec<Div>) -> Div {
-    col().gap_2().flex_shrink_0().child(heading(title)).child(
-        col()
-            .bg(rgb(PANEL))
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(LINE))
-            .px_4()
-            .children(
-                rows.into_iter()
-                    .enumerate()
-                    .map(|(i, r)| r.when(i > 0, |r| r.border_t_1().border_color(rgb(LINE)))),
-            ),
-    )
 }
 pub fn setting(
     title: impl Into<String>,
@@ -59,113 +31,135 @@ pub fn setting(
 ) -> Div {
     let detail = detail.into();
     row()
-        .min_h(px(50.))
-        .py(px(9.))
+        .min_h(px(49.))
+        .py(px(8.))
         .justify_between()
         .child(
             col()
                 .flex_1()
                 .min_w_0()
-                .gap_1()
+                .gap(px(2.))
                 .child(title.into())
                 .when(!detail.is_empty(), |r| r.child(hint(detail))),
         )
         .child(row().flex_shrink_0().child(control))
 }
-pub fn button(
-    cx: &Context<Desktop>,
-    id: impl Into<String>,
-    label: impl Into<String>,
-    intent: Intent,
-) -> Stateful<Div> {
-    button_base(cx, id, label, intent)
-        .hover(|style| style.bg(rgb(0x394350)))
-        .active(|s| s.bg(rgb(SELECTED)))
-        .focus_visible(|s| s.border_color(rgb(ACCENT)))
-}
-fn button_base(
-    cx: &Context<Desktop>,
-    id: impl Into<String>,
-    label: impl Into<String>,
-    intent: Intent,
-) -> Stateful<Div> {
-    let label = label.into();
-    div()
-        .id(SharedString::from(id.into()))
-        .focusable()
-        .tab_stop(true)
-        .role(Role::Button)
-        .aria_label(SharedString::from(label.clone()))
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .justify_center()
-        .flex_shrink_0()
-        .px_3()
-        .h(px(32.))
-        .rounded_md()
-        .text_size(px(14.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(INK))
-        .bg(rgb(SURFACE))
-        .border_1()
-        .border_color(rgb(LINE))
-        .on_click(cx.listener(move |this, _, window, cx| this.handle(intent.clone(), window, cx)))
-        .child(label)
-}
-pub fn primary(
-    cx: &Context<Desktop>,
-    id: &'static str,
-    label: &str,
-    intent: Intent,
-) -> Stateful<Div> {
-    button_base(cx, id, label, intent)
-        .bg(rgb(ACCENT))
-        .border_color(rgb(ACCENT))
-        .text_color(rgb(0x08253a))
-        .hover(|s| s.bg(rgb(0xbbe4ff)))
-        .active(|s| s.bg(rgb(0x68b8ea)))
-        .focus_visible(|s| s.border_color(rgb(INK)))
-}
-pub fn toggle(
-    cx: &Context<Desktop>,
-    key: &str,
-    name: &str,
-    on: bool,
-    intent: Intent,
-) -> Stateful<Div> {
-    row()
-        .id(SharedString::from(format!("switch-{key}")))
-        .cursor_pointer()
-        .focusable()
-        .tab_stop(true)
-        .role(Role::Switch)
-        .aria_label(SharedString::from(name.to_owned()))
-        .aria_toggled(if on { Toggled::True } else { Toggled::False })
-        .px_1()
-        .w(px(44.))
-        .h(px(25.))
-        .rounded_full()
-        .border_1()
-        .border_color(rgb(if on { ACCENT } else { 0x697483 }))
-        .focus_visible(|s| s.border_color(rgb(INK)))
-        .bg(rgb(if on { 0x3184bb } else { 0x525c69 }))
-        .when(on, |r| r.justify_end())
-        .child(div().rounded_full().size(px(17.)).bg(rgb(INK)))
-        .on_click(cx.listener(move |this, _, win, cx| this.handle(intent.clone(), win, cx)))
-}
-pub fn waveform() -> Div {
-    row()
-        .gap(px(3.))
-        .justify_center()
-        .size(px(38.))
-        .bg(rgb(0x193749))
-        .rounded_lg()
-        .children(
-            [7., 15., 24., 11., 18., 7.]
-                .into_iter()
-                .map(|h| div().rounded_full().bg(rgb(ACCENT)).w(px(2.)).h(px(h))),
-        )
+impl Desktop {
+    pub(super) fn block(&self, title: &'static str, rows: Vec<Div>) -> Div {
+        let palette = self.palette;
+        col()
+            .gap_2()
+            .flex_shrink_0()
+            .child(heading(title).pl_1())
+            .child(
+                col()
+                    .bg(rgb(palette.panel))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(rgb(palette.line))
+                    .px_4()
+                    .children(rows.into_iter().enumerate().map(|(i, r)| {
+                        r.when(i > 0, |r| r.border_t_1().border_color(rgb(palette.line)))
+                    })),
+            )
+    }
+    pub(super) fn button(
+        &self,
+        cx: &Context<Desktop>,
+        id: impl Into<String>,
+        label: impl Into<String>,
+        intent: Intent,
+    ) -> Stateful<Div> {
+        let p = self.palette;
+        self.button_base(cx, id, label, intent)
+            .hover(move |style| style.bg(rgb(p.hover)))
+            .active(move |s| s.bg(rgb(p.selected)))
+            .focus_visible(move |s| s.border_color(rgb(p.accent)))
+    }
+    fn button_base(
+        &self,
+        cx: &Context<Desktop>,
+        id: impl Into<String>,
+        label: impl Into<String>,
+        intent: Intent,
+    ) -> Stateful<Div> {
+        let label = label.into();
+        super::keyboard::revealable(div(), cx)
+            .id(SharedString::from(id.into()))
+            .focusable()
+            .tab_stop(true)
+            .role(Role::Button)
+            .aria_label(SharedString::from(label.clone()))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .px_3()
+            .h(px(32.))
+            .rounded(px(8.))
+            .text_size(px(14.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(self.palette.ink))
+            .bg(rgb(self.palette.surface))
+            .border_1()
+            .border_color(rgb(self.palette.outline))
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.handle(intent.clone(), window, cx)),
+            )
+            .child(div().min_w_0().truncate().child(label))
+    }
+    pub(super) fn primary(
+        &self,
+        cx: &Context<Desktop>,
+        id: impl Into<String>,
+        label: impl Into<String>,
+        intent: Intent,
+    ) -> Stateful<Div> {
+        let p = self.palette;
+        self.button_base(cx, id, label, intent)
+            .bg(rgb(p.primary))
+            .border_color(rgb(p.primary))
+            .text_color(rgb(0xffffff))
+            .hover(move |s| s.bg(rgb(p.primary_hover)))
+            .active(|s| s.bg(rgb(0x004cae)))
+            .focus_visible(move |s| s.border_color(rgb(p.ink)))
+    }
+    pub(super) fn toggle(
+        &self,
+        cx: &Context<Desktop>,
+        key: &str,
+        name: &str,
+        on: bool,
+        intent: Intent,
+    ) -> Stateful<Div> {
+        let p = self.palette;
+        super::keyboard::revealable(row(), cx)
+            .id(SharedString::from(format!("switch-{key}")))
+            .cursor_pointer()
+            .focusable()
+            .tab_stop(true)
+            .role(Role::Switch)
+            .aria_label(SharedString::from(name.to_owned()))
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .px(px(2.))
+            .w(px(40.))
+            .h(px(23.))
+            .rounded_full()
+            .border_1()
+            .border_color(rgb(if on { p.primary } else { p.track }))
+            .focus_visible(move |s| s.border_color(rgb(p.ink)))
+            .bg(rgb(if on { p.primary } else { p.track }))
+            .when(on, |r| r.justify_end())
+            .child(
+                div()
+                    .rounded_full()
+                    .size(px(17.))
+                    .bg(rgb(0xffffff))
+                    .shadow_sm(),
+            )
+            .on_click(cx.listener(move |this, _, win, cx| this.handle(intent.clone(), win, cx)))
+    }
 }
 pub fn license(id: &str) -> (&'static str, &'static str) {
     if id == "piper" {
@@ -201,17 +195,21 @@ impl Desktop {
         setting(
             name,
             detail,
-            toggle(cx, key, name, on, Intent::Select(form, key, json!(!on))),
+            self.toggle(cx, key, name, on, Intent::Select(form, key, json!(!on))),
         )
     }
     pub(super) fn choices(&self, form: Form, key: &'static str) -> Vec<Value> {
         let field = key.rsplit('/').next().unwrap_or(key);
         let list = match field {
+            "desktop_theme" => json!(["system", "dark", "light"]),
+            "game_mode" => json!(["off", "auto", "on"]),
+            "repeat_window_seconds" => json!([0, 5, 15, 30, 60]),
             "speak_mode" if form == Form::Integrations => {
                 json!(["inherit", "final_only", "commentary_and_final", "off"])
             }
             "speak_mode" => json!(["final_only", "commentary_and_final", "off"]),
             "instruction_scope" => json!(["global", "project"]),
+            "agent_target" if form == Form::Setup => json!(["codex", "claude"]),
             "tts" => Value::Array(
                 self.info["backend_options"]
                     .as_array()
@@ -256,12 +254,15 @@ impl Desktop {
         setting(
             name,
             "",
-            button(
+            self.button(
                 cx,
                 key,
-                format!("{label}    ▾"),
+                label.clone(),
                 Intent::ShowOptions(form, key, name, options),
             )
+            .gap_3()
+            .child(div().text_color(rgb(self.palette.muted)).child("▾"))
+            .track_focus(&self.keyboard.picker_handle(form, key, cx))
             .max_w(px(250.))
             .overflow_hidden()
             .aria_label(SharedString::from(format!("{name}, {label}"))),
@@ -270,7 +271,7 @@ impl Desktop {
     pub(super) fn volume(&self, cx: &Context<Self>, key: &'static str, title: &'static str) -> Div {
         let n = self.prefs.values[key].as_u64().unwrap_or(70).min(100);
         let mut group = row().child(
-            button(
+            self.button(
                 cx,
                 format!("{key}-lower"),
                 "−",
@@ -288,9 +289,9 @@ impl Desktop {
                 .flex()
                 .items_center()
                 .child(div().w_full().h(px(8.)).rounded_sm().bg(rgb(if v <= n {
-                    ACCENT
+                    self.palette.accent
                 } else {
-                    0x4a5566
+                    self.palette.track
                 })))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.select(Form::Settings, key, json!(v));
@@ -300,7 +301,7 @@ impl Desktop {
         group = group
             .child(meter)
             .child(
-                button(
+                self.button(
                     cx,
                     format!("{key}-raise"),
                     "+",

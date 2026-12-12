@@ -182,6 +182,7 @@ fn safe_event(v: Value) -> Option<Value> {
             out[k] = x.clone();
         }
     }
+    crate::delivery::copy_decision(&v, &mut out);
     Some(out)
 }
 pub(super) fn events(limit: usize) -> Result<Vec<Value>> {

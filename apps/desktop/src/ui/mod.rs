@@ -2,8 +2,13 @@ mod controls;
 #[cfg(feature = "visual-tests")]
 pub(crate) mod fixtures;
 mod frame;
+mod icons;
+mod keyboard;
+mod motion;
 mod pages;
+mod preferences;
 mod state;
+mod theme;
 
 use crate::{
     runtime::{self, Action, Assistant},
@@ -13,7 +18,7 @@ use gpui::{ClipboardItem, Context, PathPromptOptions, Window, prelude::*};
 use serde_json::{Value, json};
 use state::{Draft, Page, setup_defaults, setup_request};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Form {
     Settings,
     Voice,
@@ -22,6 +27,12 @@ enum Form {
 }
 #[derive(Debug, Clone)]
 enum Intent {
+    Snooze(u32),
+    Silence,
+    Project(usize, preferences::ProjectEdit),
+    Browse(preferences::Choice),
+    Export,
+    Import,
     Navigate(Page),
     Run(Action),
     Select(Form, &'static str, Value),
@@ -45,12 +56,15 @@ enum Intent {
     Quit,
 }
 enum Overlay {
-    Options(Form, &'static str, &'static str, Vec<Value>),
+    Options(keyboard::Picker),
     Confirm(String, String, Action),
 }
 #[derive(Default)]
 pub struct Desktop {
+    pub(crate) shortcut_busy: bool,
     quick: bool,
+    palette: theme::Palette,
+    animate_wave: bool,
     page: Page,
     info: Value,
     prefs: Draft,
@@ -62,8 +76,10 @@ pub struct Desktop {
     accepted_license: bool,
     diagnostic: Value,
     storage: Value,
+    devices: Value,
     release: Value,
     overlay: Option<Overlay>,
+    keyboard: keyboard::Keyboard,
     pending: Option<Action>,
     queued: Option<Action>,
     notice: String,
@@ -72,6 +88,18 @@ pub struct Desktop {
     online: bool,
 }
 impl Desktop {
+    pub(crate) fn sync_snapshot(&mut self, data: Value, cx: &mut Context<Self>) {
+        if self.pending.is_none() {
+            self.received(Action::Inspect, data, cx);
+            cx.notify();
+        }
+    }
+    pub(crate) fn set_speaking(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.online && (self.info["status"]["speaking"] == true) != active {
+            self.info["status"]["speaking"] = active.into();
+            cx.notify();
+        }
+    }
     pub fn new(quick: bool, cx: &mut Context<Self>) -> Self {
         let mut app = Self {
             quick,
@@ -90,6 +118,12 @@ impl Desktop {
             } else {
                 "Offline"
             }
+        } else if self.info["current"]["snooze_until_ms"]
+            .as_u64()
+            .unwrap_or(0)
+            > runtime::millis()
+        {
+            "Paused"
         } else if self.running() {
             "Listening"
         } else {
@@ -109,6 +143,7 @@ impl Desktop {
         }
         match self.page {
             Page::Integrations => Action::Integrations,
+            Page::Voice => Action::Devices,
             Page::Models => Action::VoiceOptions,
             Page::Storage => Action::Storage(false),
             Page::Reliability => Action::Diagnostics,
@@ -139,7 +174,7 @@ impl Desktop {
         self.overlay = None;
         self.message("", false);
         if page == Page::Setup && self.page != Page::Review {
-            if self.prefs.dirty() {
+            if self.prefs.dirty() || self.integrations.dirty() || self.voice.dirty() {
                 self.message("Apply or revert your changes before starting setup.", true);
                 return;
             }
@@ -166,6 +201,11 @@ impl Desktop {
             Form::Voice => &mut self.voice.values,
             Form::Integrations => &mut self.integrations.values,
             Form::Setup => {
+                if key == "agent_target" && self.setup[key] != value {
+                    for assistant in [Assistant::Codex, Assistant::Claude] {
+                        self.setup[assistant.hook_key()] = false.into();
+                    }
+                }
                 if key == "tts" || key == "line_language" {
                     self.accepted_license = false;
                 }
@@ -216,6 +256,7 @@ impl Desktop {
     }
     fn handle(&mut self, event: Intent, window: &mut Window, cx: &mut Context<Self>) {
         use Intent::*;
+        let had_overlay = self.overlay.is_some();
         match event {
             Close => {
                 shell::close(window, cx);
@@ -233,6 +274,8 @@ impl Desktop {
                 shell::quit(cx);
                 return;
             }
+            Silence => self.interrupt(None, cx),
+            Snooze(minutes) => self.interrupt(Some(minutes), cx),
             Cancel => {
                 self.overlay = None;
                 self.message("", false)
@@ -243,15 +286,39 @@ impl Desktop {
                 return;
             }
             Navigate(page) => self.show_page(page, cx),
+            Browse(kind) => self.browse(kind, cx),
+            Project(index, edit) => self.edit_project(index, edit),
+            Export => self.export(cx),
+            Import => self.browse(preferences::Choice::Import, cx),
             Taskbar => {
                 if let Err(e) = shell::set_taskbar(!shell::shows_taskbar(cx), window, cx) {
                     self.message(e, true);
                 }
             }
             Run(a) => self.dispatch(a, cx),
-            Select(form, key, value) => self.select(form, key, value),
+            Select(form, key, value) => self.select(
+                form,
+                key,
+                if key == "output_device" && value.is_object() {
+                    value["id"].clone()
+                } else {
+                    value
+                },
+            ),
             ShowOptions(form, key, name, options) => {
-                self.overlay = Some(Overlay::Options(form, key, name, options))
+                let current = controls::get(self.form(form), key);
+                let current = if key == "output_device" {
+                    options
+                        .iter()
+                        .find(|v| &v["id"] == current)
+                        .unwrap_or(current)
+                } else {
+                    current
+                }
+                .clone();
+                if let Some(picker) = keyboard::Picker::new(form, key, name, options, &current) {
+                    self.overlay = Some(Overlay::Options(picker));
+                }
             }
             Confirm(_, _, Action::InstallUpdate(_))
                 if self.prefs.dirty() || self.integrations.dirty() || self.voice.dirty() =>
@@ -303,6 +370,13 @@ impl Desktop {
             AcceptLicense => self.accepted_license = !self.accepted_license,
             FinishSetup => {
                 match setup_request(&self.setup, self.missing_model(), self.accepted_license) {
+                    Ok(data) if data["install_claude_hook"] == true => {
+                        self.overlay=Some(Overlay::Confirm(
+                            "Connect Claude Code?".into(),
+                            "Register hooks for this account and allow Jarvis Line to read local sessions in ~/.claude/projects for spoken updates. The instruction scope only determines where to paste CLAUDE.md instructions.".into(),
+                            Action::Setup(data),
+                        ));
+                    }
                     Ok(data) => self.dispatch(Action::Setup(data), cx),
                     Err(e) => self.message(e, true),
                 }
@@ -324,6 +398,10 @@ impl Desktop {
                     _=>self.message("Paste a JSON array with an absolute executable path and a {text} argument.",true),
                 }
             }
+        }
+        if had_overlay != self.overlay.is_some() {
+            self.keyboard
+                .changed_overlay(self.overlay.is_some(), window, cx);
         }
         cx.notify();
     }
@@ -400,7 +478,12 @@ impl Desktop {
                 }
                 self.online = true;
                 self.prefs.refresh(&data["current"]);
+                let speaking = self.info["status"]["speaking"] == true;
                 self.info = data;
+                self.info["status"]["speaking"] = speaking.into();
+                if !self.quick {
+                    shell::sync_panel(&self.info, cx);
+                }
                 if !self.quick {
                     shell::set_listening(Some(self.running()), cx);
                 }
@@ -408,7 +491,12 @@ impl Desktop {
                     self.show_page(Page::Setup, cx);
                 }
             }
+            Interrupt(_) => self.dispatch(Inspect, cx),
             InstallUpdate(_) => shell::quit(cx),
+            Devices => {
+                self.devices = data["devices"].clone();
+                self.dispatch(Inspect, cx)
+            }
             CheckUpdate => {
                 self.release = data;
                 self.message("Release check complete.", false);
@@ -457,6 +545,7 @@ impl Desktop {
             }
             TestVoice => self.message("Voice test finished.", false),
             Setup(_) => {
+                self.integrations = Draft::default();
                 self.instructions = data["instruction"]["text"]
                     .as_str()
                     .unwrap_or_default()

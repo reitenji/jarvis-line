@@ -1,3 +1,4 @@
+pub mod audio_output;
 pub mod chime;
 pub mod claude_settings;
 pub mod discovery;

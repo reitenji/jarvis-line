@@ -9,7 +9,9 @@ mod mac {
         runtime::ProtocolObject,
     };
     use objc2_avf_audio::{AVAudioPlayer, AVAudioPlayerDelegate};
-    use objc2_foundation::{NSData, NSDate, NSError, NSObject, NSObjectProtocol, NSRunLoop};
+    use objc2_foundation::{
+        NSData, NSDate, NSError, NSObject, NSObjectProtocol, NSRunLoop, NSString,
+    };
     use std::{
         io::Read,
         sync::atomic::{AtomicU8, Ordering},
@@ -44,7 +46,7 @@ mod mac {
         }
     );
 
-    pub fn play(reader: impl Read, validate: bool) -> u8 {
+    pub fn play(reader: impl Read, validate: bool, device: Option<&str>, volume: f32) -> u8 {
         let mut input = Vec::new();
         if reader.take(LIMIT + 1).read_to_end(&mut input).is_err()
             || !(44..=LIMIT as usize).contains(&input.len())
@@ -68,16 +70,34 @@ mod mac {
             if validate {
                 return 0;
             }
+            let wanted = device.map(NSString::from_str);
+            if let Some(uid) = wanted.as_deref() {
+                // AVAudioPlayer.currentDevice is an output device UID on macOS.
+                // Refuse a missing or rejected route before calling play.
+                player.setCurrentDevice(Some(uid));
+            }
+            let route_matches = || {
+                wanted
+                    .as_deref()
+                    .is_none_or(|uid| player.currentDevice().as_deref() == Some(uid))
+            };
+            player.setVolume(volume);
+            if !player.prepareToPlay() || !route_matches() {
+                return BEFORE;
+            }
             let object = JarvisPlaybackDelegate::alloc().set_ivars(AtomicU8::new(PENDING));
             let done: Retained<JarvisPlaybackDelegate> = msg_send![super(object), init];
             player.setDelegate(Some(ProtocolObject::from_ref(&*done)));
-            if !player.prepareToPlay() || !player.play() {
+            if !player.play() {
                 player.setDelegate(None);
                 return BEFORE;
             }
             let deadline = Instant::now() + Duration::from_secs_f64(duration + 5.);
             let run_loop = NSRunLoop::currentRunLoop();
-            while done.ivars().load(Ordering::Acquire) == PENDING && Instant::now() < deadline {
+            while done.ivars().load(Ordering::Acquire) == PENDING
+                && Instant::now() < deadline
+                && route_matches()
+            {
                 autoreleasepool(|_| {
                     run_loop.runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.05))
                 });
@@ -98,26 +118,78 @@ mod mac {
         let mut wav = b"RIFF\x64\x06\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x40\x06\0\0".to_vec();
         wav.resize(44 + 1600, 0);
         autoreleasepool(|_| {
-            assert_eq!(play(&wav[..], true), 0);
-            assert_eq!(play(&wav[..22], true), BEFORE);
+            assert_eq!(play(&wav[..], true, None, 1.), 0);
+            assert_eq!(play(&wav[..22], true, None, 1.), BEFORE);
             wav[0] = 0;
-            assert_eq!(play(&wav[..], true), BEFORE);
+            assert_eq!(play(&wav[..], true, None, 1.), BEFORE);
         });
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn options(args: &[std::ffi::OsString]) -> Option<(bool, Option<&str>, f32)> {
+    match args {
+        [] => Some((false, None, 1.)),
+        [flag] if flag == "--validate" => Some((true, None, 1.)),
+        [flag, uid, rest @ ..] if flag == "--output-device" => {
+            let id = uid.to_str()?;
+            let volume = match rest {
+                [] => 1.,
+                [flag, value] if flag == "--volume" => value.to_str()?.parse::<f32>().ok()?,
+                _ => return None,
+            };
+            (!id.trim().is_empty()
+                && id.len() <= 1024
+                && !id.chars().any(char::is_control)
+                && (0.0..=1.0).contains(&volume))
+            .then_some((false, Some(id), volume))
+        }
+        _ => None,
     }
 }
 
 #[cfg(target_os = "macos")]
 fn main() -> std::process::ExitCode {
-    let mut args = std::env::args_os().skip(1);
-    let validate = match args.next() {
-        None => false,
-        Some(arg) if arg == "--validate" && args.next().is_none() => true,
-        _ => return 2.into(),
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let Some((validate, device, volume)) = options(&args) else {
+        return 2.into();
     };
-    objc2::rc::autoreleasepool(|_| mac::play(std::io::stdin().lock(), validate)).into()
+    objc2::rc::autoreleasepool(|_| mac::play(std::io::stdin().lock(), validate, device, volume))
+        .into()
 }
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
     // Only macOS packages use this helper.
+}
+
+#[test]
+fn explicit_device_requires_exactly_one_valid_uid() {
+    use std::ffi::OsString;
+    assert_eq!(options(&[]), Some((false, None, 1.0)));
+    assert_eq!(options(&["--validate".into()]), Some((true, None, 1.0)));
+    assert_eq!(
+        options(&["--output-device".into(), "Audio 2".into()]),
+        Some((false, Some("Audio 2"), 1.0))
+    );
+    assert_eq!(
+        options(&[
+            "--output-device".into(),
+            "Audio 2".into(),
+            "--volume".into(),
+            "0.25".into()
+        ]),
+        Some((false, Some("Audio 2"), 0.25))
+    );
+    for args in [
+        vec!["--output-device"],
+        vec!["--output-device", " "],
+        vec!["--output-device", "bad\nuid"],
+        vec!["--output-device", "id", "--volume", "2.0"],
+        vec!["--output-device", "id", "--volume", "NaN"],
+        vec!["--output-device", "id", "--volume", "-0.5"],
+        vec!["--validate", "x"],
+    ] {
+        assert!(options(&args.into_iter().map(OsString::from).collect::<Vec<_>>()).is_none());
+    }
 }

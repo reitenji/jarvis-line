@@ -143,6 +143,47 @@ pub(super) fn claim(
     Ok(winner)
 }
 
+#[test]
+fn overlapping_finals_drain_once_per_session_without_replaying_older_turns() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.json");
+    let temp = dir.path().join("queue.tmp");
+    let mut recent = Recent::new();
+    let mut queue = json!({"jobs":[]});
+    let sessions = ["codex:alpha", "claude:alpha", "codex:beta", "claude:beta"];
+    for turn in 0..24 {
+        let now = 1_000_000 + turn * 1000;
+        let jobs = queue["jobs"].as_array_mut().unwrap();
+        let mut expected = HashSet::new();
+        for key in sessions {
+            let job = |id: i64, line: &str, ts: i64| {
+                json!({"session_key":key,
+                "message_id":format!("final-{id}"), "phase":"final",
+                "jarvis_line":line,"enqueued_ts_ms":ts})
+            };
+            if turn > 0 {
+                // A late repeat has a new enqueue time and the original message ID.
+                jobs.push(job(turn - 1, "already delivered", now));
+            }
+            jobs.push(job(turn, "superseded", now));
+            jobs.push(job(turn, "current", now));
+            jobs.push(job(-1, "stale", now - STALE_MS - 1));
+            expected.insert(key);
+        }
+        save(&queue, &path, &temp).unwrap();
+        for _ in sessions {
+            let claimed = claim(&path, &temp, &mut recent, now).unwrap().unwrap();
+            assert!(expected.remove(field(&claimed, "session_key")), "{claimed}");
+            assert_eq!(claimed["message_id"], format!("final-{turn}"));
+            assert_eq!(claimed["jarvis_line"], "current");
+        }
+        assert!(claim(&path, &temp, &mut recent, now).unwrap().is_none());
+        queue = read_json(&path).unwrap().unwrap();
+        assert_eq!(queue["jobs"], json!([]));
+    }
+}
+
 pub(super) fn cancelled(queue: &Value, job: &Value, now: i64) -> bool {
     if priority(field(job, "phase")) != 2 {
         return false;
@@ -156,90 +197,30 @@ pub(super) fn cancelled(queue: &Value, job: &Value, now: i64) -> bool {
     timestamp(&queue["attention_cancellations"][key]).is_ok_and(|ts| ts >= now - STALE_MS)
 }
 
-pub(super) fn policy_for_job(cfg: &Value, job: &Value) -> Result<(), &'static str> {
-    use jarvis_line_native::integrations;
-    let key = field(job, "session_key");
-    let phase = field(job, "phase");
-    if let Some(src) = integrations::source_of_key(key) {
-        if !integrations::enabled(cfg, src)
-            || ((job["subagent"] == true || key.contains("/agent:"))
-                && !integrations::subagents(cfg, src))
-        {
-            return Err("speak_mode");
-        }
-        policy_mode(cfg, phase, integrations::speech_mode(cfg, src))
-    } else {
-        policy(cfg, phase)
-    }
+pub(super) fn policy_for_job(cfg: &Value, job: &Value, now: i64) -> Result<(), &'static str> {
+    jarvis_line_native::integrations::rules::check(cfg, job, now)
 }
-pub(super) fn policy(cfg: &Value, phase: &str) -> Result<(), &'static str> {
-    policy_mode(cfg, phase, field(cfg, "speak_mode"))
-}
-fn policy_mode(cfg: &Value, phase: &str, mode: &str) -> Result<(), &'static str> {
-    if cfg["speech_enabled"] == false {
-        return Err("speech_disabled");
-    }
-    let p = priority(phase);
-    if p == 2 && cfg["attention_enabled"] != true {
-        return Err("attention_disabled");
-    }
-    let mode = mode.trim().to_ascii_lowercase();
-    let allowed = match mode.as_str() {
-        "off" | "silent" | "disabled" => false,
-        _ if p == 2 => true,
-        "both" | "commentary_and_final" | "all" => true,
-        "commentary_only" | "commentary" => p != 1,
-        _ => p == 1,
-    };
-    if !allowed {
-        return Err("speak_mode");
-    }
-    // SAFETY: localtime_r writes the caller's tm; read only on success.
-    let tm = unsafe {
-        let t = libc::time(std::ptr::null_mut());
-        let mut tm = std::mem::MaybeUninit::<libc::tm>::uninit();
-        #[cfg(unix)]
-        let failed = libc::localtime_r(&t, tm.as_mut_ptr()).is_null();
-        #[cfg(windows)]
-        let failed = libc::localtime_s(tm.as_mut_ptr(), &t) != 0;
-        if failed {
-            return Err("local_time_unavailable");
-        }
-        tm.assume_init()
-    };
-    let day = (tm.tm_wday + 6) % 7;
-    let named = [
-        "monday",
-        "tuesday",
-        "wednesday",
-        "thursday",
-        "friday",
-        "saturday",
-        "sunday",
-    ][day as usize];
-    let quiet = |s: &str| s.trim().eq_ignore_ascii_case(named) || s.trim() == day.to_string();
-    if cfg["quiet_days"].as_array().is_some_and(|a| {
-        a.iter()
-            .any(|x| x.as_i64() == Some(day as i64) || x.as_str().is_some_and(quiet))
-    }) || field(cfg, "quiet_days").split(',').any(quiet)
-    {
-        return Err("quiet_day");
-    }
-    fn minutes(s: &str) -> Option<i64> {
-        let (h, m) = s.trim().split_once(':')?;
-        h.trim()
-            .parse::<i64>()
-            .ok()?
-            .checked_mul(60)?
-            .checked_add(m.trim().parse().ok()?)
-    }
-    if let Some((a, b)) = field(cfg, "quiet_hours").split_once('-') {
-        if let (Some(a), Some(b)) = (minutes(a), minutes(b)) {
-            let now = i64::from(tm.tm_hour * 60 + tm.tm_min);
-            if (a <= b && (a..b).contains(&now)) || (a > b && (now >= a || now < b)) {
-                return Err("quiet_hours");
-            }
+
+#[test]
+fn reactivation_drops_prior_jobs_only_for_the_affected_sessions() {
+    use serde_json::json;
+    let cfg = json!({"integration_codex_subagents":true, "integration_codex_subagents_since_ms":2000,
+        "integration_claude_enabled":true, "integration_claude_enabled_since_ms":1000,
+        "integration_claude_subagents":true, "integration_claude_subagents_since_ms":2000});
+    for (key, child, cutoff) in [
+        ("codex:main", false, 0),
+        ("codex:child", true, 2000),
+        ("claude:main", false, 1000),
+        ("claude:main/agent:agent-child", false, 2000),
+    ] {
+        for ts in [999, 1000, 1999, 2000] {
+            let job =
+                json!({"session_key":key,"phase":"final","subagent":child,"enqueued_ts_ms":ts});
+            assert_eq!(
+                policy_for_job(&cfg, &job, ts).is_ok(),
+                ts >= cutoff,
+                "{key} at {ts}"
+            );
         }
     }
-    Ok(())
 }
