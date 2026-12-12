@@ -252,6 +252,9 @@ pub fn bytes(v: &Value) -> Vec<u8> {
     b
 }
 pub fn obj(b: &[u8]) -> R<Value> {
+    // Some Windows editors prepend a UTF-8 BOM. Strip it only for parsing
+    // so stale-write checks and migration backups retain the original bytes.
+    let b = b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b);
     let v: Value = serde_json::from_slice(b).map_err(|e| e.to_string())?;
     if !v.is_object() {
         return Err("Expected a JSON object".into());
