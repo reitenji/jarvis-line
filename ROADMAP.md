@@ -6,6 +6,13 @@
 - Separate controls for Codex and opt-in Claude Code, including **Include subagents** for each. Subagent speech starts off. The main session can still announce its own result.
 - Desktop update checks with package verification and a confirmation step. [Upgrade guide](apps/desktop/README.md#updates)
 
+## In development
+
+- [Keyboard navigation and compact panels](apps/desktop/README.md#keyboard-controls-in-development-builds) with automated GPUI input and layout tests.
+- Optional Claude Code setup with separate consent for account-wide hooks.
+- Mixed-DPI tray placement and recovery from a failed update launch.
+- Filter delayed messages after unmuting and keep the original subagent label on queued speech.
+
 ## Ongoing validation
 
 - Verify real-device playback, including the first line after an idle period, on more audio devices.

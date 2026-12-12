@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Settings now accepts keyboard shortcuts before the first click. Tab brings controls into view and Escape cancels a pending choice. The quick panel keeps Settings and Quit accessible on shorter displays.
+- Setup Assistant can prepare Codex or Claude Code instructions. Hook registration stays optional. Connecting Claude Code requires a separate confirmation.
+- The quick panel uses the full tray icon position, including overflow icons and taskbars on another monitor. Opening a new Settings window from the tray uses that monitor.
+- The Windows updater recognizes the standard MSI installation across path formats and rejects empty portable executables. A launch failure rolls back the staged portable copy or tries to restore the previous Mac bundle.
+- Codex hooks preserve subagent identity through playback. Re-enabling speech filters older timestamped records and queued jobs for affected sessions.
+
 ## 1.2.0 - 2026-12-12
 
 - The Windows installer, Windows portable ZIP and Apple silicon DMG now ship one Rust desktop built with GPUI. The quick panel, setup flow, settings and diagnostics use the same controls on both systems.

@@ -8,7 +8,13 @@ Windows x64 and Apple silicon Macs ship the same Rust application built with [GP
 
 **Setup Assistant** opens when the app finds no settings. Reopen it from **General → Setup Assistant**. Choose the language for spoken lines and a matching voice. The installed system voice works without downloading a model. English Piper and Kokoro require a separate license review before download.
 
-Choose your startup actions. **Register direct Codex hooks**, **Start listening after setup** and **Play a voice test after setup** are separate choices. For a Claude Code session, leave the Codex connection off unless you plan to use both assistants. Choose **Review setup** and **Apply setup**.
+Choose startup actions separately. **Start listening after setup** and **Play a voice test after setup** both start off. Choose **Review setup** and **Apply setup**. On v1.2.0, connect Claude Code from **Integrations** after setup.
+
+In development builds, **Setup Assistant → Assistant** also lets you choose which instructions to copy. Select Codex for `AGENTS.md` or Claude Code for `CLAUDE.md`. The scope tells you where to paste the instructions. Jarvis leaves existing instruction files alone.
+
+- Keep **Register direct Codex hooks** off if you use the Codex plugin.
+- **Connect Claude Code** asks for confirmation before registering hooks for your account and enabling speech from local Claude Code sessions. This applies across projects even if you picked project instructions.
+- Switching assistants clears the pending hook choices. Leave both off to keep existing registrations unchanged. After setup, use **Integrations** to connect another assistant.
 
 ## Integrations
 
@@ -37,6 +43,20 @@ Click the waveform beside the Windows clock or in the Mac menu bar to check the 
 - **Reliability** shows the watcher, worker, queue, recent deliveries, recovery actions and storage review.
 - **Advanced** controls queue size, prefix handling and a custom speech executable. [Custom command guide](../../docs/recipes/tts-command.md)
 
+## Keyboard controls in development builds
+
+Use Ctrl on Windows and Command on Mac. These shortcuts work inside Settings.
+
+| Keys | Action |
+| --- | --- |
+| Ctrl / Command + 1 through 7 | Open General, Speech, Voice, Updates, Reliability, Advanced or Integrations in sidebar order. |
+| Ctrl / Command + S | Apply changes on the current page. Required confirmations still appear. |
+| Ctrl / Command + R | Refresh the current page. |
+| Ctrl / Command + W | Close Settings and keep Jarvis available. |
+| Tab or Shift + Tab | Move forward or backward through controls. |
+| Page Up, Page Down, Home or End | Scroll the page or move through the open list. |
+| Up or Down, then Enter or Space | Preview a choice and accept it. Use Escape to leave the saved choice unchanged. |
+
 ## Updates
 
 Choose **Updates → Check now** to check the stable GitHub release. The screen distinguishes the installed desktop, bundled speech runtime and public release. Automatic checks follow the interval you select. For a newer stable release, choose **Install update…**, review the target version and select **Download and install**.
@@ -60,11 +80,12 @@ Use stable Rust and the Windows SDK with MSVC on Windows, or Xcode on Apple sili
 ```sh
 cargo fmt --manifest-path apps/desktop/Cargo.toml --check
 cargo test --locked --manifest-path apps/desktop/Cargo.toml
+cargo test --locked --manifest-path apps/desktop/Cargo.toml --features visual-tests --bin JarvisLine -- keyboard_tests
 cargo build --locked --manifest-path apps/desktop/Cargo.toml --bins
 ```
 
 On macOS add `--features gpui_platform/runtime_shaders` to the Cargo build and test commands. A bare build expects the packaged layout. During development, `--runtime` accepts the absolute path to a compatible packaged CLI. It uses the account’s actual settings, hooks and voice models.
 
-For an isolated visual check, build the `JarvisLine` binary with `--features visual-tests`, then run it with `--render-fixtures <new-directory>`. The renderer draws sample data into hidden GPUI windows without running setup or accessing a live profile.
+For an isolated visual check, build the `JarvisLine` binary with `--features visual-tests`, then run it with `--render-fixtures <new-directory>`. Append `--compact` to check a 640 × 440 Settings window and a 302 × 390 quick panel. Append `--claude` to preview the Claude Code setup steps. The renderer draws sample data into hidden GPUI windows without running setup or accessing a live profile.
 
 See [native build verification](../../docs/RUST-RUNTIME.md#verify-a-build) for packaging and runtime checks.
