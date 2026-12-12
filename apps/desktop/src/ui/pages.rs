@@ -1,0 +1,812 @@
+use super::{
+    Desktop,
+    Form::{Integrations, Settings, Setup, Voice},
+    Intent::*,
+    controls::*,
+    state::{Page, release_text, value_label},
+};
+use crate::{
+    runtime::{Action as A, Assistant},
+    shell,
+};
+use gpui::{Context, Div, prelude::*, rgb};
+use serde_json::Value;
+
+fn rows(value: &Value) -> impl Iterator<Item = &Value> {
+    value.as_array().into_iter().flatten()
+}
+
+const STORAGE_TITLE: &str = if cfg!(windows) {
+    "Old logs"
+} else {
+    "Old runtime files"
+};
+
+impl Desktop {
+    pub(super) fn content(&self, cx: &Context<Self>) -> Div {
+        if !self.online {
+            let detail = if self.error {
+                self.notice.as_str()
+            } else {
+                "Checking the bundled speech runtime…"
+            };
+            return col().gap_5().child(hint(detail)).child(row().child(button(
+                cx,
+                "retry",
+                "Retry",
+                Run(A::Inspect),
+            )));
+        }
+        match self.page {
+            Page::General => self.general_page(cx),
+            Page::Speech => self.speech_page(cx),
+            Page::Voice => self.voice_page(cx),
+            Page::Updates => self.updates_page(cx),
+            Page::Reliability => self.health(cx),
+            Page::Advanced => self.advanced_page(cx),
+            Page::Integrations => self.integrations_page(cx),
+            Page::Setup => self.setup_page(cx),
+            Page::Review => self.review_page(cx),
+            Page::Complete => self.complete_page(cx),
+            Page::Models => self.models(cx),
+            Page::Storage => self.storage_page(cx),
+        }
+    }
+
+    fn general_page(&self, cx: &Context<Self>) -> Div {
+        let cfg = &self.prefs.values;
+        let voice = value_label("tts", &cfg["tts"]);
+        let language = value_label("line_language", &cfg["line_language"]);
+        let mode = if cfg["speech_enabled"] == false {
+            "Speech is off".into()
+        } else {
+            value_label("speak_mode", &cfg["speak_mode"])
+        };
+        let summary = row()
+            .p_4()
+            .rounded_lg()
+            .bg(rgb(0x1c2d3c))
+            .gap_3()
+            .child(waveform())
+            .child(
+                col()
+                    .flex_1()
+                    .gap_1()
+                    .child(heading(format!("{voice} · {language}")))
+                    .child(hint(mode)),
+            )
+            .child(primary(cx, "sample", "Test voice", Run(A::TestVoice)));
+
+        let running = self.running();
+        let sessions = block(
+            "Assistant sessions",
+            vec![
+                setting(
+                    "Session watcher",
+                    self.status(),
+                    button(
+                        cx,
+                        "listen",
+                        if running {
+                            "Stop listening"
+                        } else {
+                            "Start listening"
+                        },
+                        Run(A::Listen(!running)),
+                    ),
+                ),
+                setting(
+                    "Integrations",
+                    "Codex and Claude Code",
+                    button(cx, "connection", "Manage", Navigate(Page::Integrations)),
+                ),
+            ],
+        );
+
+        let application = block(
+            "Application",
+            vec![
+                setting(
+                    if cfg!(windows) {
+                        "Show in taskbar"
+                    } else {
+                        "Show in Dock"
+                    },
+                    "",
+                    toggle(
+                        cx,
+                        "taskbar",
+                        "Show application icon",
+                        shell::shows_taskbar(cx),
+                        Taskbar,
+                    ),
+                ),
+                setting(
+                    "Voice and Codex setup",
+                    "",
+                    button(cx, "setup", "Setup Assistant", Navigate(Page::Setup)),
+                ),
+                setting(
+                    "Background controls",
+                    if shell::has_tray(cx) {
+                        "Closing Settings keeps Jarvis available."
+                    } else {
+                        "Tray unavailable. Closing Settings quits Jarvis Line."
+                    },
+                    button(cx, "quit", "Quit manager", Quit),
+                ),
+            ],
+        );
+        col()
+            .gap_5()
+            .child(summary)
+            .child(sessions)
+            .child(application)
+    }
+
+    fn speech_page(&self, cx: &Context<Self>) -> Div {
+        let notifications = block(
+            "Notifications",
+            vec![
+                self.switch(cx, Settings, "speech_enabled", "Speech enabled", ""),
+                self.picker(cx, Settings, "speak_mode", "Speak mode"),
+                self.switch(
+                    cx,
+                    Settings,
+                    "attention_enabled",
+                    "Attention alerts",
+                    "Hear requests for input or permission.",
+                ),
+                self.switch(cx, Settings, "final_chime_enabled", "Completion chime", ""),
+                self.volume(cx, "chime_volume_percent", "Chime volume"),
+            ],
+        );
+        let updates = block(
+            "Spoken updates",
+            vec![
+                self.picker(cx, Settings, "line_language", "Language"),
+                self.picker(cx, Settings, "max_spoken_chars", "Spoken length"),
+                self.picker(cx, Settings, "quiet_hours", "Quiet hours"),
+            ],
+        );
+        col().gap_5().child(notifications).child(updates)
+    }
+
+    fn voice_page(&self, cx: &Context<Self>) -> Div {
+        let playback = block(
+            "Playback",
+            vec![
+                self.picker(cx, Settings, "tts", "Voice engine"),
+                self.volume(cx, "volume_percent", "Voice volume"),
+                setting(
+                    "Voice test",
+                    "Uses your saved settings.",
+                    primary(cx, "test", "Test voice", Run(A::TestVoice)),
+                ),
+            ],
+        );
+        let mut models = Vec::new();
+        for item in rows(&self.info["backend_options"]) {
+            if !matches!(item["id"].as_str(), Some("piper" | "kokoro")) {
+                continue;
+            }
+            let status = if item["ready"] == true {
+                "Ready to use"
+            } else {
+                "Setup required"
+            };
+            models.push(setting(value_label("tts", &item["id"]), "", hint(status)));
+        }
+        models.push(setting(
+            "Voices and downloads",
+            "Fallback, playback and installed models",
+            button(cx, "manage-models", "Voice options", Navigate(Page::Models)),
+        ));
+        col()
+            .gap_5()
+            .child(playback)
+            .child(block("Local models", models))
+    }
+
+    fn updates_page(&self, cx: &Context<Self>) -> Div {
+        let runtime = self.info["runtime_version"]
+            .as_str()
+            .unwrap_or("Bundled runtime");
+        let installed = block(
+            "Installed software",
+            vec![
+                setting("Desktop app", "", hint(env!("CARGO_PKG_VERSION"))),
+                setting("Speech runtime", "", hint(runtime)),
+            ],
+        );
+        let releases = block(
+            "Public releases",
+            vec![
+                setting(
+                    "GitHub",
+                    release_text(&self.release),
+                    primary(cx, "check-now", "Check now", Run(A::CheckUpdate)),
+                ),
+                if let Some(tag) = self.release["latest"]
+                    .as_str()
+                    .filter(|s| crate::updater::newer(s))
+                {
+                    setting(
+                        "Update available",
+                        "Verify the download before installation.",
+                        primary(
+                            cx,
+                            "install",
+                            "Install update…",
+                            Confirm(
+                                format!("Install Jarvis Line {tag}?"),
+                                crate::updater::instructions().into(),
+                                A::InstallUpdate(tag.into()),
+                            ),
+                        ),
+                    )
+                } else {
+                    setting(
+                        "Downloads",
+                        "Browse all releases and checksums on GitHub.",
+                        button(cx, "downloads", "View releases", Releases),
+                    )
+                },
+            ],
+        );
+        let schedule = block(
+            "Schedule",
+            vec![
+                self.switch(
+                    cx,
+                    Settings,
+                    "maintenance/update_check_enabled",
+                    "Automatic checks",
+                    "",
+                ),
+                self.picker(
+                    cx,
+                    Settings,
+                    "maintenance/update_check_interval_hours",
+                    "Check interval",
+                ),
+            ],
+        );
+        col()
+            .gap_5()
+            .child(installed)
+            .child(releases)
+            .child(schedule)
+    }
+
+    fn advanced_page(&self, cx: &Context<Self>) -> Div {
+        let queue = block(
+            "Queue and parsing",
+            vec![
+                self.picker(cx, Settings, "max_queue_size", "Maximum queue"),
+                self.switch(
+                    cx,
+                    Settings,
+                    "speak_without_prefix",
+                    "Speak without prefix",
+                    "Allow eligible lines without a Jarvis prefix.",
+                ),
+            ],
+        );
+        let command = self.prefs.values["command_editor"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("No command configured.");
+        let custom = block(
+            "Custom speech command",
+            vec![
+                setting(
+                    "Executable",
+                    "Use only a program you trust.",
+                    button(cx, "browse", "Choose file…", ChooseFile(false)),
+                ),
+                setting(
+                    "Command arguments",
+                    "Paste a JSON array with the executable and {text}.",
+                    button(cx, "paste", "Paste JSON", PasteCommand),
+                ),
+                col()
+                    .py_3()
+                    .child(hint(command).overflow_hidden().text_ellipsis()),
+            ],
+        );
+        col().gap_5().child(queue).child(custom)
+            .child(hint("Keep secrets in environment variables. Choose Custom command in Voice to enable the executable."))
+    }
+
+    fn integration_panel(&self, cx: &Context<Self>, agent: Assistant) -> Div {
+        let id = agent.id();
+        let registered = self.integrations.values[id]["registered"] == true;
+        let (enabled, mode, subagents, file) = match agent {
+            Assistant::Codex => (
+                "codex/enabled",
+                "codex/speak_mode",
+                "codex/subagents",
+                "AGENTS.md",
+            ),
+            Assistant::Claude => (
+                "claude/enabled",
+                "claude/speak_mode",
+                "claude/subagents",
+                "CLAUDE.md",
+            ),
+        };
+        let (state, label) = if registered {
+            ("Registered", "Disconnect")
+        } else {
+            ("Not registered", "Connect")
+        };
+        let detail = match (agent, registered) {
+            (Assistant::Codex, false) => {
+                "Register the SessionStart and PermissionRequest commands for this account. Review them in Codex under /hooks."
+            }
+            (Assistant::Codex, true) => {
+                "Remove the direct Jarvis hooks for this account. Your other hooks and instructions stay in place."
+            }
+            (Assistant::Claude, false) => {
+                "Register Jarvis hooks for this account and enable spoken updates from local Claude Code sessions."
+            }
+            (Assistant::Claude, true) => {
+                "Remove the Jarvis hooks from Claude Code and turn off its spoken updates. Your other hooks and instructions stay in place."
+            }
+        };
+        let confirm = Confirm(
+            format!("{label} {}?", agent.label()),
+            detail.into(),
+            A::Connect(agent, !registered),
+        );
+        let language = self.info["current"]["line_language"]
+            .as_str()
+            .unwrap_or("English")
+            .to_owned();
+        block(
+            agent.label(),
+            vec![
+                setting(
+                    "Direct hooks",
+                    state,
+                    button(cx, format!("connect-{id}"), label, confirm),
+                ),
+                self.switch(cx, Integrations, enabled, "Speak updates", ""),
+                self.picker(cx, Integrations, mode, "Speak mode"),
+                self.switch(cx, Integrations, subagents, "Include subagents", ""),
+                setting(
+                    file,
+                    "Paste into your project or global instructions.",
+                    button(
+                        cx,
+                        format!("instructions-{id}"),
+                        "Copy instructions",
+                        Run(A::Instructions(agent, language)),
+                    ),
+                ),
+            ],
+        )
+    }
+
+    fn integrations_page(&self, cx: &Context<Self>) -> Div {
+        if self.integrations.values.is_null() {
+            return col()
+                .gap_3()
+                .child(hint(if self.error {
+                    "Integration settings unavailable."
+                } else {
+                    "Reading integration settings…"
+                }))
+                .when(self.error, |v| {
+                    v.child(row().child(button(
+                        cx,
+                        "retry-integrations",
+                        "Retry",
+                        Run(A::Integrations),
+                    )))
+                });
+        }
+        let plugin = block(
+            "Optional Codex plugin",
+            vec![setting(
+                "Local marketplace",
+                "Use one connection per event to avoid duplicate alerts.",
+                button(cx, "plugin", "Copy plugin setup", Run(A::PluginSetup)),
+            )],
+        );
+        col()
+            .gap_5()
+            .child(self.integration_panel(cx, Assistant::Codex))
+            .child(self.integration_panel(cx, Assistant::Claude))
+            .child(plugin)
+            .child(hint(
+                "Start a new local session after changing hooks or instructions.",
+            ))
+    }
+
+    fn storage_page(&self, cx: &Context<Self>) -> Div {
+        let count = self.storage["eligible_files"].as_u64().unwrap_or(0);
+        let bytes = self.storage["eligible_bytes"].as_u64().unwrap_or(0);
+        let cleanup = if count > 0 {
+            let description = if cfg!(windows) {
+                "Permanently remove eligible rotated logs. Keep your configuration and downloaded voices."
+            } else {
+                "Permanently remove eligible generated audio, rotated logs, temporary files and stale locks. Keep your configuration and downloaded voices."
+            };
+            let confirm = Confirm(
+                format!("Remove {}?", STORAGE_TITLE.to_lowercase()),
+                description.into(),
+                A::Storage(true),
+            );
+            button(cx, "clean", "Clean up…", confirm).into_any_element()
+        } else {
+            hint("Nothing to remove").into_any_element()
+        };
+        let summary = setting(
+            format!("{count} eligible files"),
+            format!("About {:.1} MB can be reclaimed.", bytes as f64 / 1e6),
+            cleanup,
+        );
+        let back = button(
+            cx,
+            "storage-back",
+            "Back to Reliability",
+            Navigate(Page::Reliability),
+        );
+        col()
+            .gap_5()
+            .child(block(STORAGE_TITLE, vec![summary]))
+            .child(row().child(back))
+    }
+
+    fn health(&self, cx: &Context<Self>) -> Div {
+        col()
+            .gap_5()
+            .child(self.runtime_health(cx))
+            .child(self.storage_controls(cx))
+            .child(self.delivery_history())
+    }
+
+    fn runtime_health(&self, cx: &Context<Self>) -> Div {
+        let s = &self.info["status"];
+        let d = &self.diagnostic;
+        let queue = s["queue_jobs"].as_u64().unwrap_or(0);
+        let mut items = vec![
+            setting(
+                "Session watcher",
+                self.status(),
+                button(
+                    cx,
+                    "restart",
+                    "Restart",
+                    Run(A::Recover("restart-runtime".into())),
+                ),
+            ),
+            setting(
+                "Audio worker",
+                "",
+                hint(if s["audio_worker"]["running"] == true {
+                    "Running"
+                } else if s["audio_worker"]["idle_ok"] == true {
+                    "Idle"
+                } else {
+                    "Stopped"
+                }),
+            ),
+            setting(
+                format!("Queue · {queue} pending"),
+                d["health"].as_str().unwrap_or("Reading diagnostics…"),
+                button(cx, "health-refresh", "Refresh", Run(A::Diagnostics)),
+            ),
+        ];
+        for item in rows(&d["recommendations"]).take(5) {
+            let mut line = row();
+            if let Some(action) = item["action"]
+                .as_str()
+                .filter(|s| matches!(*s, "prune-expired" | "test-tts"))
+            {
+                line = line.child(button(
+                    cx,
+                    format!("recover-{action}"),
+                    if action == "prune-expired" {
+                        "Remove expired"
+                    } else {
+                        "Test voice"
+                    },
+                    Run(A::Recover(action.into())),
+                ));
+            }
+            items.push(setting(
+                item["title"].as_str().unwrap_or("Check runtime"),
+                item["detail"].as_str().unwrap_or_default(),
+                line,
+            ))
+        }
+        block("Runtime and queue", items)
+    }
+
+    fn delivery_history(&self) -> Div {
+        let mut history = vec![];
+        for item in rows(&self.diagnostic["deliveries"]).take(8) {
+            history.push(setting(
+                item["phase"].as_str().unwrap_or("Update"),
+                "",
+                hint(
+                    ["state", "backend"]
+                        .iter()
+                        .filter_map(|k| item[*k].as_str())
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                ),
+            ));
+        }
+        if history.is_empty() {
+            history.push(hint("No recent deliveries.").py_3())
+        }
+        block("Recent deliveries", history)
+    }
+
+    fn storage_controls(&self, cx: &Context<Self>) -> Div {
+        block(
+            "Storage",
+            vec![
+                self.switch(
+                    cx,
+                    Settings,
+                    "maintenance/cleanup_enabled",
+                    "Automatic cleanup",
+                    "",
+                ),
+                self.picker(
+                    cx,
+                    Settings,
+                    "maintenance/cleanup_interval_hours",
+                    "Cleanup interval",
+                ),
+                setting(
+                    STORAGE_TITLE,
+                    "",
+                    button(cx, "storage", "Review storage", Navigate(Page::Storage)),
+                ),
+                row().flex_wrap().py_3().children(
+                    [
+                        ("watcher-file", "Watcher log"),
+                        ("worker-file", "Worker log"),
+                        ("config-file", "Config"),
+                    ]
+                    .into_iter()
+                    .map(|(id, name)| button(cx, id, name, Run(A::File(id.into())))),
+                ),
+            ],
+        )
+    }
+
+    fn complete_page(&self, cx: &Context<Self>) -> Div {
+        let actions = row()
+            .when(!self.instructions.is_empty(), |r| {
+                r.child(button(cx, "copy-setup", "Copy instructions", CopySetup))
+            })
+            .child(primary(cx, "done", "Done", Navigate(Page::General)));
+        col().gap_4()
+            .child(heading("Your settings are saved."))
+            .child(hint("Paste the spoken-line instructions in AGENTS.md. Review any new commands in Codex under /hooks and start a new session."))
+            .child(actions)
+    }
+
+    fn review_page(&self, cx: &Context<Self>) -> Div {
+        let data = &self.setup;
+        let mut base = col().gap_4();
+        base = base.child(block(
+            "Your choices",
+            vec![
+                setting(
+                    "Voice",
+                    value_label("tts", &data["tts"]),
+                    hint(value_label("line_language", &data["line_language"])),
+                ),
+                setting(
+                    "Speech",
+                    "",
+                    hint(value_label("speak_mode", &data["speak_mode"])),
+                ),
+                setting(
+                    "Instructions",
+                    data["project_path"].as_str().unwrap_or_default(),
+                    hint(value_label("instruction_scope", &data["instruction_scope"])),
+                ),
+                setting(
+                    "Direct hooks",
+                    "",
+                    hint(if data["install_codex_hook"] == true {
+                        "Register"
+                    } else {
+                        "Keep unchanged"
+                    }),
+                ),
+                setting(
+                    "After setup",
+                    "",
+                    hint(format!(
+                        "Start listening {} · Voice test {}",
+                        if data["start_runtime"] == true {
+                            "on"
+                        } else {
+                            "off"
+                        },
+                        if data["test_voice"] == true {
+                            "on"
+                        } else {
+                            "off"
+                        }
+                    )),
+                ),
+            ],
+        ));
+        if let Some(id) = self.missing_model() {
+            let (description, url) = license(id);
+            base = base.child(block(
+                "Voice download",
+                vec![
+                    setting(
+                        description,
+                        "",
+                        button(cx, "license", "View license", Link(url)),
+                    ),
+                    setting(
+                        "I accept the license",
+                        "Download and verify this model when I apply.",
+                        toggle(
+                            cx,
+                            "accept",
+                            "Accept voice license",
+                            self.accepted_license,
+                            AcceptLicense,
+                        ),
+                    ),
+                ],
+            ));
+        }
+        base.child(
+            row()
+                .child(button(cx, "back", "Back", Navigate(Page::Setup)))
+                .child(primary(cx, "apply-setup", "Apply setup", FinishSetup)),
+        )
+    }
+
+    fn setup_page(&self, cx: &Context<Self>) -> Div {
+        let data = &self.setup;
+        let base = col().gap_4();
+        let project = data["instruction_scope"] == "project";
+        let mut options = vec![self.picker(cx, Setup, "instruction_scope", "Instruction scope")];
+        if project {
+            options.push(setting(
+                "Project",
+                data["project_path"]
+                    .as_str()
+                    .unwrap_or("No folder selected"),
+                button(cx, "project", "Choose folder…", ChooseFile(true)),
+            ))
+        }
+        options.extend([
+            self.switch(
+                cx,
+                Setup,
+                "install_codex_hook",
+                "Register direct Codex hooks",
+                "Leave off if using the plugin.",
+            ),
+            self.switch(
+                cx,
+                Setup,
+                "start_runtime",
+                "Start listening after setup",
+                "",
+            ),
+            self.switch(cx, Setup, "test_voice", "Play a voice test after setup", ""),
+        ]);
+        base.child(block(
+            "Speech",
+            vec![
+                self.picker(cx, Setup, "line_language", "Language"),
+                self.picker(cx, Setup, "tts", "Voice engine"),
+                self.picker(cx, Setup, "speak_mode", "Speak mode"),
+                self.switch(cx, Setup, "attention_enabled", "Attention alerts", ""),
+            ],
+        ))
+        .child(block("Connect and start", options))
+        .child(
+            row()
+                .child(button(
+                    cx,
+                    "cancel-setup",
+                    "Cancel",
+                    Navigate(Page::General),
+                ))
+                .child(primary(
+                    cx,
+                    "review",
+                    "Review setup",
+                    Navigate(Page::Review),
+                )),
+        )
+    }
+
+    fn models(&self, cx: &Context<Self>) -> Div {
+        let mut base = col().gap_4().child(
+            row()
+                .child(button(
+                    cx,
+                    "voice-back",
+                    "Back to Voice",
+                    Navigate(Page::Voice),
+                ))
+                .child(button(cx, "reload", "Refresh", Run(A::VoiceOptions))),
+        );
+        let mut models = vec![];
+        for item in rows(&self.voices["models"]) {
+            let Some(id @ ("piper" | "kokoro")) = item["id"].as_str() else {
+                continue;
+            };
+            let (name, url) = license(id);
+            let mut controls = row();
+            if item["removable"] == true {
+                let confirm = Confirm(
+                    "Remove this download?".into(),
+                    format!(
+                        "Remove the managed {id} model for this account. You can download it again."
+                    ),
+                    A::RemoveVoice(id.into()),
+                );
+                controls = controls.child(button(cx, format!("remove-{id}"), "Remove…", confirm));
+            } else if item["installable"] == true && item["installed"] != true {
+                controls = controls
+                    .child(button(cx, format!("license-{id}"), "License", Link(url)))
+                    .child(button(
+                        cx,
+                        format!("download-{id}"),
+                        "Download…",
+                        Confirm(
+                            "Review license".into(),
+                            format!(
+                                "{name}. Continue to accept this license and download the model."
+                            ),
+                            A::Download(id.into()),
+                        ),
+                    ))
+            }
+            models.push(setting(
+                name,
+                item["detail"].as_str().unwrap_or_default(),
+                controls,
+            ));
+        }
+        if !models.is_empty() {
+            base = base.child(block("Local downloads", models));
+        }
+        let mut options = vec![];
+        for (key, title) in [
+            ("fallback_tts", "Playback fallback"),
+            ("system_voice", "System voice"),
+            ("system_rate", "System rate"),
+            ("voice", "Kokoro voice"),
+            ("lang", "Kokoro language"),
+            ("speed", "Speed"),
+            ("warm_tts_text", "Warm-up text"),
+        ] {
+            if self.voices["options"][key].is_array() {
+                options.push(self.picker(cx, Voice, key, title))
+            }
+        }
+        if self.voice.values["warm_tts"].is_boolean() {
+            options.push(self.switch(cx, Voice, "warm_tts", "Keep Kokoro warm", ""))
+        }
+        if !options.is_empty() {
+            base = base.child(block("Playback options", options));
+        }
+        if let Some(error) = self.voices["voice_list_error"].as_str() {
+            base = base.child(hint(error.to_owned()))
+        }
+        base
+    }
+}

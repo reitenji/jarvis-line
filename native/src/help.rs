@@ -3,9 +3,10 @@ use std::process::ExitCode;
 
 const COMMANDS: &[(&str, &str)] = &[
     ("setup", "inspect --json [--language NAME] | apply --stdin --json [--managed] | --default"),
-    ("init", "[--codex] [--language NAME] [--test]"),
+    ("init", "[--codex] [--claude] [--language NAME] [--test]"),
     ("voice", "list --json | uninstall VOICE --yes --json | uninstall-app --yes [--keep-voices] --json"),
-    ("install", "codex"), ("uninstall", "codex"), ("start", "[--test]"), ("stop", ""), ("restart", "[--test]"),
+    ("install", "codex | claude"), ("uninstall", "codex | claude"), ("start", "[--test]"), ("stop", ""), ("restart", "[--test]"),
+    ("integrations", "get --json | patch --stdin --json"),
     ("status", ""), ("queue", "status | clear"), ("doctor", "[--fix]"),
     ("config", "get | set | patch | schema | contract | defaults | profile | prefix"),
     ("tts", "use PRESET | test [--text TEXT] | render --output NEW.wav [--text TEXT] | capabilities [PRESET]"),
@@ -32,7 +33,7 @@ pub fn show(args: &[OsString]) -> Option<ExitCode> {
             println!("Usage: jarvis-line {name} {usage}");
         }
         None => {
-            println!("Local voice notifications for Codex.\n\nUsage: jarvis-line COMMAND [OPTIONS]\n");
+            println!("Local voice notifications for Codex and Claude Code.\n\nUsage: jarvis-line COMMAND [OPTIONS]\n");
             for (cmd, usage) in COMMANDS {
                 println!("  {cmd:<15} {usage}");
             }

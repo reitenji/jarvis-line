@@ -1,5 +1,9 @@
-//! Native Codex supervisor. A live PID alone never authorizes a state mutation.
+//! Native Codex and Claude Code supervisor. A live PID alone never authorizes a state mutation.
 mod attention;
+mod claude;
+mod claude_events;
+use jarvis_line_native::integrations::{self, CodexOrigin};
+use std::io::{Seek, SeekFrom};
 mod events;
 mod retention;
 mod store;
@@ -108,19 +112,40 @@ fn spawn(store: &Store, s: &mut Value, bin: &Path, key: &str) -> io::Result<()> 
         json!({"pid":child.id(),"instance":id,"mode":mode,"started_ts":t/1000,"heartbeat_ts_ms":t});
     store.save(STATE, s)
 }
+fn claude_root(store: &Store) -> PathBuf {
+    store.home.join(".claude/projects")
+}
+fn is_claude(store: &Store, p: &Path) -> bool {
+    claude_root(store)
+        .canonicalize()
+        .is_ok_and(|base| p.starts_with(base))
+}
 fn candidates(store: &Store, s: &Value, only: Option<&str>) -> Vec<PathBuf> {
-    scan_candidates(store, s, only, &mut |_, _| {})
+    let cfg = store.config().unwrap_or_default();
+    scan_candidates(store, s, only, &cfg, &mut |_, _| {})
 }
 fn scan_candidates(
     store: &Store,
     s: &Value,
     only: Option<&str>,
+    cfg: &Value,
     directory: &mut impl FnMut(&Path, &std::fs::Metadata),
 ) -> Vec<PathBuf> {
-    let root = store.home.join(".codex/sessions");
-    let Ok(base) = root.canonicalize() else {
-        return vec![];
-    };
+    let mut roots = Vec::new();
+    if integrations::enabled(cfg, "codex") {
+        roots.push((store.home.join(".codex/sessions"), 32, false));
+    }
+    if only.is_none() && integrations::enabled(cfg, "claude") {
+        roots.push((
+            claude_root(store),
+            if integrations::subagents(cfg, "claude") {
+                3
+            } else {
+                1
+            },
+            true,
+        ));
+    }
     let mut ids: Vec<String> = match only {
         Some(id) => vec![id.into()],
         None => s["__runtime__"]["active_thread_ids"]
@@ -143,27 +168,34 @@ fn scan_candidates(
         .filter(|s| !s.is_empty())
         .collect();
     let mut paths = HashMap::new();
-    discovery::walk_observed(
-        &root,
-        &ids,
-        if only.is_some() {
-            f64::INFINITY
-        } else {
-            (now() - WINDOW) as f64 / 1000.0
-        },
-        &mut 100_000,
-        32,
-        directory,
-        &mut |p, m, a| {
-            if let Ok(real) = p.canonicalize() {
-                if real.starts_with(&base) {
-                    let rank = paths.entry(real).or_insert((false, m));
-                    rank.0 |= a;
+    for (root, depth, claude) in roots {
+        let Ok(base) = root.canonicalize() else {
+            continue;
+        };
+        discovery::walk_observed(
+            &root,
+            &ids,
+            if only.is_some() {
+                f64::INFINITY
+            } else {
+                (now() - WINDOW) as f64 / 1000.0
+            },
+            &mut 100_000,
+            depth,
+            &mut *directory,
+            &mut |p, m, a| {
+                if let Ok(real) = p.canonicalize() {
+                    if real.starts_with(&base)
+                        && (!claude || integrations::claude_key(&base, &real).is_some())
+                    {
+                        let rank = paths.entry(real).or_insert((false, m));
+                        rank.0 |= a;
+                    }
                 }
-            }
-            true
-        },
-    );
+                true
+            },
+        );
+    }
     let mut paths: Vec<_> = paths.into_iter().collect();
     paths.sort_by(|a, b| {
         b.1 .0
@@ -184,15 +216,22 @@ struct Catalog {
     paths: Vec<PathBuf>,
     active: Value,
     scanned: Option<Instant>,
+    sources: [bool; 3],
 }
 impl Catalog {
-    fn current(&mut self, store: &Store, state: &Value) -> &[PathBuf] {
+    fn current(&mut self, store: &Store, state: &Value, cfg: &Value) -> &[PathBuf] {
+        let sources = [
+            integrations::enabled(cfg, "codex"),
+            integrations::enabled(cfg, "claude"),
+            integrations::subagents(cfg, "claude"),
+        ];
         let active = &state["__runtime__"]["active_thread_ids"];
         // Appending to a cold file need not touch its parent directory. A periodic
         // sweep catches that case and reconciles any directories beyond the probe budget.
         if self
             .scanned
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(30))
+            || self.sources != sources
             || self.active != *active
             || self.dirs.is_empty()
             || self
@@ -201,11 +240,12 @@ impl Catalog {
                 .any(|(p, r)| p.symlink_metadata().map(|m| revision(&m)).ok() != Some(*r))
         {
             self.dirs.clear();
-            self.paths = scan_candidates(store, state, None, &mut |p, m| {
+            self.paths = scan_candidates(store, state, None, cfg, &mut |p, m| {
                 if self.dirs.len() < 4096 {
                     self.dirs.push((p.into(), revision(m)))
                 }
             });
+            self.sources = sources;
             self.active = active.clone();
             self.scanned = Some(Instant::now());
         }
@@ -213,6 +253,9 @@ impl Catalog {
     }
 }
 fn session_key(p: &Path) -> String {
+    source_key(p, "codex")
+}
+fn source_key(p: &Path, source: &str) -> String {
     let name = p.file_name().unwrap_or_default().as_encoded_bytes();
     for w in name.windows(36).rev() {
         if w.iter().enumerate().all(|(i, b)| {
@@ -222,7 +265,10 @@ fn session_key(p: &Path) -> String {
                 b.is_ascii_hexdigit()
             }
         }) {
-            return format!("codex:{}", String::from_utf8_lossy(w).to_ascii_lowercase());
+            return format!(
+                "{source}:{}",
+                String::from_utf8_lossy(w).to_ascii_lowercase()
+            );
         }
     }
     p.to_string_lossy().into_owned()
@@ -253,6 +299,9 @@ struct Session {
     dev: u64,
     ino: u64,
     dirty: bool,
+    claude: bool,
+    origin: CodexOrigin,
+    initial_end: u64,
 }
 impl Session {
     fn open(
@@ -261,13 +310,16 @@ impl Session {
         cfg: &Value,
         read_existing: bool,
         single: bool,
+        claude: bool,
     ) -> io::Result<(Self, Option<Action>)> {
-        let f = read_file(path)?;
+        let mut f = read_file(path)?;
         let m = f.metadata()?;
-        let key = session_key(path);
+        let key = source_key(path, if claude { "claude" } else { "codex" });
         let mark = digest(&[&path.to_string_lossy()], 32);
         let old = &s["__watch_offsets__"][&mark];
         let mut recover = None;
+        let mut recovered_offset = None;
+        let mut recovered_event = None;
         let offset = if old["dev"] == m.dev()
             && old["ino"] == m.ino()
             && old["offset"].as_u64().is_some_and(|v| v <= m.len())
@@ -294,18 +346,36 @@ impl Session {
                     .position(|b| *b == b'\n')
                     .map_or(complete, |i| i + 1)
             };
+            let mut line_start = start + complete as u64;
             for line in buf[first..complete].split(|b| *b == b'\n').rev() {
+                if line.is_empty() {
+                    continue;
+                }
+                line_start = line_start.saturating_sub(line.len() as u64 + 1);
                 let Ok(event) = serde_json::from_slice::<Value>(line) else {
                     continue;
                 };
                 if !event.is_object() {
                     continue;
                 }
+                if claude && !claude_events::conversational(&event) {
+                    continue;
+                }
                 if !events::fresh(&event, now() - 300_000) {
                     break;
                 }
-                if let Some(a @ Action::Speak { kind: None, .. }) = action(&event, cfg) {
+                let parsed = if claude {
+                    claude_events::action(&event, cfg)
+                } else {
+                    action(&event, cfg)
+                };
+                if let Some(a @ Action::Speak { kind: None, .. }) = parsed {
+                    recovered_offset = Some(line_start);
+                    recovered_event = Some(event);
                     recover = Some(a);
+                    break;
+                }
+                if claude {
                     break;
                 }
                 // The legacy recovery considers only the last eligible payload,
@@ -322,16 +392,58 @@ impl Session {
             }
             start + complete as u64
         };
+        let mut origin = CodexOrigin::default();
+        if !claude {
+            if let Some(at) = recovered_offset {
+                f.seek(SeekFrom::Start(at))?;
+                if !CodexOrigin::from_file(&mut f)?
+                    .accepts(&Value::Null, integrations::subagents(cfg, "codex"))
+                {
+                    recover = None;
+                }
+            }
+            f.seek(SeekFrom::Start(offset))?;
+            origin = CodexOrigin::from_file(&mut f)?;
+        }
+        let child = if claude {
+            path.parent()
+                .and_then(Path::file_name)
+                .is_some_and(|v| v == "subagents")
+        } else {
+            origin.is_child()
+        };
+        let since = integrations::active_since(cfg, if claude { "claude" } else { "codex" }, child);
+        if since > 0 && recovered_event.is_some_and(|v| !events::fresh(&v, since)) {
+            recover = None;
+        }
         let session = Self {
+            initial_end: m.len(),
+            origin,
             tail: Tail::from_offset(f, offset),
             key,
             mark,
             dev: m.dev(),
             ino: m.ino(),
             dirty: false,
+            claude,
         };
         session.checkpoint(s);
         Ok((session, recover))
+    }
+    fn publish(
+        &self,
+        store: &Store,
+        bin: &Path,
+        state: &mut Value,
+        action: Action,
+        cfg: &Value,
+    ) -> io::Result<bool> {
+        let admit = if self.origin.is_child() {
+            events::admit_child_record
+        } else {
+            events::admit_record
+        };
+        admit(store, bin, state, &self.key, action, cfg, &self.mark)
     }
     fn checkpoint(&self, s: &mut Value) {
         // A restart re-reads only the incomplete suffix, never a delivered record.
@@ -401,7 +513,7 @@ fn supervise(
             cfg = store.config()?;
             let paths = match file {
                 Some(p) => vec![p.canonicalize()?],
-                None => catalog.current(store, &snap).to_vec(),
+                None => catalog.current(store, &snap, &cfg).to_vec(),
             };
             let keys: std::collections::HashSet<_> = paths.iter().collect();
             handles.retain(|p, h| {
@@ -419,19 +531,27 @@ fn supervise(
                 if !active(&s, id) {
                     break;
                 }
-                let (h, recover) =
-                    match Session::open(&p, &mut s, &cfg, read_existing, file.is_some()) {
+                let claude = is_claude(store, &p);
+                let (mut h, recover) =
+                    match Session::open(&p, &mut s, &cfg, read_existing, file.is_some(), claude) {
                         Ok(v) => v,
                         Err(e) if file.is_some() => return Err(e),
                         Err(_) => continue,
                     };
+                if claude {
+                    let root = claude_root(store).canonicalize()?;
+                    let Some((key, _)) = integrations::claude_key(&root, &p) else {
+                        continue;
+                    };
+                    h.key = key;
+                }
                 if let Some(a) = recover {
                     // Freeze the cold scan boundary, not its completed offset. If publication
                     // fails, retry the same bounded freshness check even after another append.
                     s["__watch_offsets__"][&h.mark] = json!({"dev":h.dev,"ino":h.ino,"cold_end":h.tail.offset(),"updated_ts_ms":now()});
                     store.save(STATE, &s)?;
                     h.checkpoint(&mut s);
-                    events::admit_record(store, bin, &mut s, &h.key, a, &cfg, &h.mark)?;
+                    h.publish(store, bin, &mut s, a, &cfg)?;
                 } else {
                     store.save(STATE, &s)?;
                 }
@@ -474,9 +594,24 @@ fn supervise(
         let mut broken = Vec::new();
         for (p, h) in &mut handles {
             let mut a = None;
+            let claude = h.claude;
+            let backfill = h.tail.offset() < h.initial_end;
             match h.tail.poll(|line| {
                 if let Ok(v) = serde_json::from_slice(line) {
-                    a = action(&v, &cfg)
+                    let accepted =
+                        claude || h.origin.accepts(&v, integrations::subagents(&cfg, "codex"));
+                    let since = integrations::active_since(
+                        &cfg,
+                        if claude { "claude" } else { "codex" },
+                        h.origin.is_child() || h.key.contains("/agent:"),
+                    );
+                    if accepted && (!backfill || since == 0 || events::fresh(&v, since)) {
+                        a = if claude {
+                            claude_events::action(&v, &cfg)
+                        } else {
+                            action(&v, &cfg)
+                        };
+                    }
                 }
             }) {
                 Err(_) => {
@@ -488,6 +623,16 @@ fn supervise(
             }
             h.dirty = true;
             let Some(a) = a else { continue };
+            // Config may have changed between directory refreshes. Fence admission
+            // against a disconnect or a newly muted delegated session.
+            let live_cfg = store.config()?;
+            if h.origin.is_child() && !integrations::subagents(&live_cfg, "codex")
+                || h.claude
+                    && h.key.contains("/agent:")
+                    && !integrations::subagents(&live_cfg, "claude")
+            {
+                continue;
+            }
             // Most tool outputs are not replies to an input prompt. They are no-ops.
             if let Action::Cancel(token) = &a {
                 if outstanding
@@ -512,7 +657,7 @@ fn supervise(
             }
             h.checkpoint(&mut s);
             h.dirty = false;
-            if events::admit_record(store, bin, &mut s, &h.key, a, &cfg, &h.mark)? {
+            if h.publish(store, bin, &mut s, a, &live_cfg)? {
                 if let Some(input) = input {
                     outstanding.insert(input, now());
                 }
@@ -542,6 +687,10 @@ fn stop(store: &Store) -> io::Result<()> {
     store.save(STATE, &s)
 }
 fn launch(store: &Store, bin: &Path, explicit: bool) -> io::Result<()> {
+    launch_for(store, bin, explicit, None)
+}
+// A Claude Code hook names its session before the transcript file exists.
+fn launch_for(store: &Store, bin: &Path, explicit: bool, session: Option<&str>) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(6);
     loop {
         let lock = store.lock()?;
@@ -563,8 +712,9 @@ fn launch(store: &Store, bin: &Path, explicit: bool) -> io::Result<()> {
             }
             s["__runtime__"]["stopped"] = false.into();
         }
-        if let Ok(t) = std::env::var("CODEX_THREAD_ID") {
-            if events::safe_id(&t) {
+        let thread = std::env::var("CODEX_THREAD_ID").ok();
+        if let Some(t) = session.or(thread.as_deref()) {
+            if events::safe_id(t) {
                 let ids = &mut s["__runtime__"]["active_thread_ids"];
                 if !ids.is_object() {
                     *ids = json!({});
@@ -572,12 +722,12 @@ fn launch(store: &Store, bin: &Path, explicit: bool) -> io::Result<()> {
                 ids.as_object_mut()
                     .unwrap()
                     .retain(|_, v| v.as_i64().unwrap_or(0) >= now() - WINDOW);
-                ids[&t] = now().into();
+                ids[t] = now().into();
             }
         }
         store.save(STATE, &s)?;
         drop(lock);
-        if candidates(store, &s, None).is_empty() {
+        if session.is_none() && candidates(store, &s, None).is_empty() {
             store.log("launch-skip", "");
             return Ok(());
         }
@@ -600,6 +750,7 @@ pub fn run(args: &[OsString], bin_dir: &Path) -> Option<ExitCode> {
         | ["watcher", "--watch-file", _]
         | ["watcher", "--watch-file", _, "--read-existing"] => "supervise",
         ["permission-request"] => "permission",
+        ["claude-hook", "SessionStart" | "Stop" | "PermissionRequest"] => "claude-hook",
         ["emit", ..] => "emit",
         ["watcher", "--notify"] | ["notify"] | ["notify", _] | ["watcher", "--notify", _] => {
             "notify"
@@ -607,6 +758,22 @@ pub fn run(args: &[OsString], bin_dir: &Path) -> Option<ExitCode> {
         _ => return None,
     };
     let res = (|| -> io::Result<()> {
+        if mode == "claude-hook" {
+            if !crate::management::stored_config()
+                .is_ok_and(|cfg| integrations::enabled(&cfg, "claude"))
+            {
+                claude::discard_input();
+                return Ok(());
+            }
+            if let Ok(store) = Store::open() {
+                if claude::hook(&store, bin_dir, words[1]).is_err() {
+                    store.log("claude-hook-error", words[1]);
+                }
+            } else {
+                claude::discard_input();
+            }
+            return Ok(());
+        }
         let store = Store::open()?;
         match mode {
             "emit" => events::emit(&store, bin_dir, &words[1..]),
@@ -726,7 +893,7 @@ mod tests {
         fs::write(&path, b"").unwrap();
         let mut original = json!({});
         let cfg = json!({"speak_mode":"both","dedupe_window_seconds":0});
-        let (mut h, _) = Session::open(&path, &mut original, &cfg, true, true).unwrap();
+        let (mut h, _) = Session::open(&path, &mut original, &cfg, true, true, false).unwrap();
         st.save(STATE, &original).unwrap();
         fs::write(&path,br#"{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","text":"Jarvis line: Once."}}
 "#).unwrap();
@@ -757,7 +924,8 @@ mod tests {
         let old = st.hooks.join("previous");
         fs::rename(&state, &old).unwrap();
         fs::create_dir(&state).unwrap();
-        let (mut h, _) = Session::open(&path, &mut original.clone(), &cfg, true, true).unwrap();
+        let (mut h, _) =
+            Session::open(&path, &mut original.clone(), &cfg, true, true, false).unwrap();
         assert!(retry(&mut h).is_err());
         fs::remove_dir(&state).unwrap();
         fs::rename(old, state).unwrap();
@@ -771,7 +939,7 @@ mod tests {
         st.save(QUEUE, &queue).unwrap();
         // Even a direct admission retry with debounce off must not publish it again.
         let (mut replay, _) =
-            Session::open(&path, &mut original.clone(), &cfg, true, true).unwrap();
+            Session::open(&path, &mut original.clone(), &cfg, true, true, false).unwrap();
         assert!(!retry(&mut replay).unwrap());
         assert_eq!(st.load(QUEUE).unwrap(), queue);
         st.save(STATE, &original).unwrap();
@@ -784,7 +952,8 @@ mod tests {
             fs::metadata(&path).unwrap().len()
         );
         assert_eq!(recovered[&h.key]["last_ts_ms"], receipt["ts"]);
-        let (mut resumed, _) = Session::open(&path, &mut recovered, &cfg, true, true).unwrap();
+        let (mut resumed, _) =
+            Session::open(&path, &mut recovered, &cfg, true, true, false).unwrap();
         assert!(!resumed
             .tail
             .poll(|_| panic!("published action replayed"))
@@ -803,18 +972,19 @@ mod tests {
         let a = day.join("a.jsonl");
         std::fs::write(&a, b"").unwrap();
         let mut c = Catalog::default();
-        assert_eq!(c.current(&store, &Value::Null).len(), 1);
+        assert_eq!(c.current(&store, &Value::Null, &Value::Null).len(), 1);
         let first = c.scanned;
         std::fs::write(&a, b"ordinary append\n").unwrap();
-        assert_eq!(c.current(&store, &Value::Null).len(), 1);
+        assert_eq!(c.current(&store, &Value::Null, &Value::Null).len(), 1);
         assert_eq!(c.scanned, first);
         std::fs::write(day.join("b.jsonl"), b"").unwrap();
-        assert_eq!(c.current(&store, &Value::Null).len(), 2);
+        assert_eq!(c.current(&store, &Value::Null, &Value::Null).len(), 2);
         let second = c.scanned;
         assert_ne!(first, second);
         c.current(
             &store,
             &json!({"__runtime__":{"active_thread_ids":{"other":1}}}),
+            &Value::Null,
         );
         assert_ne!(c.scanned, second);
     }

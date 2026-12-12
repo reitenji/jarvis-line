@@ -1,5 +1,5 @@
 use super::{
-    hooks,
+    claude, hooks,
     io::{self, R},
     models, runtime, setup,
     store::Paths,
@@ -56,6 +56,7 @@ pub(super) fn parse_argv(value: &str) -> R<Value> {
 pub fn health(p: &Paths, bin: &Path) -> R<Value> {
     let cfg = p.effective()?;
     let mut v = runtime_status(p, bin, &cfg)?;
+    v["claude_hook_installed"] = claude::registered(p, bin).unwrap_or(false).into();
     for (id, k) in [
         ("piper", "piper"),
         ("kokoro", "kokoro"),
@@ -288,6 +289,18 @@ pub(super) fn execute(p: &Paths, bin: &Path, a: &[&str]) -> R<u8> {
         ["setup","--default",rest @ ..]|["init",rest @ ..]=>super::agent::init(p,bin,rest,a[0]=="setup"),
         ["setup"]|["setup","--test"]=>super::agent::wizard(p,bin,a.contains(&"--test")),
         ["instructions",action,rest @ ..]=>super::agent::instructions(p,action,rest),
+        ["integrations","get","--json"]=>print(claude::snapshot(p,bin)?),
+        ["integrations","patch","--stdin","--json"]=>print(claude::patch(p,bin,&input()?)?),
+        ["install","claude"]=>{
+            claude::install(p,bin)?;
+            println!("Installed or refreshed Claude Code SessionStart, Stop and PermissionRequest hooks.");
+            Ok(0)
+        }
+        ["uninstall","claude"]|["uninstall","claude","--if-owned"]=>{
+            let n=claude::uninstall(p,bin,a.len()==3)?;
+            println!("Removed {n} Claude Code hook(s).");
+            Ok(0)
+        }
         ["config",rest @ ..]=>config(p,rest),
         [op @ ("install"|"uninstall"),"codex"]=>{let n=hooks::edit(p,bin,*op=="install")?;if *op=="install"{println!("Installed or refreshed Codex SessionStart and PermissionRequest hooks.")}else{println!("Removed {n} Codex hook(s).")}Ok(0)}
         ["tts","use",id,rest @ ..]=>tts(p,bin,id,rest,false),
@@ -323,6 +336,7 @@ pub fn run(a: &[&str], bin: &Path) -> Option<R<u8>> {
             &("setup"
                 | "init"
                 | "instructions"
+                | "integrations"
                 | "doctor"
                 | "status"
                 | "config"

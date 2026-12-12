@@ -4,5 +4,6 @@ build/
 .build/
 /native/target/
 /apps/windows/target/
+/apps/desktop/target/
 /tools/*/target/
 .superpowers/

@@ -6,12 +6,10 @@
 
 ## Piper
 
-Choose **Piper** for a local British English voice. In the macOS app, open
-Setup Assistant, select Piper, review the download and apply. You do not need
-to install Python, copy a model, or run a command. The guided voice is
-[Vishal's English Piper model](https://huggingface.co/vishalrao8/piper-jarvis-high);
-it is not designed for other languages. Choose the Mac voice for an immediate
-start without a model download. An existing custom Piper wrapper remains valid.
+Choose **Piper** for a local British English voice. On Mac or Windows, open
+**General → Setup Assistant**, select Piper, review the license and apply.
+Jarvis downloads and verifies [Vishal’s English Piper model](https://huggingface.co/vishalrao8/piper-jarvis-high).
+For immediate playback without a model download, choose an installed system voice. An existing custom Piper wrapper remains valid.
 
 The built-in Piper voice uses a length scale of `1.25` for a slightly slower
 pace than the model default. This applies to live speech and WAV fallback;
@@ -24,7 +22,7 @@ buffer is capped at one minute (about 5 MiB for the supplied voice).
 
 ## Kokoro
 
-Kokoro is an optional English voice; the quick Mac setup starts with the system voice.
+Kokoro is an optional English voice. On Mac and Windows, fresh desktop setup starts with the installed system voice.
 
 Jarvis Line's provided Kokoro defaults are English-focused: `lang=en-gb` with an English voice mix. If you want Kokoro for another language, configure a Kokoro model, voice, and `lang` that actually support that language. Jarvis Line does not automatically switch Kokoro models based on the instruction language.
 

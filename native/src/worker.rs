@@ -165,7 +165,7 @@ impl Runtime {
     fn check(&self, job: &Value, nonce: Option<&str>) -> playback::Result<Value> {
         use playback::Error::Skip;
         let cfg = configuration().map_err(|_| Skip("config_unavailable"))?;
-        jobs::policy(&cfg, jobs::field(job, "phase")).map_err(Skip)?;
+        jobs::policy_for_job(&cfg, job).map_err(Skip)?;
         let now = now_ms();
         let exp = jobs::timestamp(&job["expires_ts_ms"]).map_err(|_| Skip("invalid_expiry"))?;
         if exp != 0 && exp <= now {
@@ -210,7 +210,7 @@ impl Runtime {
         let fresh = self.check(job, nonce)?;
         let cfg = preview.unwrap_or(&fresh);
         let phase = jobs::field(job, "phase");
-        jobs::policy(cfg, phase).map_err(playback::Error::Skip)?;
+        jobs::policy_for_job(cfg, job).map_err(playback::Error::Skip)?;
         let text = jobs::field(job, "jarvis_line").trim();
         if text.is_empty() {
             return Err(playback::Error::Skip("empty_line"));

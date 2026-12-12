@@ -2,17 +2,17 @@
 
 The same `jarvis-line@jarvis-line` plugin connects Codex to the Jarvis Line runtime on Mac and Windows. It uses the voice and settings from your desktop app. If the app already handles both Codex hooks, you can keep using that setup.
 
-For direct hooks without the plugin, use **Settings → Codex → Connect Codex** on Windows or **Connect Codex** in the Mac Setup Assistant. For a new plugin setup, leave direct hooks off in the assistant.
+For direct hooks, use **Integrations → Codex → Connect** on either desktop. For a new plugin setup, leave direct hooks off in Setup Assistant. The plugin handles Codex events only. [Claude Code](CLAUDE-CODE.md) has its own connection and speech controls.
 
 ## Install from a desktop package
 
-The [v1.1.0 release](https://github.com/reitenji/jarvis-line/releases/tag/v1.1.0) includes the same local plugin marketplace in the Apple silicon app, Windows installer and portable ZIP. Install or extract the app in its permanent location before copying the commands. You’ll need the Codex CLI available in your shell.
+The [v1.2.0 release](https://github.com/reitenji/jarvis-line/releases/tag/v1.2.0) includes the same local plugin marketplace in the Apple silicon app, Windows installer and portable ZIP. Install or extract the app in its permanent location before copying the commands. You’ll need the Codex CLI available in your shell.
 
 | Package | Copy the commands | Run them in |
 | --- | --- | --- |
-| Mac DMG | **Settings → General → Copy plugin setup** | Terminal, after moving the app to Applications |
-| Windows MSI | **Settings → Codex → Copy plugin setup** | PowerShell |
-| Windows portable ZIP | **Settings → Codex → Copy plugin setup** | PowerShell in the extracted folder containing `JarvisLine.exe` |
+| Mac DMG | **Integrations → Copy plugin setup** | Terminal, after moving the app to Applications |
+| Windows MSI | **Integrations → Copy plugin setup** | PowerShell |
+| Windows portable ZIP | **Integrations → Copy plugin setup** | PowerShell in the extracted folder containing `JarvisLine.exe` |
 
 The commands register the local marketplace and install `jarvis-line@jarvis-line`. Run `codex plugin list --marketplace jarvis-line --json` to verify the installation, then [connect the runtime](#connect-the-runtime). For a portable Windows copy or a Mac app outside Applications, the commands also set a runtime path for the current shell. Launch Codex from that shell so it inherits the path.
 
@@ -61,8 +61,7 @@ corresponding plugin hook disabled or untrusted** if another such source owns
 it. Managed policy takes precedence.
 
 Missing/incompatible runtime, unreadable configuration, or nonstandard
-`CODEX_HOME`? The plugin stays silent and normal approvals continue. The
-runtime currently watches `~/.codex/sessions` only. Plugin hooks do not log
+`CODEX_HOME`? The plugin stays silent and normal approvals continue. The Codex watcher reads `~/.codex/sessions`. Plugin hooks do not log
 payloads, put them on the command line, send them to a service, or return
 runtime output to Codex. The runtime's own [privacy and TTS settings](../PRIVACY.md)
 still apply. Do not share raw transcripts or hook input to troubleshoot.

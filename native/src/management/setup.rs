@@ -121,6 +121,46 @@ fn guidance(bin: &Path, p: &Value) -> R<Value> {
         "command":format!("{} instructions print {target} --language {}",hooks::cli(bin),hooks::quote(lang)),"text":text}),
     )
 }
+
+fn voice_profile(data: &Value, raw: &Value, p: &Value) -> Value {
+    let id = p["tts"].as_str().unwrap();
+    let mut cfg = data["presets"][id].clone();
+    cfg.as_object_mut()
+        .unwrap()
+        .extend(raw.as_object().unwrap().clone());
+    for k in data["contract"]["backends"][id]["ignores"]
+        .as_array()
+        .unwrap()
+    {
+        let key = k.as_str().unwrap();
+        // The primary engine may ignore options that are still required by
+        // the fallback or by a previously configured local model.
+        if !matches!(
+            key,
+            "voice"
+                | "speed"
+                | "lang"
+                | "model_path"
+                | "voices_path"
+                | "macos_voice"
+                | "macos_rate"
+                | "system_voice"
+                | "system_rate"
+        ) {
+            cfg.as_object_mut().unwrap().remove(key);
+        }
+    }
+    cfg["tts"] = p["tts"].clone();
+    cfg["line_language"] = p["language"].clone();
+    cfg["speak_mode"] = p["speak_mode"].clone();
+    // A voice switch must not unmute a separate global speech preference.
+    cfg["speech_enabled"] = json!(raw["speech_enabled"]
+        .as_bool()
+        .unwrap_or(p["speak_mode"] != "off"));
+    cfg["attention_enabled"] = p["attention_enabled"].clone();
+    cfg
+}
+
 fn perform(h: &Path, bin: &Path, p: &Value, steps: &mut Vec<Value>) -> R<()> {
     let (raw, _) = storage::read(h, false)?;
     let mut current = raw.clone();
@@ -154,21 +194,7 @@ fn perform(h: &Path, bin: &Path, p: &Value, steps: &mut Vec<Value>) -> R<()> {
         });
     }
     let data = storage::catalog(h)?;
-    let mut cfg = data["presets"][id].clone();
-    cfg.as_object_mut()
-        .unwrap()
-        .extend(raw.as_object().unwrap().clone());
-    for k in data["contract"]["backends"][id]["ignores"]
-        .as_array()
-        .unwrap()
-    {
-        cfg.as_object_mut().unwrap().remove(k.as_str().unwrap());
-    }
-    cfg["tts"] = p["tts"].clone();
-    cfg["line_language"] = p["language"].clone();
-    cfg["speak_mode"] = p["speak_mode"].clone();
-    cfg["speech_enabled"] = json!(p["speak_mode"] != "off");
-    cfg["attention_enabled"] = p["attention_enabled"].clone();
+    let mut cfg = voice_profile(&data, &raw, p);
     if asset {
         if install {
             let res = crate::voice_setup::install(id, p[format!("accept_{id}_license")] == true);
@@ -204,7 +230,7 @@ fn perform(h: &Path, bin: &Path, p: &Value, steps: &mut Vec<Value>) -> R<()> {
                 return Err(format!("{id} preflight failed"));
             }
         }
-        if id == "kokoro" {
+        if id == "kokoro" && !raw["lang"].is_string() {
             cfg["lang"] = "en-gb".into()
         }
     }
@@ -221,8 +247,13 @@ fn perform(h: &Path, bin: &Path, p: &Value, steps: &mut Vec<Value>) -> R<()> {
         }
     }
     if p["install_codex_hook"] == true {
-        let r = hooks::edit(h, bin, true);
+        let r = hooks::connect(h, bin, true);
         steps.push(json!({"name":"codex_hook","ok":r.is_ok(),"code":if r.is_ok(){0}else{1}}));
+        r?;
+    }
+    if p["install_claude_hook"] == true {
+        let r = super::claude::edit(h, bin, true);
+        steps.push(json!({"name":"claude_hook","ok":r.is_ok(),"code":if r.is_ok(){0}else{1}}));
         r?;
     }
     let start = p["start_runtime"] == true;
@@ -241,7 +272,7 @@ fn perform(h: &Path, bin: &Path, p: &Value, steps: &mut Vec<Value>) -> R<()> {
     let selected = v[k]["ok"] == true;
     let runtime = v["watcher"]["ok"] == true && v["audio_worker"]["ok"] == true;
     let waiting = start
-        && v["codex_hook_installed"] == true
+        && (v["codex_hook_installed"] == true || v["claude_hook_installed"] == true)
         && v["watcher"]["ok"] == false
         && v["audio_worker"]["running"] == false
         && v["queue_jobs"] == 0
@@ -326,4 +357,25 @@ pub(super) fn apply_request(h: &Path, bin: &Path, request: R<Value>) -> R<i32> {
     }
     println!("{out}");
     Ok(if out["ok"] == true { 0 } else { 1 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selecting_piper_preserves_fallback_voices_and_mute() {
+        let catalog = crate::management::config_catalog().unwrap();
+        let raw = json!({"tts":"system","system_voice":"Ava","system_rate":170,
+            "macos_voice":"Daniel","macos_rate":205,"speech_enabled":false,
+            "lang":"en-us","speed":1.2,"voice":"af_heart",
+            "model_path":"saved-model","voices_path":"saved-voices"});
+        let plan = json!({"tts":"piper","language":"English","speak_mode":"final_only","attention_enabled":false});
+        let cfg = voice_profile(&catalog, &raw, &plan);
+        for (key, value) in raw.as_object().unwrap() {
+            if key != "tts" {
+                assert_eq!(&cfg[key], value, "{key}");
+            }
+        }
+    }
 }

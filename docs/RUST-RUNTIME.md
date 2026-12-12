@@ -1,16 +1,12 @@
 # Native runtime
 
-The app ships a Rust CLI, watcher, and audio worker. The Codex hooks, setup,
-configuration, queue, diagnostics, and Piper and Kokoro inference do not need
-Python, pip, or Homebrew on the user's Mac. The Swift app uses the same CLI as
-Terminal:
+The [shared desktop](../apps/desktop/README.md) uses Rust and GPUI on Windows and macOS. Its bundled Rust CLI handles the watcher, audio worker, Codex and Claude Code hooks, setup, queue, diagnostics and local Piper and Kokoro speech. Neither desktop requires Python or a package manager for playback. On Mac, you can run the same CLI from Terminal.
 
 ```sh
 "/Applications/Jarvis Line.app/Contents/Resources/runtime/bin/jarvis-line" --help
 ```
 
-The same Rust runtime ships in the Windows and Linux CLI archives. Building,
-testing and packaging it do not require Python. The macOS interface uses Swift.
+Windows and Linux archives include the runtime and shared libraries. The older SwiftUI and Win32 interface sources are retained for reference. The release packages build the shared UI from `apps/desktop`.
 
 ## Speech and settings
 
@@ -18,7 +14,7 @@ One watcher tracks session files by cursor. It saves a receipt alongside the
 queued line so that a watcher restart can resume without skipping that line or
 queuing it again. One worker owns playback across sessions. The two local
 voices run with the bundled CPU ONNX Runtime and eSpeak
-NG; the model files are installed separately through Setup Assistant. At most
+NG. Install model files separately through Setup Assistant. At most
 one model is kept warm. The normal playback path passes audio in memory to
 AVFoundation on macOS, the Windows audio API, or a supported Linux player.
 Explicit file mode or a playback fallback can still create a temporary file.
@@ -37,9 +33,11 @@ Explicit file mode or a playback fallback can still create a temporary file.
 
 ## Verify a build
 
+On an Apple silicon Mac with Xcode and PowerShell, run these commands from the repository root.
+
 ```sh
 cargo build --locked --manifest-path native/Cargo.toml
-JARVIS_TEST_NATIVE_CLI="$PWD/native/target/debug/jarvis-line" swift test --package-path apps/macos/JarvisLine
+cargo test --locked --manifest-path apps/desktop/Cargo.toml --features gpui_platform/runtime_shaders
 bash scripts/verify-macos-artifacts.sh
 ```
 

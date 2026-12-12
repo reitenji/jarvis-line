@@ -1,0 +1,630 @@
+//! The desktop process never opens or rewrites a Jarvis profile. The same local
+//! CLI that owns the watcher validates and persists settings on both platforms.
+//! Run execute() off the GPUI thread, serializing mutations with foreground reads.
+use serde_json::{Value, json};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+use std::{
+    ffi::OsString,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+mod mac;
+mod settings;
+#[cfg(test)]
+mod tests;
+
+type Result<T> = std::result::Result<T, String>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Assistant {
+    Codex,
+    Claude,
+}
+
+impl Assistant {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex",
+            Self::Claude => "Claude Code",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    Inspect,
+    Listen(bool),
+    TestVoice,
+    CheckUpdate,
+    InstallUpdate(String),
+    Maintenance,
+    Diagnostics,
+    Recover(String),
+    Storage(bool),
+    VoiceOptions,
+    SaveVoice(Value),
+    /// Dispatch only after a user explicitly accepts the selected model license.
+    Download(String),
+    RemoveVoice(String),
+    Save(Value),
+    Setup(Value),
+    Integrations,
+    SaveIntegrations(Value),
+    Connect(Assistant, bool),
+    Instructions(Assistant, String),
+    PluginSetup,
+    File(String),
+}
+
+fn resolve(exe: &Path, mut args: impl Iterator<Item = OsString>) -> Result<PathBuf> {
+    let mut custom = None;
+    while let Some(arg) = args.next() {
+        if arg == "--runtime" {
+            if custom.is_some() {
+                return Err("Specify --runtime only once.".into());
+            }
+            let file = PathBuf::from(
+                args.next()
+                    .ok_or("--runtime requires an absolute executable path.")?,
+            );
+            if !file.is_absolute()
+                || cfg!(windows)
+                    && !file
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+            {
+                return Err("Use an absolute path to the native runtime executable.".into());
+            }
+            custom = Some(file);
+        }
+    }
+    if let Some(file) = custom {
+        return Ok(file);
+    }
+    let parent = exe
+        .parent()
+        .ok_or("Cannot locate the Jarvis Line app folder.")?;
+    if cfg!(target_os = "macos") && parent.ends_with("Contents/MacOS") {
+        Ok(parent
+            .parent()
+            .unwrap()
+            .join("Resources/runtime/bin/jarvis-line"))
+    } else {
+        Ok(parent.join(if cfg!(windows) {
+            "bin/jarvis-line.exe"
+        } else {
+            "bin/jarvis-line"
+        }))
+    }
+}
+
+struct Runtime(PathBuf);
+
+fn first_voice(view: &Value, prefer_piper: bool) -> Option<&'static str> {
+    if view["config_exists"] != false {
+        return None;
+    }
+    if prefer_piper
+        && view["current"]["line_language"] == "English"
+        && view["backend_options"].as_array().is_some_and(|options| {
+            options
+                .iter()
+                .any(|o| o["id"] == "piper" && o["available"] == true)
+        })
+    {
+        return Some("piper");
+    }
+    Some("system")
+}
+
+fn packaged_piper_default() -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    static PREFER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PREFER.get_or_init(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| std::fs::read(p.with_file_name("desktop.json")).ok())
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .is_some_and(|v| v["first_run_piper"] == true)
+    })
+}
+
+// The CLI's revision covers voice files, dependencies, language and backend
+// changes. Only cache availability for that revision, never the live profile.
+#[derive(Default)]
+struct Catalog {
+    revision: String,
+    options: Value,
+    environment: Value,
+}
+
+impl Catalog {
+    fn refresh(&mut self, report: &mut Value) -> Result<()> {
+        if report["backend_options"].is_array() {
+            self.revision = report["catalog"].as_str().unwrap_or_default().to_owned();
+            self.options.clone_from(&report["backend_options"]);
+            self.environment.clone_from(&report["environment"]);
+        } else if !self.revision.is_empty() && report["catalog"] == self.revision {
+            report["backend_options"].clone_from(&self.options);
+            report["environment"].clone_from(&self.environment);
+        } else {
+            return Err("Voice availability is missing from the setup response.".into());
+        }
+        Ok(())
+    }
+}
+
+pub fn execute(action: Action) -> Result<Value> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let path = resolve(&exe, std::env::args_os().skip(1))?;
+    if !path.is_file() {
+        return Err("The bundled Jarvis Line runtime is missing. Restore the complete app package or specify --runtime with its full path.".into());
+    }
+    Runtime(path).execute(action)
+}
+
+impl Runtime {
+    fn invoke(&self, args: &[&str], input: Option<&Value>) -> Result<(String, i32)> {
+        let bytes = input
+            .map(serde_json::to_vec)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        if bytes.as_ref().is_some_and(|b| b.len() > 65_536) {
+            return Err("The settings exceed the 64 KiB runtime limit.".into());
+        }
+        let mut cmd = Command::new(&self.0);
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        let mut child = cmd
+            .args(args)
+            .stdin(if input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Could not start the speech runtime. {e}"))?;
+        if let Some(bytes) = bytes
+            && let Err(e) = child.stdin.take().unwrap().write_all(&bytes)
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("Could not send the settings. {e}"));
+        }
+        let output = child.wait_with_output().map_err(|e| e.to_string())?;
+        let code = output.status.code().unwrap_or(-1);
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if code != 0 && !(args == ["update", "check"] && code == 10) {
+            let report = serde_json::from_str::<Value>(&stdout).unwrap_or_default();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let message = report["error"]
+                .as_str()
+                .or_else(|| report["summary"].as_str())
+                .or_else(|| report["detail"].as_str())
+                .or_else(|| stderr.trim().lines().next())
+                .unwrap_or("The runtime could not complete this request.");
+            return Err(message.chars().take(430).collect());
+        }
+        Ok((stdout, code))
+    }
+
+    fn json(&self, args: &[&str], input: Option<&Value>) -> Result<Value> {
+        let (text, _) = self.invoke(args, input)?;
+        let v: Value =
+            serde_json::from_str(&text).map_err(|_| "Invalid JSON response from Jarvis Line.")?;
+        if !v.is_object() || v["ok"] == false {
+            return Err(v["error"]
+                .as_str()
+                .unwrap_or("The runtime could not complete this request.")
+                .into());
+        }
+        Ok(v)
+    }
+
+    fn simple(&self, args: &[&str]) -> Result<Value> {
+        self.invoke(args, None).map(|_| json!({"ok":true}))
+    }
+
+    fn execute(&self, action: Action) -> Result<Value> {
+        use Action::*;
+        if cfg!(target_os = "macos")
+            && mac::needs_move(&self.0)
+            && matches!(
+                &action,
+                Listen(true)
+                    | InstallUpdate(_)
+                    | Recover(_)
+                    | Setup(_)
+                    | Save(_)
+                    | SaveVoice(_)
+                    | RemoveVoice(_)
+                    | Download(_)
+                    | Connect(..)
+                    | SaveIntegrations(_)
+                    | PluginSetup
+            )
+        {
+            return Err("Quit Jarvis Line, drag the app to Applications in Finder, then open that copy to continue.".into());
+        }
+        match action {
+            Inspect => self.inspect(),
+            Listen(start) => self.simple(&[if start { "start" } else { "stop" }]),
+            TestVoice => self.simple(&[
+                "tts",
+                "test",
+                "--text",
+                "Jarvis is ready. You will hear your updates here.",
+            ]),
+            CheckUpdate => crate::updater::check(),
+            InstallUpdate(tag) => {
+                let mut paused = false;
+                let result = crate::updater::install(&tag, || {
+                    if self.inspect()?["status"]["watcher"]["ok"] == true {
+                        self.simple(&["stop"])?;
+                        paused = true;
+                    }
+                    Ok(())
+                });
+                if result.is_err() && paused && self.simple(&["start"]).is_err() {
+                    return Err("The update failed. Please resume listening manually.".into());
+                }
+                result
+            }
+            Maintenance if cfg!(windows) => self.json(&["maintenance", "tick", "--json"], None),
+            Maintenance => self.mac_maintenance(),
+            Diagnostics => self.json(&["diagnostics", "snapshot", "--json"], None),
+            Recover(op) => {
+                if !matches!(
+                    op.as_str(),
+                    "restart-runtime" | "prune-expired" | "test-tts"
+                ) {
+                    return Err("Unknown recovery action.".into());
+                }
+                let mut response = self.json(&["diagnostics", "recover", &op, "--json"], None)?;
+                if !response["snapshot"].is_object() {
+                    return Err("Missing recovery status.".into());
+                }
+                Ok(response["snapshot"].take())
+            }
+            Storage(clean) => self.json(
+                &["cleanup", if clean { "run" } else { "status" }, "--json"],
+                None,
+            ),
+            VoiceOptions => self.voices(),
+            SaveVoice(input) => self.save_voice(&input),
+            Download(id) => {
+                let verb = match id.as_str() {
+                    "piper" => "install",
+                    "kokoro" => "download",
+                    _ => return Err("Unsupported managed voice.".into()),
+                };
+                self.simple(&[&id, verb, "--accept-license"])?;
+                self.voices()
+            }
+            RemoveVoice(id) => {
+                if !matches!(id.as_str(), "piper" | "kokoro") {
+                    return Err("Unsupported managed voice.".into());
+                }
+                self.json(&["voice", "uninstall", &id, "--yes", "--json"], None)?;
+                self.voices()
+            }
+            Save(edit) => self.save(&edit),
+            Setup(review) => {
+                let current = self.inspect()?;
+                let request = settings::reviewed(&review, &current["current"])?;
+                self.setup(&request, &json!({}))
+            }
+            Integrations => self.integrations(),
+            SaveIntegrations(request) => {
+                let current = self.integrations()?;
+                let edits = settings::integration_edits(&request, &current)?;
+                if edits == json!({}) {
+                    return Ok(current);
+                }
+                self.json(
+                    &["integrations", "patch", "--stdin", "--json"],
+                    Some(&edits),
+                )
+            }
+            Connect(agent, install) => {
+                self.simple(&[if install { "install" } else { "uninstall" }, agent.id()])?;
+                self.integrations()
+            }
+            Instructions(agent, language) => self
+                .invoke(
+                    &["instructions", "print", agent.id(), "--language", &language],
+                    None,
+                )
+                .map(|(s, _)| s.into()),
+            PluginSetup => self.plugin_setup(),
+            File(key) => self.file(&key),
+        }
+    }
+
+    fn inspect(&self) -> Result<Value> {
+        let mut data = if cfg!(windows) {
+            use std::sync::{LazyLock, Mutex};
+            static CATALOG: LazyLock<Mutex<Catalog>> = LazyLock::new(Mutex::default);
+            let mut catalog = CATALOG
+                .lock()
+                .map_err(|_| "Cannot read the voice catalog.")?;
+            let mut args = vec![
+                "setup",
+                "inspect",
+                "--language",
+                "English",
+                "--json",
+                "--with-status",
+            ];
+            if !catalog.revision.is_empty() {
+                args.extend(["--known-catalog", catalog.revision.as_str()]);
+            }
+            let mut view = self.json(&args, None)?;
+            catalog.refresh(&mut view)?;
+            view
+        } else {
+            let mut view = self.json(
+                &["setup", "inspect", "--language", "English", "--json"],
+                None,
+            )?;
+            settings::normalize(&mut view, &self.json(&["config", "get"], None)?)?;
+            view["status"] = self.json(&["doctor", "--json"], None)?;
+            view
+        };
+        if data["version"] != 1
+            || !data["current"].is_object()
+            || !data["status"].is_object()
+            || !data["config_exists"].is_boolean()
+            || !data["backend_options"].is_array()
+            || !data["ui_options"].is_object()
+        {
+            return Err("This runtime does not support the desktop setup protocol.".into());
+        }
+        if let Some(tts) = first_voice(&data, packaged_piper_default()) {
+            data["current"]["tts"] = tts.into();
+        }
+        static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        if let Some(version) = VERSION.get() {
+            data["runtime_version"] = json!(version);
+        } else if let Ok((out, 0)) = self.invoke(&["--version"], None)
+            && let Some(version) = out.trim().strip_prefix("jarvis-line ")
+            && version.len() <= 36
+            && version
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ".-+".contains(ch))
+        {
+            let _ = VERSION.set(version.to_owned());
+            data["runtime_version"] = json!(version);
+        }
+        Ok(data)
+    }
+
+    fn integrations(&self) -> Result<Value> {
+        let state = self.json(&["integrations", "get", "--json"], None)?;
+        for source in ["codex", "claude"] {
+            let fields = &state[source];
+            if !fields["registered"].is_boolean()
+                || !fields["enabled"].is_boolean()
+                || !fields["subagents"].is_boolean()
+                || !fields["speak_mode"].is_string()
+            {
+                return Err(
+                    "This runtime did not return the expected integration settings.".into(),
+                );
+            }
+        }
+        Ok(state)
+    }
+
+    fn setup(&self, review: &Value, edited: &Value) -> Result<Value> {
+        let plan = settings::make_plan(review, cfg!(windows))?;
+        let extra = if cfg!(windows) {
+            json!({})
+        } else {
+            settings::mac_extras(edited)?
+        };
+        let receipt = self.json(
+            &["setup", "apply", "--stdin", "--json", "--managed"],
+            Some(&plan),
+        )?;
+        if receipt["ok"] != true {
+            return Err("Setup did not complete.".into());
+        }
+        // macOS setup accepts only the guided fields. Keep independent speech,
+        // volume and scheduling edits by applying the remaining reviewed fields.
+        if extra != json!({}) {
+            self.invoke(&["config", "patch"], Some(&extra))
+                .map_err(|e| {
+                    format!("Setup finished, but additional settings could not be saved. {e}")
+                })?;
+        }
+        Ok(receipt)
+    }
+
+    fn save(&self, request: &Value) -> Result<Value> {
+        let live = self.inspect()?;
+        let edit = settings::changes(request, &live["current"])?;
+        let patch = settings::patch(&edit)?;
+        let draft = settings::merge(&live["current"], &edit);
+        if draft["tts"] == "piper" && draft["line_language"] != "English" {
+            return Err("The bundled Piper voice supports English only.".into());
+        }
+        if draft["tts"] == "command"
+            && draft["command_editor"]
+                .as_str()
+                .is_none_or(|s| s.trim().is_empty() || s == "[]")
+        {
+            return Err("Choose a custom speech executable before using this voice.".into());
+        }
+        // Let the native installer choose and verify managed voice paths. No
+        // licensing, listening, test or hook option is ever sourced from Save.
+        if live["config_exists"] != true
+            || (edit.get("tts").is_some()
+                && (cfg!(windows) || matches!(draft["tts"].as_str(), Some("piper" | "kokoro"))))
+        {
+            return self.setup(&settings::preferences_only(&draft), &edit);
+        }
+        if patch != json!({}) {
+            self.invoke(&["config", "patch"], Some(&patch))?;
+        }
+        Ok(json!({"ok":true}))
+    }
+
+    fn voices(&self) -> Result<Value> {
+        if cfg!(windows) {
+            self.json(&["voice", "preferences", "--json"], None)
+        } else {
+            self.mac_voices()
+        }
+    }
+
+    fn save_voice(&self, edit: &Value) -> Result<Value> {
+        let inventory = self.voices()?;
+        let mut request = settings::voice_request(edit, &inventory)?;
+        if cfg!(windows) {
+            self.json(
+                &["voice", "preferences", "apply", "--stdin", "--json"],
+                Some(&request),
+            )?;
+        } else {
+            let mut patch = request["changes"].take();
+            if inventory["tts"] == "macos" {
+                for (from, to) in [
+                    ("system_voice", "macos_voice"),
+                    ("system_rate", "macos_rate"),
+                ] {
+                    if let Some(value) = patch.as_object_mut().unwrap().remove(from) {
+                        patch[to] = value;
+                    }
+                }
+            }
+            self.invoke(&["config", "patch"], Some(&patch))?;
+        }
+        self.voices()
+    }
+
+    fn check_update(&self) -> Result<Value> {
+        if cfg!(windows) {
+            return self.json(&["update", "check", "--json"], None);
+        }
+        let (text, code) = self.invoke(&["update", "check"], None)?;
+        parse_mac_update(&text, code)
+    }
+
+    fn plugin_setup(&self) -> Result<Value> {
+        let root = self
+            .0
+            .parent()
+            .and_then(Path::parent)
+            .ok_or("Invalid runtime path.")?;
+        let src = root.join("codex-plugin");
+        if !src.join(".agents/plugins/marketplace.json").is_file() {
+            return Err("The local Codex marketplace is missing from this package.".into());
+        }
+        let quote = |path: &Path| {
+            let s = path
+                .to_str()
+                .filter(|s| !s.chars().any(char::is_control))
+                .ok_or("Unsupported path for setup commands.")?;
+            shell_quote(s, cfg!(windows))
+        };
+        let market = quote(&src)?;
+        let exe = quote(&self.0)?;
+        let script = if cfg!(windows) {
+            let standard = std::env::var_os("LOCALAPPDATA")
+                .map(|s| PathBuf::from(s).join("Programs/Jarvis Line"));
+            let prefix = if standard.as_deref() == Some(root) {
+                String::new()
+            } else {
+                format!("$env:JARVIS_LINE_PLUGIN_CLI = {exe}\r\n")
+            };
+            format!(
+                "{prefix}codex plugin marketplace add {market}\r\nif ($LASTEXITCODE -eq 0) {{ codex plugin add jarvis-line@jarvis-line }}"
+            )
+        } else {
+            let prefix =
+                if root == Path::new("/Applications/Jarvis Line.app/Contents/Resources/runtime") {
+                    String::new()
+                } else {
+                    format!("export JARVIS_LINE_PLUGIN_CLI={exe}\n")
+                };
+            format!(
+                "{prefix}codex plugin marketplace add {market} && codex plugin add jarvis-line@jarvis-line"
+            )
+        };
+        Ok(script.into())
+    }
+
+    fn file(&self, key: &str) -> Result<Value> {
+        if !matches!(key, "watcher-file" | "worker-file" | "config-file") {
+            return Err("Unknown diagnostics file.".into());
+        }
+        let path = if cfg!(windows) {
+            PathBuf::from(self.invoke(&["diagnostics", "file", key], None)?.0)
+        } else if key == "config-file" {
+            let contract = self.json(&["config", "contract"], None)?;
+            PathBuf::from(
+                contract["config_paths"][1]
+                    .as_str()
+                    .ok_or("Missing configuration path.")?,
+            )
+        } else {
+            let name = if key == "watcher-file" {
+                "jarvis_line_watcher.log"
+            } else {
+                "jarvis_line_audio_worker.log"
+            };
+            PathBuf::from(std::env::var_os("HOME").ok_or("Missing home folder.")?)
+                .join(".codex/hooks")
+                .join(name)
+        };
+        if !path.is_absolute()
+            || !matches!(
+                path.extension().and_then(|s| s.to_str()),
+                Some("json" | "log")
+            )
+            || !path.symlink_metadata().is_ok_and(|m| m.is_file())
+        {
+            return Err("This diagnostics file is unavailable.".into());
+        }
+        Ok(path.to_str().ok_or("Invalid diagnostics path.")?.into())
+    }
+}
+
+fn shell_quote(s: &str, windows: bool) -> Result<String> {
+    if windows && s.contains(['\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}']) {
+        return Err("This path cannot be quoted safely in PowerShell.".into());
+    }
+    let escape = if windows { "''" } else { "'\\''" };
+    Ok(format!("'{}'", s.replace('\'', escape)))
+}
+
+fn parse_mac_update(text: &str, code: i32) -> Result<Value> {
+    let tag = text
+        .lines()
+        .find_map(|s| s.strip_prefix("Latest version: "))
+        .filter(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'.'))
+        .ok_or("Could not read the latest version.")?;
+    if !matches!(code, 0 | 10) {
+        return Err("Update check failed.".into());
+    }
+    Ok(json!({"latest":tag,"available":code==10}))
+}
+
+fn due(now: u64, then: u64, hours: u64) -> bool {
+    then == 0 || then > now || now.saturating_sub(then) >= hours.max(1).saturating_mul(3600)
+}

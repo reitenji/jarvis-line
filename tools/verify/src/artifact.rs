@@ -50,6 +50,15 @@ pub fn inspect(mount: &Path, plist: &Path) -> Result<()> {
             .arg(&app),
     )?;
     let runtime = app.join("Contents/Resources/runtime");
+    ensure!(
+        runtime.join("licenses/desktop/notices.zip").is_file(),
+        "Missing GPUI notices"
+    );
+    output(
+        Command::new("/usr/bin/lipo")
+            .arg(app.join("Contents/MacOS/JarvisLine"))
+            .args(["-verify_arch", "arm64"]),
+    )?;
     marketplace(&runtime.join("codex-plugin"))?;
     for name in [".jarvis-line-bundled", ".jarvis-line-native-plugin-hook"] {
         ensure!(runtime.join(name).is_file(), "missing {name}");

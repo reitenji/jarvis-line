@@ -57,10 +57,6 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Build native runtime for Swift integration
-        run: cargo build --locked --manifest-path native/Cargo.toml
-      - name: Test Swift package
-        run: JARVIS_TEST_NATIVE_CLI="$PWD/native/target/debug/jarvis-line" swift test --package-path apps/macos/JarvisLine
       - name: Verify app and DMG artifacts
         run: bash scripts/verify-macos-artifacts.sh
       - name: Verify both official voice models with the packaged runtime

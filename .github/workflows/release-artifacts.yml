@@ -73,8 +73,6 @@ jobs:
           ref: ${{ needs.verify.outputs.commit }}
       - name: Test native runtime
         run: cargo test --locked --manifest-path native/Cargo.toml
-      - name: Test Swift package
-        run: JARVIS_TEST_NATIVE_CLI="$PWD/native/target/debug/jarvis-line" swift test --package-path apps/macos/JarvisLine
       - name: Build and verify macOS artifacts
         run: bash scripts/verify-macos-artifacts.sh
       - name: Install and render both voices from a clean home

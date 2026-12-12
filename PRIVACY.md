@@ -1,8 +1,8 @@
 # Privacy
 
-Last updated December 11, 2026
+Last updated December 12, 2026
 
-Jarvis Line provides local voice notifications for Codex. It does not require an account and the
+Jarvis Line provides local voice notifications for Codex and opt-in Claude Code. It does not require an account and the
 core project does not include analytics, advertising, crash-reporting, or
 telemetry SDKs.
 
@@ -19,6 +19,10 @@ The session watcher recognizes exact structured `request_user_input` calls and
 uses only the first question's bounded header and question. Raw tool arguments,
 question options, user answers, and call IDs are not retained.
 
+When you enable Claude Code, Jarvis can read local session records under `~/.claude/projects` and process `SessionStart`, `Stop` and `PermissionRequest` events through its hooks. Permission alerts describe the kind of action and omit raw commands, paths and URLs. The watcher can detect `AskUserQuestion` requests. The [Claude Code guide](docs/CLAUDE-CODE.md) explains the hook settings and backup.
+
+Each assistant has its own speech and subagent controls. Delegated sessions are silent by default. Changing a speech preference leaves hook registrations alone.
+
 Scripts can also submit a short event with `jarvis-line emit`. Each script controls which text it passes to the speech runtime.
 
 ## What Jarvis Line Stores Locally
@@ -31,6 +35,8 @@ Jarvis Line keeps runtime data on your machine:
 | `~/Library/Application Support/Jarvis Line/Voices` (macOS app) | Optional downloaded voice models |
 | `~/.codex/hooks/jarvis_line_config.json` | Windows settings and legacy settings on macOS or Linux |
 | `$XDG_CONFIG_HOME/jarvis-line/config.json` (Linux) | Native settings; defaults to `~/.config/jarvis-line/config.json` |
+| `~/.claude/settings.json` | Claude Code hook registrations if you choose to connect |
+| `~/.claude/settings.json.jarvis-line.bak` | Backup of existing Claude Code settings on the first change |
 | `~/.codex/hooks/jarvis_line_audio_queue.json` | Pending short spoken lines |
 | `~/.codex/hooks/jarvis_line_latest_messages.json` | Latest-message cache used to avoid rescanning long sessions |
 | `~/.codex/hooks/.jarvis_line_state.json` | Runtime process state |
@@ -59,14 +65,11 @@ shutdown can leave temporary files behind under `~/.jarvis-line/tts/generated`.
 Jarvis Line's watcher, queue, and system/Kokoro speech paths run locally. The
 following actions can use the network:
 
-- Update checks read tags from the configured HTTPS Git repository on macOS/Linux
-  or contact the GitHub Releases API on Windows. They do not query a package index
-  or install updates.
+- Desktop release checks contact GitHub. After you confirm an update, Jarvis downloads the selected package and checks its size and SHA-256 digest. CLI version checks on macOS and Linux can read release tags from the configured HTTPS Git repository.
 - `jarvis-line kokoro download --accept-license` downloads the pinned official
   Kokoro model release from GitHub and verifies its size and SHA-256 before use.
-- Choosing an English model in macOS Setup Assistant downloads
-  verified voice assets after consent: from GitHub for Kokoro, or Hugging Face
-  for Piper. Speech synthesis stays local. The system voice
+- Choosing an English model in Setup Assistant downloads
+  verified voice assets after consent. Kokoro comes from GitHub and Piper from Hugging Face. Speech synthesis stays local. The system voice
   does not require a model download from Jarvis Line.
 - A custom command or API-backed TTS wrapper can send the spoken line to its
   provider. Review that command and the provider's privacy terms before using
@@ -78,6 +81,9 @@ the wrapper's environment or credential store, not embedded in spoken lines or
 public support reports.
 
 ## Support Reports
+
+Keep raw `config get` and `setup inspect` output private. Windows setup inspection
+can include custom speech command arguments used by the desktop editor.
 
 `jarvis-line support-report` creates a Markdown report on your machine using
 selected configuration indicators, queue counts, and known log event names.
@@ -93,7 +99,7 @@ It reports process health, aggregate queue state, TTS readiness, bounded timing,
 controlled failure reasons, re-hashed message identifiers, and hashed session
 identifiers. It excludes spoken content, transcripts, local session paths,
 custom commands, tool arguments, answers, environment values, and credentials.
-The macOS Reliability Center does not add background polling or another daemon.
+The desktop periodically refreshes local listening status to keep the menu accurate while Settings is closed. **Reliability** retrieves detailed diagnostics when you open or refresh the page.
 
 The three diagnostics recovery actions are explicit and allowlisted. Queue
 pruning removes only expired or stale jobs, runtime restart targets only tracked
@@ -106,12 +112,13 @@ runtime processes, and the voice test uses a fixed local sample.
 - Stop local processes with `jarvis-line stop`.
 - Clear pending lines with `jarvis-line queue clear`.
 - Clear lifecycle diagnostics with `jarvis-line trace --clear`.
-- Remove the Codex hook with `jarvis-line uninstall codex`.
+- Remove direct Codex hooks with `jarvis-line uninstall codex`.
+- Remove Claude Code hooks and disable its transcript speech with `jarvis-line uninstall claude`.
+- Review each assistant’s speech and hook settings with `jarvis-line integrations get --json`.
 - Delete local Jarvis Line runtime files manually after stopping the service if
   you want to remove retained configuration, logs, models, and queues.
 
-On a Mac, use the app's clean uninstall **before** moving it to the Trash.
-Finder alone cannot run the clean-up step. App-managed voices can also be
+On Mac, review [optional data removal](docs/COMMANDS.md#uninstall) before moving the app to Trash. App-managed voices can also be
 removed individually. Removing a portable archive leaves settings and externally
 stored voices on disk. App uninstall never removes agent instruction files.
 

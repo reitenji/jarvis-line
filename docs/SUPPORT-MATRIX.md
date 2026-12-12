@@ -1,70 +1,55 @@
-# Support Matrix
+# Support matrix
 
-Jarvis Line 1.1.0 includes desktop apps for Apple silicon Macs and Windows x64.
-The tables below describe platform coverage, voice backends and agent integrations.
-
-## Status Definitions
-
-- **Released** identifies a feature included and tested in a published platform release.
-- **Validated beta** identifies an integration exercised in CI and in local use whose behavior may still change.
-- **Preview** indicates that real-world platform or provider coverage is still limited.
+Jarvis Line v1.2.0 ships a shared Rust and GPUI desktop for Windows x64 and Apple silicon Macs. Linux uses the native CLI.
 
 ## Platforms
 
-The v1.1.0 release contains the Apple silicon DMG, Windows x64 installer and portable ZIP, Linux x64 and ARM64 CLI archives, and SHA-256 checksums. All three desktop packages include the shared Codex plugin and its local marketplace.
-[Release downloads](https://github.com/reitenji/jarvis-line/releases/tag/v1.1.0) · [Mac setup](../apps/macos/JarvisLine/README.md) · [Windows setup](../apps/windows/README.md) · [Build verification](RUST-RUNTIME.md#verify-a-build)
+[Release downloads and SHA-256 checksums](https://github.com/reitenji/jarvis-line/releases/tag/v1.2.0) · [Build verification](RUST-RUNTIME.md#verify-a-build)
 
-| Platform surface | Status | Current evidence and limits |
-|---|---|---|
-| macOS CLI, watcher, queue, and Codex hooks | Validated beta | Native runtime tests plus regular local Codex sessions on Apple silicon; headless delivery tests do not exercise speakers |
-| macOS system TTS and Kokoro playback | Validated beta | Tested locally; available voices and audio-device behavior still depend on the Mac |
-| macOS manager app | Released | CI runs Swift tests and checks the mounted DMG. The app uses an ad-hoc signature and ships without Apple notarization. |
-| Windows x64 CLI, watcher, and queue | Released | Both Windows packages include the native runtime. Automated tests exercise queue delivery and watcher recovery. The package check uses a disposable Windows account. |
-| Windows system TTS | Preview | PowerShell integration is implemented, but playback is not exercised in CI and still needs real-device reports |
-| Windows x64 desktop manager | Released | The Rust/Win32 app includes speech settings, runtime controls and Codex hook setup. The quick panel, native right-click menu and close-to-tray behavior have been exercised on Windows. |
-| Linux x86-64 and arm64 CLI, watcher, and queue | Preview | Native Linux (glibc) archives include inference and phonemization; headless delivery checks do not certify the host audio stack. Other Linux distributions require separate validation. |
-| Linux system TTS | Preview | Supports `spd-say`, `espeak-ng`, or `espeak`; playback is not exercised in CI, and availability/voice quality depend on the host |
+| Platform | Packages | Controls and limits |
+| --- | --- | --- |
+| [Windows x64](../apps/windows/README.md) | Per-user MSI and portable ZIP | Notification area, native right-click menu and optional taskbar button. Windows system voice playback depends on the available voices and audio device. |
+| [macOS on Apple silicon](../apps/macos/JarvisLine/README.md) | DMG | Menu bar and optional Dock icon. The app is ad hoc signed and ships without Apple notarization. |
+| Linux x86-64 and ARM64 | CLI preview archives | Native glibc builds with a watcher, queue and audio worker. System speech depends on `spd-say`, `espeak-ng` or `espeak` and the host audio stack. |
 
 ## Desktop controls
 
-| Task | macOS | Windows |
-|---|---|---|
-| Setup | General → **Open Setup Assistant** reviews the voice, language, speech and Codex connection. | The first launch offers English Piper or the Windows voice. **General → Open Setup Assistant** lets you review speech mode, instruction scope, optional hooks and startup actions. |
-| Speech | **Speech** controls speech enablement, mode, attention alerts, final chime and its level, language, spoken length and quiet hours. | **Speech** provides the same controls. Apply saves the changes across pages. Revert restores the reviewed settings. |
-| Voice | **Voice** selects and previews the engine, manages Piper and Kokoro downloads and configures the system voice through macOS. | **Voice** selects and previews the engine. **Voice options & downloads** manages local models, the playback fallback, Kokoro settings and Windows voice settings. |
-| Updates | **Updates** controls automatic checks, their interval and the manual release check. | **Updates → Check now** compares release versions. **View releases** opens GitHub for manual downloads. |
-| Reliability | **Reliability** shows runtime status, storage and cleanup, recovery actions, logs and configuration. | **Reliability** shows the watcher, worker and queue. Open the detailed view for recommendations, recent deliveries and logs, or **Review storage** to inspect cleanup. |
-| Advanced | **Advanced** sets queue size, speech without a prefix and the custom TTS command. | **Advanced** sets the same options. Its executable chooser builds a JSON argument array for the native Windows runtime. |
-| Menu and taskbar | Click the menu bar icon for the quick panel. **General → Show in Dock** controls the Dock icon. | Left-click the notification icon for the quick panel or right-click for its shortcut menu. **General → Show in taskbar** controls the taskbar button. |
-| Uninstall | **General → Uninstall Jarvis Line** reviews removal of the app and optional managed downloads. | **General → Uninstall Jarvis Line** opens Windows Installer for the MSI or the extracted folder for a portable copy. The optional data-removal review lists eligible app-owned files. Older settings without an ownership receipt stay on disk. |
-| Shared Codex plugin | **General → Copy plugin setup** uses the marketplace inside the installed app. | **Codex → Copy plugin setup** uses the marketplace bundled with the MSI or portable ZIP. Codex controls hook trust on both platforms. |
+Both desktop apps share [the same settings window](../apps/desktop/README.md). Left-click the tray or menu bar icon to check the queue and listening status. Right-click for shortcuts.
 
-[Mac desktop guide](../apps/macos/JarvisLine/README.md) · [Windows desktop guide](../apps/windows/README.md#desktop-controls) · [Shared plugin setup](CODEX-PLUGIN.md#install-from-a-desktop-package)
+| Page | Available controls |
+| --- | --- |
+| General | Voice test, start or stop listening, Setup Assistant and taskbar or Dock preference |
+| Speech | Global speech, mode, language, quiet hours, spoken length, attention alerts, completion chime and its volume |
+| Voice | Engine, volume, fallback, system voice, Kokoro options and managed downloads |
+| Updates | Stable release check, automatic check interval and confirmed, digest-verified package update |
+| Reliability | Watcher, worker, pending queue, recovery actions, recent deliveries, log paths and storage review |
+| Advanced | Queue size, speech without a prefix and a custom speech executable |
+| Integrations | Independent Codex and Claude Code controls for speech, mode, delegated sessions, hooks and instructions. The optional Codex plugin has its own setup command. |
+
+Windows uses the MSI wizard or a new portable folder for upgrades. On Mac, Jarvis stages the replacement, swaps the app and reopens it. See [update steps](../apps/desktop/README.md#updates).
 
 ## Codex integration
 
-Codex is the only supported coding assistant in v1.1.0. Jarvis watches Codex sessions and supports its `SessionStart` and `PermissionRequest` hooks. In Plan mode it also recognizes eligible `request_user_input` events. [Codex setup](INSTRUCTIONS.md) · [Optional Codex plugin](CODEX-PLUGIN.md)
+Windows, macOS and Linux support local Codex sessions. The watcher reads eligible spoken lines and can recognize Plan-mode `request_user_input` events. Direct hooks cover `SessionStart` and `PermissionRequest`. The [optional Codex plugin](CODEX-PLUGIN.md) is bundled with all desktop packages. [Codex instructions](INSTRUCTIONS.md)
 
-## TTS Backends
+## Claude Code integration
 
-| Backend | Status | Notes |
-|---|---|---|
-| Kokoro ONNX English defaults | Validated beta on macOS | Model files are downloaded separately and can be verified against pinned official metadata |
-| Piper English guided voice | Released on Windows x64, Preview on macOS | The Windows app offers the English model during first setup after license approval. The Mac downloads the optional model separately from the DMG. Other languages require a matching voice. |
-| Platform system TTS | Validated beta on macOS; Preview on Windows/Linux | Voice selection and quality are controlled by the operating system |
-| macOS `say` preset | Validated beta | Intended for users who want explicit `say` voice/rate controls |
-| Custom command/API wrapper | Protocol | Command execution is tested; provider behavior, privacy, credentials, and output formats remain the user's responsibility |
-| Non-English custom Kokoro models | Preview | Users must provide mutually compatible model, voices, language, and phonemizer support |
+Windows, macOS and Linux support opt-in Claude Code sessions. Direct hooks cover `SessionStart`, `Stop` and `PermissionRequest`. The local transcript adapter can recognize `AskUserQuestion` prompts. Installing the Claude Code hooks enables its speech. Removing them also disables it. [Claude Code setup](CLAUDE-CODE.md)
+
+Both assistants default to the global speech mode and keep subagent speech off. Use [integration settings](CONFIGURATION.md#assistant-settings) to change one independently of the other.
+
+## TTS backends
+
+| Voice | Availability |
+| --- | --- |
+| Piper | Guided English voice with a separate license review and model download |
+| Kokoro | Guided English blend with separate model downloads. Other languages require compatible models, voices and phonemization. |
+| System | Uses installed voices and depends on the host’s speech support |
+| macOS say | Explicit Mac voice and rate controls |
+| Custom command | Runs a configured executable. The wrapper determines provider behavior, credentials and network use. |
 
 ## Ongoing validation
 
-Further platform coverage includes sustained clean installs and upgrades,
-Windows and Linux real-device audio reports, a notarized macOS distribution
-path and long-running queue and watcher reliability.
+The [native worker soak](../CONTRIBUTING.md#verification) checks multi-session delivery on macOS and Linux. Automated checks can verify package contents, queue behavior and synthesis. Real-device playback, assistive technology and external assistant behavior still need testing on each supported system.
 
-The [native worker soak](../CONTRIBUTING.md#verification) exercises multi-session
-delivery on macOS and Linux. Headless tests do not establish
-voice quality, host audio configuration, or notarized distribution behavior.
-
-If you can reproduce a platform-specific problem, include a reviewed support
-report with your issue. [Issue guide](../README.md#help-and-project)
+If you can reproduce a platform-specific problem, include a reviewed [support report](COMMANDS.md#support-report) with your [issue](../README.md#help-and-project).
