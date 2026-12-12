@@ -2,8 +2,8 @@
 use crate::{runtime::Action, ui::Desktop};
 use async_channel::Sender;
 use gpui::{
-    AnyWindowHandle, App, AppContext, Bounds, Entity, Global, QuitMode, TitlebarOptions, Window,
-    WindowBounds, WindowKind, WindowOptions, px, size,
+    AnyWindowHandle, App, AppContext, Bounds, DisplayId, Entity, Global, Pixels, QuitMode, Size,
+    TitlebarOptions, Window, WindowBounds, WindowKind, WindowOptions, px, size,
 };
 use std::{
     sync::Arc,
@@ -24,10 +24,29 @@ mod platform;
 
 enum Request {
     Toggle(tray_icon::Rect),
-    Settings,
+    Settings(SettingsSource),
     Listen,
     Test,
     Quit,
+}
+
+enum SettingsSource {
+    Startup,
+    Reopen,
+    Tray,
+}
+
+impl SettingsSource {
+    fn display(
+        self,
+        panel: Option<DisplayId>,
+        tray: impl FnOnce() -> Option<DisplayId>,
+    ) -> Option<DisplayId> {
+        match self {
+            Self::Tray => panel.or_else(tray),
+            Self::Startup | Self::Reopen => panel,
+        }
+    }
 }
 
 struct Tray {
@@ -63,7 +82,7 @@ pub fn run() {
     let reopen = tx.clone();
     app.on_reopen(move |cx| {
         if cx.has_global::<Shell>() {
-            let _ = reopen.try_send(Request::Settings);
+            let _ = reopen.try_send(Request::Settings(SettingsSource::Reopen));
         }
     });
     app.run(move |cx| {
@@ -124,7 +143,7 @@ pub fn run() {
             while let Ok(request) = rx.recv().await {
                 cx.update(|cx| match request {
                     Request::Toggle(rect) => toggle(rect, cx),
-                    Request::Settings => settings(cx),
+                    Request::Settings(source) => cx.defer(move |cx| show_settings(source, cx)),
                     Request::Test => dispatch(Action::TestVoice, cx),
                     Request::Listen => {
                         if let Some(on) = cx.global::<Shell>().listening {
@@ -138,7 +157,7 @@ pub fn run() {
         .detach();
         schedule_refresh(cx);
         if !tray_only {
-            show_settings(false, cx);
+            show_settings(SettingsSource::Startup, cx);
         }
     });
 }
@@ -192,13 +211,19 @@ fn schedule_refresh(cx: &App) {
 pub fn settings(cx: &mut App) {
     // A panel click comes from inside a GPUI window update. Release that
     // borrow before removing the popup and activating Settings.
-    cx.defer(|cx| show_settings(true, cx));
+    cx.defer(|cx| show_settings(SettingsSource::Tray, cx));
 }
 
-fn show_settings(refresh: bool, cx: &mut App) {
+fn settings_min_size(available: Size<Pixels>) -> Size<Pixels> {
+    // GPUI caps centered windows to the work area. The native resize minimum
+    // must not grow them back beyond it on small or high-DPI displays.
+    size(px(700.), px(565.)).min(&available)
+}
+
+fn show_settings(source: SettingsSource, cx: &mut App) {
     // Keep the new Settings window on the same monitor as its launcher.
     let panel = cx.global::<Shell>().panel;
-    let display_id = panel.and_then(|panel| {
+    let panel_display = panel.and_then(|panel| {
         panel
             .update(cx, |_, window, cx| {
                 let display = window.display(cx);
@@ -208,7 +233,7 @@ fn show_settings(refresh: bool, cx: &mut App) {
             .ok()
             .flatten()
     });
-    if refresh {
+    if !matches!(source, SettingsSource::Startup) {
         dispatch(Action::Inspect, cx);
     }
     if let Some(handle) = cx.global::<Shell>().settings
@@ -222,19 +247,20 @@ fn show_settings(refresh: bool, cx: &mut App) {
         return;
     }
     cx.global_mut::<Shell>().settings_opening = true;
+    let display_id = source.display(panel_display, || {
+        let icon = &cx.global::<Shell>().tray.as_ref()?.icon;
+        platform::anchor(icon, icon.rect()?, cx).map(|(id, _)| id)
+    });
+    let bounds = Bounds::centered(display_id, size(px(824.), px(696.)), cx);
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some("Jarvis Line".into()),
             appears_transparent: cfg!(windows),
             ..Default::default()
         }),
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            display_id,
-            size(px(824.), px(696.)),
-            cx,
-        ))),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
         display_id,
-        window_min_size: Some(size(px(700.), px(565.))),
+        window_min_size: Some(settings_min_size(bounds.size)),
         is_minimizable: !cfg!(windows),
         ..Default::default()
     };
@@ -433,7 +459,7 @@ impl Tray {
         let menu_tx = tx.clone();
         let _ = MenuEvent::set_event_handler(Some(Arc::new(move |event| {
             let request = match event.id.0.as_str() {
-                "settings" => Request::Settings,
+                "settings" => Request::Settings(SettingsSource::Tray),
                 "listen" => Request::Listen,
                 "test" => Request::Test,
                 "quit" => Request::Quit,
@@ -484,10 +510,38 @@ fn waveform() -> Result<Icon, tray_icon::BadIcon> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_follow_the_panel_or_tray_menu_but_not_an_unrelated_launch() {
+        let panel = Some(DisplayId::new(1));
+        let tray = Some(DisplayId::new(2));
+        assert_eq!(SettingsSource::Tray.display(panel, || tray), panel);
+        assert_eq!(SettingsSource::Tray.display(None, || tray), tray);
+        assert_eq!(SettingsSource::Tray.display(None, || None), None);
+        assert_eq!(SettingsSource::Startup.display(None, || tray), None);
+        assert_eq!(SettingsSource::Reopen.display(None, || tray), None);
+    }
+
+    #[test]
+    fn settings_minimum_fits_the_selected_work_area() {
+        for (available, minimum) in [
+            ((824., 696.), (700., 565.)),
+            ((824., 512.), (700., 512.)),
+            ((650., 696.), (650., 565.)),
+            ((640., 440.), (640., 440.)),
+        ] {
+            assert_eq!(
+                settings_min_size(size(px(available.0), px(available.1))),
+                size(px(minimum.0), px(minimum.1)),
+            );
+        }
+    }
+
     #[test]
     fn an_unavailable_runtime_cannot_leave_an_active_tray_action() {
-        assert_eq!(super::listen_label(Some(true)), ("Stop listening", true));
-        assert_eq!(super::listen_label(Some(false)), ("Start listening", true));
-        assert_eq!(super::listen_label(None), ("Runtime unavailable", false));
+        assert_eq!(listen_label(Some(true)), ("Stop listening", true));
+        assert_eq!(listen_label(Some(false)), ("Start listening", true));
+        assert_eq!(listen_label(None), ("Runtime unavailable", false));
     }
 }
