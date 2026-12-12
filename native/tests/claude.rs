@@ -312,6 +312,20 @@ fn install_and_uninstall_edit_only_the_hooks_in_claude_settings() {
 }
 
 #[test]
+fn disabled_hook_drains_large_input_without_starting_the_watcher() {
+    let rt = Runtime::new(json!({}));
+    let before = rt.json(STATE);
+    // More than the pipe buffer so the writer is still sending when the CLI starts.
+    let data = event(
+        "Stop",
+        json!({"last_assistant_message":"Jarvis line: Silence.", "padding":"x".repeat(768 * 1024)}),
+    );
+    rt.hook("Stop", &data);
+    assert!(rt.jobs().is_empty());
+    assert_eq!(rt.json(STATE), before);
+}
+
+#[test]
 fn consent_and_source_preferences_are_independent_and_apply_to_live_hooks() {
     let rt = Runtime::new(json!({"speak_mode":"final_only"}));
     let msg = event(

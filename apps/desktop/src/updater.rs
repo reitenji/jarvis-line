@@ -3,14 +3,14 @@
 use semver::Version;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
 use std::{
     env, fs,
     io::Read,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Stdio},
 };
+#[cfg(windows)]
+use std::{os::windows::process::CommandExt, path::PathBuf};
 
 type Outcome<T> = Result<T, String>;
 const CURRENT: &str = env!("CARGO_PKG_VERSION");

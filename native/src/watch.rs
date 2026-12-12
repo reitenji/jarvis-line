@@ -762,12 +762,15 @@ pub fn run(args: &[OsString], bin_dir: &Path) -> Option<ExitCode> {
             if !crate::management::stored_config()
                 .is_ok_and(|cfg| integrations::enabled(&cfg, "claude"))
             {
+                claude::discard_input();
                 return Ok(());
             }
             if let Ok(store) = Store::open() {
                 if claude::hook(&store, bin_dir, words[1]).is_err() {
                     store.log("claude-hook-error", words[1]);
                 }
+            } else {
+                claude::discard_input();
             }
             return Ok(());
         }
