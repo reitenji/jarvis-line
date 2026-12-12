@@ -470,6 +470,22 @@ fn receipt(
     s["__watch_applied__"] = tag.into();
 }
 
+// Hook deliveries have no watcher offset, but still need child policy at playback.
+#[derive(Default, Clone, Copy)]
+struct Origin<'a> {
+    mark: Option<&'a str>,
+    child: bool,
+}
+
+impl<'a> Origin<'a> {
+    fn record(mark: &'a str, child: bool) -> Self {
+        Self {
+            mark: Some(mark),
+            child,
+        }
+    }
+}
+
 pub(super) fn admit_record(
     store: &Store,
     bin: &Path,
@@ -479,7 +495,7 @@ pub(super) fn admit_record(
     cfg: &Value,
     mark: &str,
 ) -> io::Result<bool> {
-    finish(store, bin, s, key, a, cfg, Some((mark, false)))
+    finish(store, bin, s, key, a, cfg, Origin::record(mark, false))
 }
 
 pub(super) fn admit_child_record(
@@ -491,7 +507,7 @@ pub(super) fn admit_child_record(
     cfg: &Value,
     mark: &str,
 ) -> io::Result<bool> {
-    finish(store, bin, s, key, a, cfg, Some((mark, true)))
+    finish(store, bin, s, key, a, cfg, Origin::record(mark, true))
 }
 
 pub(super) fn admit(
@@ -502,7 +518,7 @@ pub(super) fn admit(
     a: Action,
     cfg: &Value,
 ) -> io::Result<bool> {
-    finish(store, bin, s, key, a, cfg, None)
+    finish(store, bin, s, key, a, cfg, Origin::default())
 }
 fn finish(
     store: &Store,
@@ -511,14 +527,14 @@ fn finish(
     key: &str,
     a: Action,
     cfg: &Value,
-    mark: Option<(&str, bool)>,
+    origin: Origin<'_>,
 ) -> io::Result<bool> {
     if stopped(s) {
         return Ok(false);
     }
     let updates_state = !matches!(a, Action::Speak { .. });
-    let queued = publish(store, s, key, a, cfg, mark)?;
-    if mark.is_some() || queued || updates_state {
+    let queued = publish(store, s, key, a, cfg, origin)?;
+    if origin.mark.is_some() || queued || updates_state {
         store.save(STATE, s)?;
     }
     if queued {
@@ -535,11 +551,10 @@ fn publish(
     key: &str,
     a: Action,
     cfg: &Value,
-    mark: Option<(&str, bool)>,
+    origin: Origin<'_>,
 ) -> io::Result<bool> {
     use jarvis_line_native::integrations;
-    let child = mark.is_some_and(|(_, child)| child);
-    let mark = mark.map(|(name, _)| name);
+    let Origin { child, mark } = origin;
     let source = integrations::source_of_key(key);
     if matches!(a, Action::Speak { .. })
         && source.is_some_and(|src| {
@@ -614,7 +629,10 @@ fn publish(
         if !slot.is_object() {
             *slot = json!({})
         }
-        let entry = json!({"session_key":key,"phase":phase,"jarvis_line":line,"updated_ts_ms":ts,"message_id":digest(&[key,&phase,"",&line],20)});
+        let mut entry = json!({"session_key":key,"phase":phase,"jarvis_line":line,"updated_ts_ms":ts,"message_id":digest(&[key,&phase,"",&line],20)});
+        if child {
+            entry["subagent"] = true.into();
+        }
         slot["latest"] = entry.clone();
         if priority(&phase) == 1 {
             slot["latest_final"] = entry
@@ -734,38 +752,32 @@ fn publish(
     );
     Ok(true)
 }
-fn codex_hook_allowed(store: &Store, cfg: &Value, key: &str, payload: &Value) -> io::Result<bool> {
+fn codex_hook_origin(
+    store: &Store,
+    cfg: &Value,
+    key: &str,
+    payload: &Value,
+) -> io::Result<Option<Origin<'static>>> {
     use jarvis_line_native::integrations;
     if !integrations::enabled(cfg, "codex") {
-        return Ok(false);
+        return Ok(None);
     }
-    if integrations::subagents(cfg, "codex") {
-        return Ok(true);
-    }
-    if !payload["agent_id"].is_null()
-        || payload["source"]
-            .get("subagent")
-            .is_some_and(|v| !v.is_null())
-    {
-        return Ok(false);
-    }
-    let Some(id) = key.strip_prefix("codex:") else {
-        return Ok(true);
-    };
-    let state = store.state()?;
-    for path in candidates(store, &state, Some(id))
-        .into_iter()
-        .filter(|p| session_key(p) == key)
-        .take(2)
-    {
-        if read_file(&path)
-            .and_then(|mut f| integrations::CodexOrigin::child_header(&mut f))
-            .unwrap_or(false)
-        {
-            return Ok(false);
+    let mut child =
+        !payload["agent_id"].is_null() || integrations::codex_child_source(&payload["source"]);
+    if !child {
+        if let Some(id) = key.strip_prefix("codex:") {
+            child = candidates(store, &store.state()?, Some(id))
+                .into_iter()
+                .filter(|p| session_key(p) == key)
+                .take(2)
+                .any(|path| {
+                    read_file(&path)
+                        .and_then(|mut f| integrations::CodexOrigin::child_header(&mut f))
+                        .unwrap_or(false)
+                });
         }
     }
-    Ok(true)
+    Ok((!child || integrations::subagents(cfg, "codex")).then_some(Origin { mark: None, child }))
 }
 pub(super) fn permission(store: &Store, bin: &Path, p: &Value) -> io::Result<()> {
     let id = text(p, "session_id");
@@ -777,9 +789,9 @@ pub(super) fn permission(store: &Store, bin: &Path, p: &Value) -> io::Result<()>
         return Ok(());
     }
     let key = format!("codex:{id}");
-    if !codex_hook_allowed(store, &cfg, &key, p)? {
+    let Some(origin) = codex_hook_origin(store, &cfg, &key, p)? else {
         return Ok(());
-    }
+    };
     let s = store.state()?;
     let cached = &s["__approval_contexts__"][&key];
     let mut r = [
@@ -825,7 +837,7 @@ pub(super) fn permission(store: &Store, bin: &Path, p: &Value) -> io::Result<()>
     }
     let _lock = store.lock()?;
     let mut s = store.state()?;
-    admit(
+    finish(
         store,
         bin,
         &mut s,
@@ -837,6 +849,7 @@ pub(super) fn permission(store: &Store, bin: &Path, p: &Value) -> io::Result<()>
             token: None,
         },
         &cfg,
+        origin,
     )
     .map(|_| ())
 }
@@ -978,9 +991,9 @@ pub(super) fn notify(store: &Store, bin: &Path, v: &Value) -> io::Result<()> {
         return Ok(());
     };
     let cfg = store.config()?;
-    if !codex_hook_allowed(store, &cfg, &key, v)? {
+    let Some(mut origin) = codex_hook_origin(store, &cfg, &key, v)? else {
         return Ok(());
-    }
+    };
     let mut parts = Vec::new();
     for k in [
         "last-assistant-message",
@@ -1007,10 +1020,13 @@ pub(super) fn notify(store: &Store, bin: &Path, v: &Value) -> io::Result<()> {
         loop {
             let latest = store.load(LATEST)?;
             let entry = &latest["sessions"][&key]["latest_final"];
+            let child = origin.child || entry["subagent"] == true;
+            let since = jarvis_line_native::integrations::active_since(&cfg, "codex", child);
             if entry["session_key"] == key
                 && priority(text(entry, "phase")) == 1
-                && entry["updated_ts_ms"].as_i64().unwrap_or(0) >= start - 30_000
+                && entry["updated_ts_ms"].as_i64().unwrap_or(0) >= since.max(start - 30_000)
             {
+                origin.child = child;
                 break Some(spoken(
                     text(entry, "phase"),
                     text(entry, "jarvis_line").into(),
@@ -1025,7 +1041,7 @@ pub(super) fn notify(store: &Store, bin: &Path, v: &Value) -> io::Result<()> {
     if let Some(a) = a {
         let _lock = store.lock()?;
         let mut s = store.state()?;
-        admit(store, bin, &mut s, &key, a, &cfg)?;
+        finish(store, bin, &mut s, &key, a, &cfg, origin)?;
         if !live(&s[super::WATCH]) {
             drop(_lock);
             super::launch(store, bin, false)?;

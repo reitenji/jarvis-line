@@ -177,6 +177,75 @@ fn disabled_codex_does_not_start_the_watcher_for_hooks() {
 }
 
 #[test]
+fn codex_notify_preserves_child_policy_from_hook_or_transcript() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let hooks = root.join(".codex/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    // Hold both owners in this fixture. A notify may enqueue, but cannot play.
+    let owner = json!({"pid":std::process::id()});
+    fs::write(
+        hooks.join(".jarvis_line_state.json"),
+        json!({"__audio_worker__":owner,"__watcher__":owner}).to_string(),
+    )
+    .unwrap();
+    let id = "00000000-aaaa-aaaa-aaaa-000000000001";
+    let notify = |source: Value, line: &str| {
+        let mut event = json!({"type":"agent-turn-complete","thread-id":id,"source":source});
+        if !line.is_empty() {
+            event["last-assistant-message"] = format!("Jarvis line: {line}").into();
+        }
+        let out = fixture_command(root, &["notify", &event.to_string()])
+            .env_remove("CODEX_THREAD_ID")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    let config = root.join("config");
+    let queue = hooks.join("jarvis_line_audio_queue.json");
+    let read = |p: &Path| serde_json::from_slice::<Value>(&fs::read(p).unwrap()).unwrap();
+    fs::write(&config, silent_config().to_string()).unwrap();
+    notify(json!("subagent"), "muted");
+    assert!(!queue.exists());
+    let mut cfg = silent_config();
+    cfg["integration_codex_subagents"] = true.into();
+    // An empty follow-up can only resolve its origin from the latest-message cache.
+    cfg["speech_enabled"] = false.into();
+    fs::write(&config, cfg.to_string()).unwrap();
+    notify(json!("subagent"), "cached child");
+    fs::write(&config, silent_config().to_string()).unwrap();
+    notify(Value::Null, "");
+    assert!(!queue.exists());
+    cfg["speech_enabled"] = true.into();
+    fs::write(&config, cfg.to_string()).unwrap();
+    notify(json!({"subagent":{"thread_spawn":{}}}), "explicit child");
+    assert_eq!(read(&queue)["jobs"][0]["subagent"], true);
+
+    let sessions = root.join(".codex/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let header = json!({"type":"session_meta","payload":{"id":id,"source":"subagent"}});
+    fs::write(
+        sessions.join(format!("rollout-{id}.jsonl")),
+        format!("{header}\n"),
+    )
+    .unwrap();
+    notify(Value::Null, "transcript child");
+    let jobs = read(&queue);
+    let job = jobs["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|j| j["jarvis_line"] == "transcript child")
+        .unwrap();
+    assert_eq!(job["subagent"], true);
+    let cache = read(&hooks.join("jarvis_line_latest_messages.json"));
+    assert_eq!(
+        cache["sessions"][format!("codex:{id}")]["latest_final"]["subagent"],
+        true
+    );
+}
+
+#[test]
 fn claude_and_codex_live_sessions_obey_independent_modes_and_subagents() {
     let home = tempfile::tempdir().unwrap();
     let root = home.path();

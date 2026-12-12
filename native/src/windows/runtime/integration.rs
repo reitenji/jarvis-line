@@ -90,13 +90,11 @@ impl Source {
                 "claude"
             }
         };
-        let since = if backfill {
-            integrations::active_since(cfg, source, self.is_child())
-        } else {
-            0
-        };
+        // A delayed write to an already open file can predate reactivation.
+        // Only live records without a timestamp may rely on their arrival time.
+        let since = integrations::active_since(cfg, source, self.is_child());
         if !integrations::enabled(cfg, source)
-            || ((since > 0 || !record["timestamp"].is_null())
+            || ((backfill && since > 0 || !record["timestamp"].is_null())
                 && !fresh(record, since.max(now() - 90_000)))
         {
             return None;
@@ -215,6 +213,19 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::io::Write;
+
+    #[test]
+    fn a_live_file_can_contain_delayed_records_from_before_reactivation() {
+        // Fixed future times keep these records inside the watcher's rolling age check.
+        let cfg = json!({"integration_codex_enabled_since_ms":4_070_908_800_000_i64});
+        let mut source = Source::Codex(CodexOrigin::default());
+        let mut record = json!({"type":"response_item","timestamp":"2098-12-31T23:59:59.999Z",
+            "payload":{"type":"message","phase":"final_answer","role":"assistant",
+                "text":"Jarvis line: Delayed response."}});
+        assert!(source.action(&record, &cfg, false).is_none());
+        record["timestamp"] = "2099-01-01T00:00:00Z".into();
+        assert!(source.action(&record, &cfg, false).is_some());
+    }
 
     #[test]
     fn claude_reactivation_skips_unverified_backlog_but_keeps_live_records() {

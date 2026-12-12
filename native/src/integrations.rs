@@ -43,17 +43,15 @@ pub fn speech_mode<'a>(cfg: &'a Value, source: &str) -> &'a str {
 /// Exclude backlog accumulated while a provider or its child sessions were muted.
 pub fn stamp_activation(previous: &Value, next: &mut Value, now_ms: i64) {
     for source in SOURCES {
-        for (field, was, on) in [
-            ("enabled", enabled(previous, source), enabled(next, source)),
-            (
-                "subagents",
-                subagents(previous, source),
-                subagents(next, source),
-            ),
-        ] {
-            if !was && on {
-                next[format!("integration_{source}_{field}_since_ms")] = now_ms.into();
-            }
+        let muted =
+            |cfg: &Value| cfg["speech_enabled"] == false || speech_mode(cfg, source) == "off";
+        if enabled(next, source)
+            && (!enabled(previous, source) || (muted(previous) && !muted(next)))
+        {
+            next[format!("integration_{source}_enabled_since_ms")] = now_ms.into();
+        }
+        if !subagents(previous, source) && subagents(next, source) {
+            next[format!("integration_{source}_subagents_since_ms")] = now_ms.into();
         }
     }
 }
@@ -110,6 +108,10 @@ pub fn patch(input: &Value) -> Result<Value, String> {
     Ok(edits)
 }
 
+pub fn codex_child_source(source: &Value) -> bool {
+    source == "subagent" || source.get("subagent").is_some_and(|value| !value.is_null())
+}
+
 /// Source of a Codex transcript. A fork's first header identifies the child.
 /// Additional headers and messages may be a verbatim copy of its parent's run.
 #[derive(Default)]
@@ -126,9 +128,7 @@ impl CodexOrigin {
         if record["type"] == "session_meta" {
             if !self.classified {
                 self.classified = true;
-                if p["source"].get("subagent").is_some_and(|s| !s.is_null())
-                    || p["source"] == "subagent"
-                {
+                if codex_child_source(&p["source"]) {
                     self.child_id = Some(p["id"].as_str().unwrap_or("").to_owned());
                 }
             } else if !self.live_boundary && self.child_id.is_some() {
@@ -328,6 +328,35 @@ mod routing_tests {
         );
         assert!(claude_key(root, &root.join("example/parent/backup/agent-ab7.jsonl")).is_none());
         assert!(claude_hook_key(&json!({"session_id":"parent","agent_id":"../ab7"})).is_none());
+    }
+    #[test]
+    fn speech_unmute_marks_only_affected_providers_and_keeps_child_cutoffs() {
+        let mut cfg = json!({"integration_claude_enabled":true, "integration_claude_subagents":true,
+            "integration_claude_subagents_since_ms":500, "integration_codex_speak_mode":"off"});
+        let old = cfg.clone();
+        cfg["integration_codex_speak_mode"] = "inherit".into();
+        stamp_activation(&old, &mut cfg, 1000);
+        assert_eq!(active_since(&cfg, "codex", false), 1000);
+        assert_eq!(active_since(&cfg, "claude", false), 0);
+        assert_eq!(active_since(&cfg, "claude", true), 500);
+
+        for (key, muted) in [
+            ("speech_enabled", json!(false)),
+            ("speak_mode", json!("off")),
+        ] {
+            let mut old = cfg.clone();
+            old[key] = muted;
+            let mut next = cfg.clone();
+            stamp_activation(&old, &mut next, 2000);
+            for source in SOURCES {
+                assert_eq!(active_since(&next, source, false), 2000);
+                assert_eq!(active_since(&next, source, true), 2000);
+            }
+            let mut edit = next.clone();
+            edit["speed"] = 1.2.into();
+            stamp_activation(&next, &mut edit, 3000);
+            assert_eq!(active_since(&edit, "codex", false), 2000);
+        }
     }
     #[test]
     fn reenable_marks_only_the_transition_to_enabled() {

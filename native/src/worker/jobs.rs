@@ -161,11 +161,14 @@ pub(super) fn policy_for_job(cfg: &Value, job: &Value) -> Result<(), &'static st
     let key = field(job, "session_key");
     let phase = field(job, "phase");
     if let Some(src) = integrations::source_of_key(key) {
-        if !integrations::enabled(cfg, src)
-            || ((job["subagent"] == true || key.contains("/agent:"))
-                && !integrations::subagents(cfg, src))
-        {
+        let child = job["subagent"] == true || key.contains("/agent:");
+        if !integrations::enabled(cfg, src) || (child && !integrations::subagents(cfg, src)) {
             return Err("speak_mode");
+        }
+        // A mute and unmute may both occur while this job waits or renders.
+        let since = integrations::active_since(cfg, src, child);
+        if since > 0 && timestamp(&job["enqueued_ts_ms"]).unwrap_or(0) < since {
+            return Err("expired");
         }
         policy_mode(cfg, phase, integrations::speech_mode(cfg, src))
     } else {
@@ -174,6 +177,30 @@ pub(super) fn policy_for_job(cfg: &Value, job: &Value) -> Result<(), &'static st
 }
 pub(super) fn policy(cfg: &Value, phase: &str) -> Result<(), &'static str> {
     policy_mode(cfg, phase, field(cfg, "speak_mode"))
+}
+
+#[test]
+fn reactivation_drops_prior_jobs_only_for_the_affected_sessions() {
+    use serde_json::json;
+    let cfg = json!({"integration_codex_subagents":true, "integration_codex_subagents_since_ms":2000,
+        "integration_claude_enabled":true, "integration_claude_enabled_since_ms":1000,
+        "integration_claude_subagents":true, "integration_claude_subagents_since_ms":2000});
+    for (key, child, cutoff) in [
+        ("codex:main", false, 0),
+        ("codex:child", true, 2000),
+        ("claude:main", false, 1000),
+        ("claude:main/agent:agent-child", false, 2000),
+    ] {
+        for ts in [999, 1000, 1999, 2000] {
+            let job =
+                json!({"session_key":key,"phase":"final","subagent":child,"enqueued_ts_ms":ts});
+            assert_eq!(
+                policy_for_job(&cfg, &job).is_ok(),
+                ts >= cutoff,
+                "{key} at {ts}"
+            );
+        }
+    }
 }
 fn policy_mode(cfg: &Value, phase: &str, mode: &str) -> Result<(), &'static str> {
     if cfg["speech_enabled"] == false {

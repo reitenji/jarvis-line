@@ -593,24 +593,20 @@ fn supervise(
         }
         let mut broken = Vec::new();
         for (p, h) in &mut handles {
-            let mut a = None;
+            let mut candidate = None;
             let claude = h.claude;
-            let backfill = h.tail.offset() < h.initial_end;
+            let backfill = h.tail.offset() - (h.tail.pending() as u64) < h.initial_end;
             match h.tail.poll(|line| {
                 if let Ok(v) = serde_json::from_slice(line) {
                     let accepted =
                         claude || h.origin.accepts(&v, integrations::subagents(&cfg, "codex"));
-                    let since = integrations::active_since(
-                        &cfg,
-                        if claude { "claude" } else { "codex" },
-                        h.origin.is_child() || h.key.contains("/agent:"),
-                    );
-                    if accepted && (!backfill || since == 0 || events::fresh(&v, since)) {
-                        a = if claude {
+                    if accepted {
+                        let action = if claude {
                             claude_events::action(&v, &cfg)
                         } else {
                             action(&v, &cfg)
                         };
+                        candidate = action.map(|a| (v, a));
                     }
                 }
             }) {
@@ -622,14 +618,20 @@ fn supervise(
                 Ok(true) => busy = true,
             }
             h.dirty = true;
-            let Some(a) = a else { continue };
+            let Some((record, a)) = candidate else {
+                continue;
+            };
             // Config may have changed between directory refreshes. Fence admission
-            // against a disconnect or a newly muted delegated session.
+            // against a mute or a delayed write from before reactivation.
             let live_cfg = store.config()?;
-            if h.origin.is_child() && !integrations::subagents(&live_cfg, "codex")
-                || h.claude
-                    && h.key.contains("/agent:")
-                    && !integrations::subagents(&live_cfg, "claude")
+            let source = if claude { "claude" } else { "codex" };
+            let child = h.origin.is_child() || h.key.contains("/agent:");
+            let since = integrations::active_since(&live_cfg, source, child);
+            if !integrations::enabled(&live_cfg, source)
+                || child && !integrations::subagents(&live_cfg, source)
+                || since > 0
+                    && (backfill || !record["timestamp"].is_null())
+                    && !events::fresh(&record, since)
             {
                 continue;
             }
