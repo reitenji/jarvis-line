@@ -17,7 +17,7 @@
 - **Choose a speech mode per assistant.** Hear only final replies from Codex while following Claude Code’s progress, or the other way around. Both keep subagent updates silent by default.
 - **Hear questions when you step away.** Turn on attention alerts for permission requests and questions. Review the request in your assistant and answer it there.
 - **Keep speech local.** Use an installed system voice immediately, or download English Piper or Kokoro after reviewing the model license. These voices work offline without a Jarvis account or API key.
-- **Keep the window closed.** Click the waveform beside the Windows clock or in the Mac menu bar to see the queue, test the voice or stop listening. Right-click for the native shortcut menu.
+- **Keep the window closed.** Click the Jarvis Line icon beside the Windows clock or the waveform in the Mac menu bar to see the queue, test the voice or stop listening. Right-click for the native shortcut menu.
 
 ## Preview the next desktop
 

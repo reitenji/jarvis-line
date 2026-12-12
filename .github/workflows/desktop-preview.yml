@@ -5,6 +5,9 @@ on:
   pull_request:
     paths:
       - apps/desktop/**
+      - apps/windows/app.ico
+      - apps/macos/JarvisLine/Resources/BrandMark.png
+      - native/src/watch/**
       - native/src/desktop_settings.rs
       - native/src/audio_output*
       - native/src/audio_output/**

@@ -21,7 +21,7 @@ When a portable installation moves, disconnect direct hooks pointing at the old 
 
 ## Desktop controls
 
-Left-click the waveform beside the clock for the quick panel. Right-click for the Windows shortcut menu. Yellow and red hide Settings in the notification area. Green toggles maximized size. To launch directly in the notification area, run `JarvisLine.exe --tray`. **General → Show in taskbar** controls the taskbar button for the open window.
+Left-click the Jarvis Line icon beside the clock for the quick panel. Right-click for the Windows shortcut menu. Yellow and red hide Settings in the notification area. Green toggles maximized size. To launch directly in the notification area, run `JarvisLine.exe --tray`. **General → Show in taskbar** controls the taskbar button for the open window.
 
 Use **Speech** for global controls and **Integrations** to set each assistant’s speech mode and **Include subagents** independently. Subagent speech defaults to off. **Voice → Voice options** manages models and fallback playback. **Reliability** shows deliveries, queue recovery actions and storage. [All desktop controls](../desktop/README.md#everyday-controls)
 

@@ -535,7 +535,9 @@ impl Tray {
         #[cfg(target_os = "macos")]
         let builder = builder.with_icon_templated(waveform()?);
         #[cfg(windows)]
-        let builder = builder.with_icon(waveform()?);
+        // GPUI loads resource 1 for the window and taskbar. Use that same
+        // multi-resolution application icon for the notification area.
+        let builder = builder.with_icon(Icon::from_resource(1, None)?);
         let icon = builder.build()?;
         let menu_tx = tx.clone();
         let _ = MenuEvent::set_event_handler(Some(Arc::new(move |event| {
@@ -572,8 +574,8 @@ impl Tray {
     }
 }
 
-// Draw the waveform at 2x for Retina and let macOS tint its alpha mask.
-// Windows uses the same silhouette with the app's cyan accent.
+// Keep the Mac menu bar's original template waveform for system tinting.
+#[cfg(target_os = "macos")]
 fn waveform() -> Result<Icon, tray_icon::BadIcon> {
     let mut rgba = Vec::with_capacity(32 * 32 * 4);
     for y in 0..32 {

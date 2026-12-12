@@ -53,7 +53,11 @@ fn waveform_moves_only_during_visible_playback() {
     let mut heights = |cx: &mut TestAppContext| {
         cx.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
             .unwrap();
-        ["brand-wave", "summary-wave"].map(|id| visual.debug_bounds(id).unwrap().size.height)
+        let icon = visual
+            .debug_bounds("jarvis-brand-mark")
+            .expect("Original Jarvis icon");
+        assert_eq!(icon.size, size(px(38.), px(38.)));
+        visual.debug_bounds("summary-wave").unwrap().size.height
     };
     let idle = heights(&mut cx);
     win.update(&mut cx, |view, _, cx| view.set_speaking(true, cx))
@@ -61,8 +65,7 @@ fn waveform_moves_only_during_visible_playback() {
     let start = heights(&mut cx);
     cx.executor().advance_clock(Duration::from_millis(175));
     let next = heights(&mut cx);
-    assert_ne!(start[0], next[0]);
-    assert_ne!(start[1], next[1]);
+    assert_ne!(start, next);
     cx.simulate_window_visibility_change(win.into(), WindowVisibility::Hidden);
     assert_eq!(heights(&mut cx), idle);
     cx.simulate_window_visibility_change(win.into(), WindowVisibility::Visible);
@@ -99,6 +102,11 @@ fn tray_themes_fit_with_alerts_and_playback_controls() {
                 cx.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
                     .unwrap();
                 let mut visual = VisualTestContext::from_window(win.into(), &cx);
+                let icon = visual
+                    .debug_bounds("jarvis-brand-mark")
+                    .expect("Original Jarvis icon");
+                assert_eq!(icon.size, size(px(38.), px(38.)));
+                assert_eq!(visual.debug_bounds("speaking-wave").is_some(), speaking);
                 let mut previous = px(0.);
                 for name in [
                     "snooze-controls",

@@ -51,16 +51,20 @@ impl Desktop {
             .font_weight(FontWeight::SEMIBOLD)
             .text_size(px(13.))
             .line_height(px(19.))
-            .child(div().size(px(7.)).bg(rgb(ink)).rounded_full())
+            .child(if self.speaking() {
+                self.speaking_wave()
+            } else {
+                div().size(px(7.)).bg(rgb(ink)).rounded_full()
+            })
             .child(label)
     }
 
-    fn title(&self) -> Div {
+    fn title(&self, scale: f32) -> Div {
         row()
             .flex_1()
             .gap(px(10.))
             .h_full()
-            .child(self.brand())
+            .child(self.brand(scale))
             .child(
                 col()
                     .child(heading("Jarvis Line").text_size(px(17.)))
@@ -70,9 +74,9 @@ impl Desktop {
             )
     }
 
-    fn header(&self, cx: &Context<Self>) -> Div {
+    fn header(&self, scale: f32, cx: &Context<Self>) -> Div {
         let p = self.palette;
-        let title = self.title().when(cfg!(windows), |el| {
+        let title = self.title(scale).when(cfg!(windows), |el| {
             el.window_control_area(gpui::WindowControlArea::Drag)
         });
         let mut header = row()
@@ -433,7 +437,7 @@ impl Desktop {
             }))
     }
 
-    fn quick(&self, compact: bool, cx: &Context<Self>) -> Div {
+    fn quick(&self, compact: bool, scale: f32, cx: &Context<Self>) -> Div {
         let p = self.palette;
         col()
             .min_h_full()
@@ -446,7 +450,7 @@ impl Desktop {
                 row()
                     .flex_shrink_0()
                     .h(px(40.))
-                    .child(self.title())
+                    .child(self.title(scale))
                     .child(self.status_badge()),
             )
             .when(self.online, |body| {
@@ -621,10 +625,13 @@ impl Render for Desktop {
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.keyboard.content)
-                    .child(self.quick(compact, cx).flex_shrink_0()),
+                    .child(
+                        self.quick(compact, window.scale_factor(), cx)
+                            .flex_shrink_0(),
+                    ),
             );
         }
-        let root = root.child(self.header(cx));
+        let root = root.child(self.header(window.scale_factor(), cx));
         if let Some(overlay) = &self.overlay {
             return root.child(self.overlay(overlay, cx));
         }

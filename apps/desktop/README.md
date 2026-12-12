@@ -35,7 +35,7 @@ Use **Apply** to save edited controls. Jarvis asks for confirmation before enabl
 
 ## Everyday controls
 
-Click the waveform beside the Windows clock or in the Mac menu bar to check the queue, test speech or control listening. Right-click for the native shortcut menu. Closing Settings leaves Jarvis available in the tray or menu bar. **Quit manager** closes the interface. Use **Stop listening** separately to stop the runtime.
+Click the Jarvis Line icon beside the Windows clock or the waveform in the Mac menu bar to check the queue, test speech or control listening. Right-click for the native shortcut menu. Closing Settings leaves Jarvis available in the tray or menu bar. **Quit manager** closes the interface. Use **Stop listening** separately to stop the runtime.
 
 - **General** shows the current voice and watcher. Control the taskbar or Dock icon here.
 - **Speech** sets global speech, language, maximum length, quiet hours, attention alerts, and the completion chime and its volume.
