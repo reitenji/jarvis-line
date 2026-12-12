@@ -12,12 +12,55 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+pub(crate) mod backup;
 mod mac;
 mod settings;
 #[cfg(test)]
 mod tests;
 
 type Result<T> = std::result::Result<T, String>;
+
+pub(crate) fn millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn interruption(minutes: Option<u32>, now: u64) -> Result<Value> {
+    let mut patch = json!({"silence_before_ms":now});
+    if let Some(n) = minutes {
+        if !matches!(n, 0 | 15 | 30 | 60) {
+            return Err("Choose 15, 30 or 60 minutes.".into());
+        }
+        patch["snooze_until_ms"] = if n == 0 {
+            0
+        } else {
+            now.saturating_add(u64::from(n) * 60_000)
+        }
+        .into();
+    }
+    Ok(patch)
+}
+
+#[test]
+fn stop_does_not_cancel_a_snooze_and_resume_discards_stale_work() {
+    assert_eq!(
+        interruption(None, 10).unwrap(),
+        json!({"silence_before_ms":10})
+    );
+    for n in [15, 30, 60] {
+        assert_eq!(
+            interruption(Some(n), 10).unwrap()["snooze_until_ms"],
+            10 + n * 60_000
+        );
+    }
+    assert_eq!(
+        interruption(Some(0), 11).unwrap(),
+        json!({"snooze_until_ms":0,"silence_before_ms":11})
+    );
+    assert!(interruption(Some(1), 10).is_err());
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Assistant {
@@ -26,6 +69,26 @@ pub enum Assistant {
 }
 
 impl Assistant {
+    pub fn setup_target(request: &Value) -> Result<Self> {
+        match request.get("agent_target") {
+            None => Ok(Self::Codex),
+            Some(target) if target == "codex" => Ok(Self::Codex),
+            Some(target) if target == "claude" => Ok(Self::Claude),
+            _ => Err("Choose Codex or Claude Code in Setup Assistant.".into()),
+        }
+    }
+    pub fn instruction_file(self) -> &'static str {
+        match self {
+            Self::Codex => "AGENTS.md",
+            Self::Claude => "CLAUDE.md",
+        }
+    }
+    pub fn hook_key(self) -> &'static str {
+        match self {
+            Self::Codex => "install_codex_hook",
+            Self::Claude => "install_claude_hook",
+        }
+    }
     pub fn id(self) -> &'static str {
         match self {
             Self::Codex => "codex",
@@ -42,6 +105,8 @@ impl Assistant {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
+    Devices,
+    Interrupt(Option<u32>),
     Inspect,
     Listen(bool),
     TestVoice,
@@ -249,6 +314,7 @@ impl Runtime {
                     | InstallUpdate(_)
                     | Recover(_)
                     | Setup(_)
+                    | Interrupt(_)
                     | Save(_)
                     | SaveVoice(_)
                     | RemoveVoice(_)
@@ -262,6 +328,12 @@ impl Runtime {
         }
         match action {
             Inspect => self.inspect(),
+            Devices => self.json(&["audio", "devices", "--json"], None),
+            Interrupt(minutes) => {
+                let changes = interruption(minutes, millis())?;
+                self.invoke(&["config", "patch"], Some(&changes))?;
+                Ok(changes)
+            }
             Listen(start) => self.simple(&[if start { "start" } else { "stop" }]),
             TestVoice => self.simple(&[
                 "tts",
@@ -432,11 +504,20 @@ impl Runtime {
 
     fn setup(&self, review: &Value, edited: &Value) -> Result<Value> {
         let plan = settings::make_plan(review, cfg!(windows))?;
-        let extra = if cfg!(windows) {
+        let mut extra = if cfg!(windows) {
             json!({})
         } else {
             settings::mac_extras(edited)?
         };
+        for key in crate::desktop_settings::defaults()
+            .as_object()
+            .unwrap()
+            .keys()
+        {
+            if let Some(v) = edited.get(key) {
+                extra[key] = v.clone();
+            }
+        }
         let receipt = self.json(
             &["setup", "apply", "--stdin", "--json", "--managed"],
             Some(&plan),

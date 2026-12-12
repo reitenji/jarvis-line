@@ -7,6 +7,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("voice", "list --json | uninstall VOICE --yes --json | uninstall-app --yes [--keep-voices] --json"),
     ("install", "codex | claude"), ("uninstall", "codex | claude"), ("start", "[--test]"), ("stop", ""), ("restart", "[--test]"),
     ("integrations", "get --json | patch --stdin --json"),
+    ("audio", "devices --json"),
     ("status", ""), ("queue", "status | clear"), ("doctor", "[--fix]"),
     ("config", "get | set | patch | schema | contract | defaults | profile | prefix"),
     ("tts", "use PRESET | test [--text TEXT] | render --output NEW.wav [--text TEXT] | capabilities [PRESET]"),

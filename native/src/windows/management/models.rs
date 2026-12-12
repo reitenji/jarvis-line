@@ -80,11 +80,11 @@ fn selected(p: &Paths, v: &Voice, cfg: &Value) -> Vec<PathBuf> {
         if let Some(m) = configured(p, &cfg["piper_model_path"]) {
             return vec![m.clone(), m.with_extension("onnx.json")];
         }
-        return if cfg["piper_managed"] == false {
+        if cfg["piper_managed"] == false {
             old
         } else {
             owned
-        };
+        }
     } else {
         let mut requested = owned;
         for (i, k) in ["model_path", "voices_path"].iter().enumerate() {

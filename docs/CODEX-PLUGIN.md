@@ -6,7 +6,7 @@ For direct hooks, use **Integrations → Codex → Connect** on either desktop. 
 
 ## Install from a desktop package
 
-The [v1.2.0 release](https://github.com/reitenji/jarvis-line/releases/tag/v1.2.0) includes the same local plugin marketplace in the Apple silicon app, Windows installer and portable ZIP. Install or extract the app in its permanent location before copying the commands. You’ll need the Codex CLI available in your shell.
+The [v1.3.0 release](https://github.com/reitenji/jarvis-line/releases/tag/v1.3.0) includes the same local plugin marketplace in the Apple silicon app, Windows installer and portable ZIP. Install or extract the app in its permanent location before copying the commands. You’ll need the Codex CLI available in your shell.
 
 | Package | Copy the commands | Run them in |
 | --- | --- | --- |

@@ -176,6 +176,43 @@ fn stream_player(_bin: &Path) -> Command {
     Command::new(_bin.join("jarvis-play"))
 }
 
+fn selected_output(cfg: &Value) -> Result<&str> {
+    jarvis_line_native::audio_output::available(cfg).map_err(Error::Skip)
+}
+
+// A pinned route always uses the bundled helper. Neither afplay nor a custom
+// external player can guarantee that the selected endpoint is used.
+fn pinned_player(bin: &Path, device: &str) -> Command {
+    let mut cmd = Command::new(bin.join("jarvis-play"));
+    cmd.args(["--output-device", device]);
+    cmd
+}
+
+// Neural voices and chimes have already had their volume applied to the PCM.
+// Only the unscaled system-voice WAV needs a playback gain.
+#[cfg(any(test, target_os = "macos"))]
+fn mac_player(bin: &Path, device: &str, volume: f64, path: &Path) -> Command {
+    if device.is_empty() {
+        let mut cmd = Command::new("/usr/bin/afplay");
+        cmd.arg("-v").arg(volume.to_string()).arg(path);
+        cmd
+    } else {
+        let mut cmd = pinned_player(bin, device);
+        cmd.arg("--volume").arg(volume.to_string());
+        cmd
+    }
+}
+
+fn pinned_output(cmd: Command, bytes: &[u8], guard: &Guard) -> Result<()> {
+    match child(cmd, Some(bytes), Duration::from_secs(65), true, guard) {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) if status.code() == Some(2) => Err(Error::Skip("audio_device_unavailable")),
+        Ok(_) => Err(Error::After("live_playback_failed")),
+        Err(Error::Before(_)) => Err(Error::Skip("audio_device_unavailable")),
+        Err(err) => Err(err),
+    }
+}
+
 fn wav_output(
     player: Command,
     bytes: &[u8],
@@ -247,6 +284,10 @@ pub(super) fn chime(bin: &Path, cfg: &Value, guard: &Guard) -> Result<()> {
     };
     if n == 0 {
         return Err(Error::Before("chime_render"));
+    }
+    let device = selected_output(cfg)?;
+    if !device.is_empty() {
+        return pinned_output(pinned_player(bin, device), &bytes[..n], guard);
     }
     wav_output(
         stream_player(bin),
@@ -438,9 +479,13 @@ pub(super) fn speak(
         .unwrap_or("kokoro")
         .trim()
         .to_ascii_lowercase();
+    let device = selected_output(cfg)?;
     let run = |backend: &str| {
         guard()?;
         match backend {
+            "command" if !device.is_empty() => {
+                Err(Error::Skip("external_player_output_unsupported"))
+            }
             "command" => custom(cfg, text, &dir, guard),
             "macos" | "system" => {
                 #[cfg(target_os = "linux")]
@@ -475,6 +520,39 @@ pub(super) fn speak(
                     } else {
                         (number(cfg, "system_rate", 0.0)? as i32).to_string()
                     };
+                    let volume = number(cfg, "volume", 0.7)?;
+                    if !(0.0..=1.0).contains(&volume) || volume == 0.0 {
+                        return Err(Error::Skip("volume"));
+                    }
+                    if !device.is_empty() || volume < 1.0 {
+                        // say has no per-playback gain. Keep its render private
+                        // even with a shared TMPDIR and remove it on cancellation.
+                        use std::os::unix::fs::PermissionsExt;
+                        let dir = tempfile::Builder::new()
+                            .permissions(fs::Permissions::from_mode(0o700))
+                            .tempdir()
+                            .map_err(|_| Error::Before("temp_dir"))?;
+                        let path = dir.path().join("speech.wav");
+                        let mut cmd = Command::new("/usr/bin/say");
+                        if !voice.is_empty() {
+                            cmd.args(["-v", voice]);
+                        }
+                        if !rate.is_empty() {
+                            cmd.args(["-r", &rate]);
+                        }
+                        cmd.arg("-o").arg(&path).arg("--data-format=LEI16@22050");
+                        command(cmd, Some(text), Duration::from_secs(60), false, guard)?;
+                        let player = mac_player(bin, device, volume, &path);
+                        if device.is_empty() {
+                            return command(player, None, Duration::from_secs(65), true, guard);
+                        }
+                        let mut wav = Vec::new();
+                        File::open(path)
+                            .and_then(|file| file.take(16 * 1024 * 1024 + 1).read_to_end(&mut wav))
+                            .map_err(|_| Error::Before("synthesis_failed"))?;
+                        drop(dir);
+                        return pinned_output(player, &wav, guard);
+                    }
                     let mut cmd = Command::new(bin.join("jarvis-line"));
                     cmd.args(["native-speech-test", "--stdin", voice, &rate]);
                     command(cmd, Some(text), Duration::from_secs(65), true, guard)
@@ -498,7 +576,18 @@ pub(super) fn speak(
                 let cold = false;
                 let bytes = jarvis_line_native::voices::playback_wav(&selected, text, cold)
                     .map_err(|_| Error::Before("synthesis_failed"))?;
-                let result = if live_mode(backend, cfg) {
+                let result = if !device.is_empty() {
+                    pinned_output(pinned_player(bin, device), &bytes, guard)?;
+                    if !live_mode(backend, cfg) && cfg["delete_after_play"] == false {
+                        let mut saved =
+                            output(&dir, ".wav").map_err(|_| Error::After("retain_failed"))?;
+                        saved
+                            .write_all(&bytes)
+                            .map_err(|_| Error::After("retain_failed"))?;
+                        saved.keep().map_err(|_| Error::After("retain_failed"))?;
+                    }
+                    Ok(())
+                } else if live_mode(backend, cfg) {
                     let fallback = cfg["fallback_playback_mode"]
                         .as_str()
                         .unwrap_or(if cfg!(target_os = "linux") {
@@ -604,6 +693,48 @@ mod tests {
         fs::set_permissions(exe, fs::Permissions::from_mode(0o700)).unwrap();
     }
     #[test]
+    fn mac_system_volume_is_limited_to_the_selected_player() {
+        let bin = Path::new("/runtime/bin");
+        let device = "USB headphones";
+        let path = Path::new("/tmp/voice.wav");
+        let default = mac_player(bin, "", 0.25, path);
+        assert_eq!(default.get_program(), "/usr/bin/afplay");
+        assert_eq!(
+            default.get_args().collect::<Vec<_>>(),
+            ["-v", "0.25", "/tmp/voice.wav"]
+        );
+        let selected = mac_player(bin, device, 0.25, path);
+        assert_eq!(selected.get_program(), bin.join("jarvis-play"));
+        assert_eq!(
+            selected.get_args().collect::<Vec<_>>(),
+            ["--output-device", device, "--volume", "0.25"]
+        );
+    }
+    #[test]
+    fn pinned_player_passes_only_uid_and_never_uses_a_default_player() {
+        let bin = tempfile::tempdir().unwrap();
+        let exe = bin.path().join("jarvis-play");
+        let uid = "USB output 2";
+        let wav = wave();
+        for status in [0, 2, 3] {
+            let script = format!(
+                r#"#!/bin/sh
+[ "$#" = 2 ] && [ "$1" = --output-device ] && [ "$2" = "USB output 2" ] || exit 9
+/bin/cat > "$0.received"
+exit {status}
+"#
+            );
+            fs::write(&exe, script).unwrap();
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+            let result = pinned_output(pinned_player(bin.path(), uid), &wav, &|| Ok(()));
+            assert_eq!(result.is_ok(), status == 0);
+            assert_eq!(
+                fs::read(bin.path().join("jarvis-play.received")).unwrap(),
+                wav
+            );
+        }
+    }
+    #[test]
     fn live_helper_only_replays_cached_wav_after_explicit_preplay_refusal() {
         let bin = tempfile::tempdir().unwrap();
         let wav = wave();
@@ -700,7 +831,7 @@ mod tests {
         let raw = home.path().join("capture.raw");
         fs::write(home.path().join(".asoundrc"),format!("pcm.!default {{ type file slave.pcm \"null\" file \"{}\" format \"raw\" truncate false }}",raw.display())).unwrap();
         let mut wav = wave();
-        for sample in wav[44..].chunks_exact_mut(2) {
+        for sample in wav[44..].as_chunks_mut::<2>().0 {
             sample.copy_from_slice(&4321i16.to_le_bytes());
         }
         let mut player = Command::new("/usr/bin/aplay");

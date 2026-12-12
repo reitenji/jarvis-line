@@ -2,6 +2,11 @@
 fn main() {
     use std::{env, fs, path::PathBuf};
 
+    // Build scripts run on the host. Only a Windows target uses PE resources.
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+
     println!("cargo:rerun-if-changed=../windows/app.ico");
     println!("cargo:rerun-if-changed=app.rc.in");
     let dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());

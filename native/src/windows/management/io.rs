@@ -214,18 +214,35 @@ pub fn publish(p: &Path, expected: Option<&[u8]>, data: &[u8]) -> R<()> {
             .collect::<Vec<_>>()
     };
     let (dst, src, bak) = (wide(p), wide(&staged), wide(&backup));
-    if unsafe {
-        ReplaceFileW(
-            dst.as_ptr(),
-            src.as_ptr(),
-            bak.as_ptr(),
-            0,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        )
-    } == 0
-    {
+    let mut delays = [10, 20, 40, 80, 160].into_iter();
+    loop {
+        if unsafe {
+            ReplaceFileW(
+                dst.as_ptr(),
+                src.as_ptr(),
+                bak.as_ptr(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        } != 0
+        {
+            break;
+        }
         let e = io::Error::last_os_error();
+        // A worker can have the settings open without delete sharing.
+        // Only retry an untouched replacement, never a partial swap or new edit.
+        if matches!(e.raw_os_error(), Some(5 | 32 | 33)) {
+            if let Some(ms) = delays.next() {
+                std::thread::sleep(Duration::from_millis(ms));
+                if matches!(fs::symlink_metadata(&backup), Err(err) if err.kind() == io::ErrorKind::NotFound)
+                    && read(p).ok().flatten().as_deref() == Some(old)
+                    && read(&staged).ok().flatten().as_deref() == Some(data)
+                {
+                    continue;
+                }
+            }
+        }
         let _ = fs::remove_file(&staged);
         let _ = fs::remove_dir(&dir);
         return Err(format!(
@@ -252,6 +269,9 @@ pub fn bytes(v: &Value) -> Vec<u8> {
     b
 }
 pub fn obj(b: &[u8]) -> R<Value> {
+    // Some Windows editors prepend a UTF-8 BOM. Strip it only for parsing
+    // so stale-write checks and migration backups retain the original bytes.
+    let b = b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b);
     let v: Value = serde_json::from_slice(b).map_err(|e| e.to_string())?;
     if !v.is_object() {
         return Err("Expected a JSON object".into());

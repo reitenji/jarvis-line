@@ -100,7 +100,7 @@ fn claimed(path: &Path, event: &str, requirements: bool) -> R<bool> {
     if raw.len() as u64 > LIMIT {
         return Err("Codex hook configuration is too large".into());
     }
-    let raw = raw.trim_start_matches('\u{feff}');
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
     let config: Value = if !requirements && path.extension() == Some(OsStr::new("json")) {
         serde_json::from_str(raw).map_err(|e| e.to_string())?
     } else {
@@ -187,6 +187,121 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::fs;
+
+    #[test]
+    fn upgrade_profile_keeps_voice_and_defers_plugin_to_existing_hooks() {
+        use super::super::{claude, setup, store::Paths};
+        // Old Windows settings and hooks can be saved by different editors.
+        // No real profile, executable, voice output or hook installation.
+        for (legacy, settings_bom, hooks_bom) in [
+            (false, false, false),
+            (false, false, true),
+            (false, true, true),
+            (true, true, false),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let p = Paths {
+                home: tmp.path().join("Test profile"),
+                local: tmp.path().join("Local"),
+            };
+            let bin = p.local.join("Programs/Jarvis Line/bin");
+            let exe = tmp.path().join("Voice helper.exe");
+            fs::create_dir_all(&bin).unwrap();
+            fs::create_dir_all(p.hooks()).unwrap();
+            fs::write(&exe, b"test stub").unwrap();
+            let original = json!({
+                "tts":"command","command":[exe,"--say","{text_json}"],
+                "volume":0.375, "attention_enabled":true,"speech_enabled":false,
+                "speak_mode":"final_only","custom_profile_field":{"revision":11}
+            });
+            let saved = if legacy { p.legacy() } else { p.primary() };
+            let format_json =
+                |v: &Value, bom: bool| format!("{}{}", if bom { "\u{feff}" } else { "" }, v);
+            let bytes = format_json(&original, settings_bom);
+            fs::write(&saved, &bytes).unwrap();
+            let hooks = p.codex().join("hooks.json");
+            let path = bin
+                .join("jarvis-line.exe")
+                .display()
+                .to_string()
+                .replace('\'', "''");
+            let registered = json!({"hooks":{
+                "SessionStart":[{"hooks":[{"type":"command","command":format!("& '{path}' session-start"),"timeout":30}]}],
+                "PermissionRequest":[{"hooks":[{"type":"command","command":format!("& '{path}' permission-request"),"timeout":5}]}]
+            }});
+            let commands = format_json(&registered, hooks_bom);
+            fs::write(&hooks, &commands).unwrap();
+            let plugin = p.codex().join("config.toml");
+            let config = "[plugins.\"jarvis-line@local\"]\nenabled = true\n";
+            fs::write(&plugin, config).unwrap();
+            let policy = tmp.path().join("policy");
+            let check = || {
+                let view = setup::desktop(&p, &bin, None, None).unwrap();
+                assert_eq!(view["status"]["codex_hook_installed"], true);
+                assert_eq!(
+                    view["current"]["command_editor"],
+                    original["command"].to_string()
+                );
+                assert_eq!(view["current"]["speech_enabled"], false);
+                let state = claude::snapshot(&p, &bin).unwrap();
+                assert_eq!(state["codex"]["registered"], true);
+                assert_eq!(state["claude"]["enabled"], false);
+                for event in ["SessionStart", "PermissionRequest"] {
+                    assert!(!eligible(
+                        &p.codex(),
+                        None,
+                        &policy,
+                        &policy.join("requirements.toml"),
+                        event
+                    )
+                    .unwrap());
+                }
+                assert_eq!(fs::read_to_string(&hooks).unwrap(), commands);
+                assert_eq!(fs::read_to_string(&plugin).unwrap(), config);
+            };
+            check();
+            assert_eq!(fs::read_to_string(&saved).unwrap(), bytes);
+            assert_eq!(p.primary().exists(), !legacy);
+            let review = json!({"version":1,"tts":"command","language":"English","agent_target":"codex",
+                "instruction_scope":"global","speak_mode":"final_only","attention_enabled":true,
+                "speech_enabled":false,"start_runtime":false,"test_voice":false,
+                "install_codex_hook":false,"install_claude_hook":false});
+            let (status, receipt) = setup::apply(&p, &bin, Ok(review));
+            assert_eq!(status, 0, "{receipt}");
+            check();
+            let (current, _) = p.raw().unwrap();
+            for (key, value) in original.as_object().unwrap() {
+                assert_eq!(current[key], *value, "{key}");
+            }
+            let backup = saved.with_extension(if legacy {
+                "json.migrated.bak"
+            } else {
+                "json.setup.bak"
+            });
+            assert_eq!(fs::read_to_string(backup).unwrap(), bytes);
+            if legacy {
+                assert_eq!(fs::read_to_string(saved).unwrap(), bytes);
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_bom_prefixed_hooks_are_neither_claimed_nor_rewritten() {
+        use super::super::{hooks, store::Paths};
+        let tmp = tempfile::tempdir().unwrap();
+        let p = Paths {
+            home: tmp.path().join("user"),
+            local: tmp.path().join("local"),
+        };
+        fs::create_dir_all(p.codex()).unwrap();
+        let path = p.codex().join("hooks.json");
+        for input in ["\u{feff}{", "\u{feff}[]", "\u{feff}\u{feff}{}"] {
+            fs::write(&path, input).unwrap();
+            assert!(claimed(&path, "SessionStart", false).is_err());
+            assert!(hooks::registered(&p, tmp.path(), "SessionStart").is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), input);
+        }
+    }
 
     #[test]
     fn direct_hook_ownership_follows_the_windows_command_and_event() {

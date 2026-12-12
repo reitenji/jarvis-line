@@ -67,6 +67,21 @@ Choose **Integrations** in the Windows or Mac app. The CLI provides [the same se
 
 **Apply** saves edited speech controls without changing hooks. **Connect** registers direct hooks. For Claude Code this also enables speech, and **Disconnect** disables it. The [Codex plugin](CODEX-PLUGIN.md) is an independent option for Codex.
 
+## Desktop preferences
+
+Set these in the [shared desktop](../apps/desktop/README.md#speech-and-playback). The table lists the stored values for troubleshooting.
+
+| Key | Supported values |
+| --- | --- |
+| `desktop_theme` | `system` (default), `light` or `dark` |
+| `game_mode` | `off` (default), `auto` for full-screen apps or `on` for attention alerts only |
+| `repeat_window_seconds` | `0` (off by default), `5`, `15`, `30` or `60` |
+| `output_device` | An [audio device ID](COMMANDS.md#audio-devices) or an empty string for the system default |
+| `codex_piper_model`, `claude_piper_model` | Absolute path to a local `.onnx` model with its matching `.onnx.json` file alongside it. An empty string uses the shared voice. |
+| `project_rules` | Up to 64 unique folders. Each rule has an absolute `path`, a `mode` (`inherit`, `off`, `final_only` or `commentary_and_final`) and optional `volume_percent` from 0 to 100. |
+
+The runtime maintains `snooze_until_ms` and `silence_before_ms` for pauses and stopped speech. [Portable settings](../apps/desktop/README.md#portable-settings) leave these timestamps, model paths, project rules and device selections on the original machine.
+
 ## Common Settings
 
 | Setting | Default | Meaning |

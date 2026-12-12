@@ -49,14 +49,7 @@ pub(crate) fn event(hooks: &Path, name: &str, job: Option<&Value>, mut meta: Val
         meta["ts_ms"] = now_ms().into();
         meta["event"] = name.into();
         if let Some(j) = job {
-            for k in ["message_id", "phase", "attention_type"] {
-                if let Some(s) = j[k].as_str() {
-                    meta[k] = s.chars().take(256).collect::<String>().into();
-                }
-            }
-            if let Some(s) = j["session_key"].as_str().filter(|s| !s.is_empty()) {
-                meta["session_id"] = crate::watch::digest(&[s], 12).into();
-            }
+            rules::trace_identity(&mut meta, j);
         }
         let mut data = serde_json::to_vec(&meta)?;
         data.push(b'\n');
