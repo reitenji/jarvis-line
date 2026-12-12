@@ -19,7 +19,7 @@
 ### Reliability
 
 - Preserve subagent identity, keep simultaneous sessions separate and ignore timestamped hooks from before a stop or pause. Cancelled lines no longer suppress a fresh retry after Stop.
-- Retry short Windows file conflicts when saving the queue or watcher position. Read older UTF-8 settings and hook files with a byte order mark while preserving the original backup.
+- Retry short Windows file conflicts when saving settings, the queue or the watcher position. Read older UTF-8 settings and hook files with a byte order mark while preserving the original backup.
 - Check for early launch failures during portable Windows and Mac updates and attempt rollback. Windows recognizes the standard MSI location across path formats.
 - Share status between open windows, check once a minute when the tray is idle and limit Windows recent-delivery reads to 256 KiB.
 

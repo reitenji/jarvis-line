@@ -25,6 +25,35 @@ fn plugin_event_unclaimed(event: &str) -> Result<bool, String> {
 #[path = "../src/windows/runtime.rs"]
 mod runtime;
 
+#[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../src/windows/management/io.rs"]
+mod settings_io;
+
+#[cfg(windows)]
+#[test]
+fn settings_save_survives_a_brief_worker_read_and_rejects_stale_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config");
+    let old = br#"{"volume":10}"#;
+    let next = br#"{"volume":20}"#;
+    fs::write(&path, old).unwrap();
+    let file = settings_io::source(&path).unwrap().unwrap();
+    let reader = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        drop(file);
+    });
+    let result = settings_io::publish(&path, Some(old), next);
+    reader.join().unwrap();
+    result.unwrap();
+    assert!(settings_io::publish(&path, Some(old), b"{}").is_err());
+    let held = settings_io::source(&path).unwrap().unwrap();
+    assert!(settings_io::publish(&path, Some(next), b"{}").is_err());
+    drop(held);
+    assert_eq!(fs::read(&path).unwrap(), next);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
 fn subprocess(_: &Path, mode: &str) -> Command {
     let mut cmd = Command::new(std::env::current_exe().unwrap());
     cmd.args(["--exact", "runtime_process"])
@@ -1138,9 +1167,20 @@ fn delivery_rules_interrupt_a_running_job_and_discard_older_queued_jobs() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis());
-    let mut f = tempfile::NamedTempFile::new_in(root).unwrap();
-    serde_json::to_writer(&mut f, &cfg).unwrap();
-    f.persist(root.join("config")).unwrap();
+    let path = root.join("config");
+    #[cfg(windows)]
+    settings_io::publish(
+        &path,
+        Some(&fs::read(&path).unwrap()),
+        &serde_json::to_vec(&cfg).unwrap(),
+    )
+    .unwrap();
+    #[cfg(not(windows))]
+    {
+        let mut f = tempfile::NamedTempFile::new_in(root).unwrap();
+        serde_json::to_writer(&mut f, &cfg).unwrap();
+        f.persist(path).unwrap();
+    }
     wait_until_ready(|| {
         decisions(root)
             .iter()
