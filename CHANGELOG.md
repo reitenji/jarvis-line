@@ -4,6 +4,9 @@
 
 ### 1.3.0 preview
 
+- The settings window and quick panel use the original Jarvis Line bow tie artwork. The Windows notification area uses the same icon as the app. A moving waveform identifies active playback.
+- Delayed Codex and Claude Code hooks with old timestamps respect Stop and Snooze. A cancelled line no longer suppresses a fresh retry after Stop.
+- On Windows the watcher retries short file-sharing conflicts when saving its position and pending work.
 - The tray supports timed pauses and a global stop shortcut. Game mode can limit full-screen interruptions to enabled attention alerts.
 - Choose separate Piper models for Codex and Claude Code, route playback to a specific device and customize speech by project. Optional duplicate filtering applies within a session.
 - The desktop adds light, dark and system themes, live playback animation, explanations for skipped messages and portable settings with review before import.

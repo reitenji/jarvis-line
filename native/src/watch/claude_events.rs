@@ -83,6 +83,7 @@ pub(super) fn action(v: &Value, cfg: &Value) -> Option<Action> {
 pub(super) fn hook_action(p: &Value, event: &str, cfg: &Value) -> Option<Action> {
     if !jarvis_line_native::integrations::enabled(cfg, "claude")
         || (!p["agent_id"].is_null() && !jarvis_line_native::integrations::subagents(cfg, "claude"))
+        || !super::events::hook_current(cfg, "claude", !p["agent_id"].is_null(), p)
     {
         return None;
     }

@@ -152,12 +152,52 @@ fn read_json(path: &Path) -> io::Result<Option<Value>> {
 }
 fn save(v: &Value, path: &Path, _: &Path) -> io::Result<()> {
     let mut f = tempfile::NamedTempFile::new_in(path.parent().ok_or_else(store::invalid)?)?;
-    serde_json::to_writer(&mut f, v)?;
-    f.flush()?;
-    f.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    {
+        let mut writer = io::BufWriter::new(&mut f);
+        serde_json::to_writer(&mut writer, v)?;
+        writer.flush()?;
+    }
+    // On Windows a reader without FILE_SHARE_DELETE can briefly prevent
+    // replacement. Retry the same complete file within the current state lock.
+    // Never remove or truncate the last good copy, even on a permanent error.
+    #[cfg(windows)]
+    for ms in [10, 20, 40, 80, 160] {
+        match f.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(e) if matches!(e.error.raw_os_error(), Some(5 | 32 | 33)) => {
+                f = e.file;
+                thread::sleep(Duration::from_millis(ms));
+            }
+            Err(e) => return Err(e.error),
+        }
+    }
+    f.persist(path).map(|_| ()).map_err(|e| e.error)
 }
 type Driver = fn(&Path, &str) -> Command;
+#[cfg(all(test, windows))]
+#[test]
+fn transient_state_reader_does_not_retire_the_watcher() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(STATE);
+    let old = json!({"offset":32});
+    let next = json!({"offset":64});
+    save(&old, &path, dir.path()).unwrap();
+    // A short-lived reader can deny delete sharing during atomic replacement.
+    let file = OpenOptions::new()
+        .read(true)
+        .share_mode(3)
+        .open(&path)
+        .unwrap();
+    let reader = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        drop(file)
+    });
+    let result = save(&next, &path, dir.path());
+    reader.join().unwrap();
+    result.unwrap();
+    assert_eq!(read_json(&path).unwrap(), Some(next));
+}
 struct Store {
     home: PathBuf,
     hooks: PathBuf,

@@ -1,9 +1,11 @@
+#[cfg(windows)]
+use super::fresh;
 use super::store::{invalid, LATEST};
 use super::{
     candidates, digest, live, now, read_file, recent, session_key, spawn, stopped, Store, AUDIO,
     QUEUE, STATE, WINDOW,
 };
-use jarvis_line_native::integrations::rules;
+use jarvis_line_native::integrations::{self, rules};
 use jarvis_line_native::queue::{jarvis_queue_v1, Job};
 use serde_json::{json, Value};
 use std::{io, path::Path};
@@ -668,10 +670,19 @@ fn publish(
         },
     ) * 1000.0;
     let line_hash = digest(&[&line], 32);
+    let previous_ms = prev["last_ts_ms"].as_i64().unwrap_or(0);
+    // The admission debounce includes pending jobs. A cancelled or muted job
+    // from the previous listening interval must not suppress the next retry.
     if (prev["last_text"] == line || prev["last_line_hash"] == line_hash)
         && (prev["last_phase"] == identity
             || priority(&phase) == 1 && priority(text(prev, "last_phase")) == 1)
-        && ts.saturating_sub(prev["last_ts_ms"].as_i64().unwrap_or(0)) < debounce as i64
+        && previous_ms
+            >= integrations::active_since(
+                cfg,
+                integrations::source_of_key(key).unwrap_or("manual"),
+                child || key.contains("/agent:"),
+            )
+        && ts.saturating_sub(previous_ms) < debounce as i64
     {
         return skipped("debounced");
     }
@@ -740,13 +751,23 @@ fn publish(
     super::trace_event(&store.hooks, "queued", Some(&trace_job), meta);
     Ok(true)
 }
+/// Hook delivery may lag the corresponding transcript. Use the same activation
+/// boundary on both paths before touching the latest-message cache. Providers
+/// that omit the optional timestamp still use the time of receipt.
+pub(super) fn hook_current(cfg: &Value, source: &str, child: bool, payload: &Value) -> bool {
+    if payload["timestamp"].is_null() {
+        return true;
+    }
+    let cutoff = integrations::transcript_since(cfg, source, child, now());
+    cutoff == 0 || fresh(payload, cutoff)
+}
+
 fn codex_hook_origin(
     store: &Store,
     cfg: &Value,
     key: &str,
     payload: &Value,
 ) -> io::Result<Option<Origin<'static>>> {
-    use jarvis_line_native::integrations;
     if !integrations::enabled(cfg, "codex") {
         return Ok(None);
     }
@@ -781,7 +802,9 @@ fn codex_hook_origin(
             }
         }
     }
-    Ok((!origin.child || integrations::subagents(cfg, "codex")).then_some(origin))
+    Ok(((!origin.child || integrations::subagents(cfg, "codex"))
+        && hook_current(cfg, "codex", origin.child, payload))
+    .then_some(origin))
 }
 pub(super) fn permission(store: &Store, bin: &Path, p: &Value) -> io::Result<()> {
     let id = text(p, "session_id");

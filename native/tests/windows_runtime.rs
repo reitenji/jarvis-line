@@ -56,6 +56,19 @@ impl Drop for StopOnDrop {
         let _ = self.0.output();
     }
 }
+/// Keep the queue available for inspection without starting a watcher or an audio worker.
+fn hold_owners(root: &Path) -> PathBuf {
+    let hooks = root.join(".codex/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let owner = json!({"pid":std::process::id()});
+    fs::write(
+        hooks.join(".jarvis_line_state.json"),
+        json!({"__audio_worker__":owner,"__watcher__":owner}).to_string(),
+    )
+    .unwrap();
+    hooks
+}
+
 fn silent_config() -> Value {
     json!({"tts":"command","command":[std::env::current_exe().unwrap(),"--exact","runtime_process","--skip","{text}"],
         "command_env":{"JL_WINDOWS_TEST_ARGS":"[\"sink\"]"}, "warm_tts":false,"speak_mode":"both","final_chime_enabled":false,
@@ -180,15 +193,7 @@ fn disabled_codex_does_not_start_the_watcher_for_hooks() {
 fn codex_notify_preserves_child_policy_from_hook_or_transcript() {
     let home = tempfile::tempdir().unwrap();
     let root = home.path();
-    let hooks = root.join(".codex/hooks");
-    fs::create_dir_all(&hooks).unwrap();
-    // Hold both owners in this fixture. A notify may enqueue, but cannot play.
-    let owner = json!({"pid":std::process::id()});
-    fs::write(
-        hooks.join(".jarvis_line_state.json"),
-        json!({"__audio_worker__":owner,"__watcher__":owner}).to_string(),
-    )
-    .unwrap();
+    let hooks = hold_owners(root);
     let id = "00000000-aaaa-aaaa-aaaa-000000000001";
     let notify = |source: Value, line: &str| {
         let mut event = json!({"type":"agent-turn-complete","thread-id":id,"source":source});
@@ -644,10 +649,20 @@ fn parallel_sessions_deliver_once_and_stop_preserves_pending_jobs() {
     let cli = |args: &[&str]| fixture_command(root, args);
     let run = |args: &[&str]| captured(root, args);
     let _stop = StopOnDrop(cli(&["stop"]));
-    let until = |check: &dyn Fn() -> bool| {
+    let until = |step: &str, check: &dyn Fn() -> bool| {
         let deadline = Instant::now() + Duration::from_secs(12);
         while !check() {
-            assert!(Instant::now() < deadline, "timed out awaiting runtime");
+            if Instant::now() >= deadline {
+                let log = |name: &str| fs::read_to_string(hooks.join(name)).unwrap_or_default();
+                panic!(
+                    "timeout during {step}. Fixture output {:?}, trace {}, watcher {}, worker {}, state {}",
+                    fs::read_to_string(root.join("sink")),
+                    log("jarvis_line_trace.jsonl"),
+                    log("jarvis_line_watcher.log"),
+                    log("jarvis_line_audio_worker.log"),
+                    log(".jarvis_line_state.json")
+                );
+            }
             std::thread::sleep(Duration::from_millis(30));
         }
     };
@@ -664,7 +679,7 @@ fn parallel_sessions_deliver_once_and_stop_preserves_pending_jobs() {
     }
     run(&["start"]);
     let log = hooks.join("jarvis_line_watcher.log");
-    until(&|| {
+    until("watcher initialization", &|| {
         fs::read_to_string(&log)
             .unwrap_or_default()
             .matches("watch-add ")
@@ -717,7 +732,7 @@ fn parallel_sessions_deliver_once_and_stop_preserves_pending_jobs() {
         assert!(child.wait().unwrap().success())
     }
     let sink = root.join("sink");
-    until(&|| {
+    until("concurrent delivery", &|| {
         fs::read_to_string(&sink)
             .unwrap_or_default()
             .lines()
@@ -769,15 +784,15 @@ fn parallel_sessions_deliver_once_and_stop_preserves_pending_jobs() {
             .filter_map(|s| serde_json::from_str::<Value>(s).ok())
             .any(|v| v["event"] == name && v["phase"] == "attention")
     };
-    until(&|| seen("queued"));
+    until("attention admission", &|| seen("queued"));
     append(
         &files[0],
         json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"prompt-one"}}),
     );
-    until(&|| seen("cancelled"));
+    until("attention cancellation", &|| seen("cancelled"));
     let q = hooks.join("jarvis_line_audio_queue.json");
     let db = || serde_json::from_slice::<Value>(&fs::read(&q).unwrap()).unwrap();
-    until(&|| {
+    until("cancellation persistence", &|| {
         !db()["attention_cancellations"]
             .as_object()
             .is_none_or(|v| v.is_empty())
@@ -789,7 +804,7 @@ fn parallel_sessions_deliver_once_and_stop_preserves_pending_jobs() {
         "payload":{"role":"assistant","type":"message","phase":"final_answer","text":"Jarvis line: stale"}}),
     );
     let size = files[1].metadata().unwrap().len();
-    until(&|| {
+    until("stale line cursor", &|| {
         serde_json::from_slice::<Value>(&fs::read(&state_path).unwrap()).unwrap()
             ["__watch_offsets__"]
             .as_object()
@@ -1138,6 +1153,89 @@ fn delivery_rules_interrupt_a_running_job_and_discard_older_queued_jobs() {
     assert!(!root.join("sink").exists());
     emit("fresh");
     wait_until_ready(|| root.join("sink").is_file());
+}
+
+#[test]
+fn late_hook_payloads_cannot_bypass_silence_and_fresh_retries_still_work() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let hooks = hold_owners(root);
+    let mut cfg = silent_config();
+    cfg["integration_claude_enabled"] = true.into();
+    cfg["silence_before_ms"] = 1_767_225_600_123_i64.into();
+    fs::write(root.join("config"), cfg.to_string()).unwrap();
+    let queue = hooks.join("jarvis_line_audio_queue.json");
+    let publish = |timestamp: Value| {
+        let event = json!({"type":"agent-turn-complete","thread-id":"00000000-aaaa-aaaa-aaaa-000000000001",
+            "last-assistant-message":"Jarvis line: sample one","timestamp":timestamp});
+        let out = fixture_command(root, &["notify", &event.to_string()])
+            .env_remove("CODEX_THREAD_ID")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        claude_event(
+            root,
+            "Stop",
+            json!({"hook_event_name":"Stop","session_id":"alpha","last_assistant_message":"Jarvis line: sample two","timestamp":timestamp}),
+        );
+    };
+    publish(json!("2026-01-01T01:00:00.123+01:00"));
+    assert!(
+        !queue.exists(),
+        "hook data from before Stop entered the queue"
+    );
+    cfg["snooze_until_ms"] = 1_767_225_600_900_i64.into();
+    fs::write(root.join("config"), cfg.to_string()).unwrap();
+    publish(json!("2026-01-01T00:00:00.899Z"));
+    assert!(
+        !queue.exists(),
+        "hook data from the snooze interval entered the queue"
+    );
+    assert!(!hooks.join("jarvis_line_latest_messages.json").exists());
+    publish(Value::Null);
+    let q: Value = serde_json::from_slice(&fs::read(&queue).unwrap()).unwrap();
+    assert_eq!(q["jobs"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn the_first_new_line_after_stop_can_repeat_a_cancelled_job() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let hooks = hold_owners(root);
+    let mut cfg = silent_config();
+    cfg["dedupe_window_seconds"] = 60.into();
+    fs::write(root.join("config"), cfg.to_string()).unwrap();
+    let emit = || {
+        captured(
+            root,
+            &[
+                "emit",
+                "--source",
+                "codex",
+                "--session",
+                "one",
+                "--phase",
+                "final",
+                "--line",
+                "same line",
+            ],
+        )
+    };
+    emit();
+    let queue = hooks.join("jarvis_line_audio_queue.json");
+    let read = || serde_json::from_slice::<Value>(&fs::read(&queue).unwrap()).unwrap();
+    let cut = read()["jobs"][0]["enqueued_ts_ms"].as_i64().unwrap();
+    cfg["silence_before_ms"] = cut.into();
+    fs::write(root.join("config"), cfg.to_string()).unwrap();
+    emit();
+    assert!(
+        read()["jobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|j| j["enqueued_ts_ms"].as_i64().unwrap() > cut),
+        "older cancelled work prevented a fresh retry"
+    );
 }
 
 #[test]
