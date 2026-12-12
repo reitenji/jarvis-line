@@ -2,9 +2,13 @@ mod controls;
 #[cfg(feature = "visual-tests")]
 pub(crate) mod fixtures;
 mod frame;
+mod icons;
 mod keyboard;
+mod motion;
 mod pages;
+mod preferences;
 mod state;
+mod theme;
 
 use crate::{
     runtime::{self, Action, Assistant},
@@ -23,6 +27,12 @@ enum Form {
 }
 #[derive(Debug, Clone)]
 enum Intent {
+    Snooze(u32),
+    Silence,
+    Project(usize, preferences::ProjectEdit),
+    Browse(preferences::Choice),
+    Export,
+    Import,
     Navigate(Page),
     Run(Action),
     Select(Form, &'static str, Value),
@@ -51,7 +61,10 @@ enum Overlay {
 }
 #[derive(Default)]
 pub struct Desktop {
+    pub(crate) shortcut_busy: bool,
     quick: bool,
+    palette: theme::Palette,
+    animate_wave: bool,
     page: Page,
     info: Value,
     prefs: Draft,
@@ -63,6 +76,7 @@ pub struct Desktop {
     accepted_license: bool,
     diagnostic: Value,
     storage: Value,
+    devices: Value,
     release: Value,
     overlay: Option<Overlay>,
     keyboard: keyboard::Keyboard,
@@ -74,6 +88,18 @@ pub struct Desktop {
     online: bool,
 }
 impl Desktop {
+    pub(crate) fn sync_snapshot(&mut self, data: Value, cx: &mut Context<Self>) {
+        if self.pending.is_none() {
+            self.received(Action::Inspect, data, cx);
+            cx.notify();
+        }
+    }
+    pub(crate) fn set_speaking(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.online && (self.info["status"]["speaking"] == true) != active {
+            self.info["status"]["speaking"] = active.into();
+            cx.notify();
+        }
+    }
     pub fn new(quick: bool, cx: &mut Context<Self>) -> Self {
         let mut app = Self {
             quick,
@@ -92,6 +118,12 @@ impl Desktop {
             } else {
                 "Offline"
             }
+        } else if self.info["current"]["snooze_until_ms"]
+            .as_u64()
+            .unwrap_or(0)
+            > runtime::millis()
+        {
+            "Paused"
         } else if self.running() {
             "Listening"
         } else {
@@ -111,6 +143,7 @@ impl Desktop {
         }
         match self.page {
             Page::Integrations => Action::Integrations,
+            Page::Voice => Action::Devices,
             Page::Models => Action::VoiceOptions,
             Page::Storage => Action::Storage(false),
             Page::Reliability => Action::Diagnostics,
@@ -241,6 +274,8 @@ impl Desktop {
                 shell::quit(cx);
                 return;
             }
+            Silence => self.interrupt(None, cx),
+            Snooze(minutes) => self.interrupt(Some(minutes), cx),
             Cancel => {
                 self.overlay = None;
                 self.message("", false)
@@ -251,16 +286,37 @@ impl Desktop {
                 return;
             }
             Navigate(page) => self.show_page(page, cx),
+            Browse(kind) => self.browse(kind, cx),
+            Project(index, edit) => self.edit_project(index, edit),
+            Export => self.export(cx),
+            Import => self.browse(preferences::Choice::Import, cx),
             Taskbar => {
                 if let Err(e) = shell::set_taskbar(!shell::shows_taskbar(cx), window, cx) {
                     self.message(e, true);
                 }
             }
             Run(a) => self.dispatch(a, cx),
-            Select(form, key, value) => self.select(form, key, value),
+            Select(form, key, value) => self.select(
+                form,
+                key,
+                if key == "output_device" && value.is_object() {
+                    value["id"].clone()
+                } else {
+                    value
+                },
+            ),
             ShowOptions(form, key, name, options) => {
                 let current = controls::get(self.form(form), key);
-                if let Some(picker) = keyboard::Picker::new(form, key, name, options, current) {
+                let current = if key == "output_device" {
+                    options
+                        .iter()
+                        .find(|v| &v["id"] == current)
+                        .unwrap_or(current)
+                } else {
+                    current
+                }
+                .clone();
+                if let Some(picker) = keyboard::Picker::new(form, key, name, options, &current) {
                     self.overlay = Some(Overlay::Options(picker));
                 }
             }
@@ -422,7 +478,12 @@ impl Desktop {
                 }
                 self.online = true;
                 self.prefs.refresh(&data["current"]);
+                let speaking = self.info["status"]["speaking"] == true;
                 self.info = data;
+                self.info["status"]["speaking"] = speaking.into();
+                if !self.quick {
+                    shell::sync_panel(&self.info, cx);
+                }
                 if !self.quick {
                     shell::set_listening(Some(self.running()), cx);
                 }
@@ -430,7 +491,12 @@ impl Desktop {
                     self.show_page(Page::Setup, cx);
                 }
             }
+            Interrupt(_) => self.dispatch(Inspect, cx),
             InstallUpdate(_) => shell::quit(cx),
+            Devices => {
+                self.devices = data["devices"].clone();
+                self.dispatch(Inspect, cx)
+            }
             CheckUpdate => {
                 self.release = data;
                 self.message("Release check complete.", false);

@@ -169,6 +169,14 @@ Selected TTS: kokoro
 Next: Jarvis Line is healthy. Use `jarvis-line tts test` to test speech.
 ```
 
+## `audio devices` in the 1.3.0 preview
+
+```sh
+jarvis-line audio devices --json
+```
+
+List local playback devices without playing a test tone. The `devices` array contains an `id` and display `name` for each endpoint on Windows or macOS. Linux returns an empty array. Use **Voice → Output device** to save a selection. An empty `output_device` follows the system default. If an explicit device is missing, Jarvis skips playback to avoid sending speech to other speakers.
+
 ## `status`
 
 ```bash

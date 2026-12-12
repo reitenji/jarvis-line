@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### 1.3.0 preview
+
+- The tray supports timed pauses and a global stop shortcut. Game mode can limit full-screen interruptions to enabled attention alerts.
+- Choose separate Piper models for Codex and Claude Code, route playback to a specific device and customize speech by project. Optional duplicate filtering applies within a session.
+- The desktop adds light, dark and system themes, live playback animation, explanations for skipped messages and portable settings with review before import.
+- Idle tray refresh runs once a minute. Open windows share a status snapshot and Windows reads at most 256 KiB of trace data for recent deliveries.
+- Portable Windows and Mac updates detect early process exits during launch and try to restore the previous version.
+
 - Settings now accepts keyboard shortcuts before the first click. Tab brings controls into view and Escape cancels a pending choice. The quick panel keeps Settings and Quit accessible on shorter displays.
 - Setup Assistant can prepare Codex or Claude Code instructions. Hook registration stays optional. Connecting Claude Code requires a separate confirmation.
 - The quick panel uses the full tray icon position, including overflow icons and taskbars on another monitor. Opening a new Settings window from the tray uses that monitor.

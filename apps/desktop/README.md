@@ -43,6 +43,27 @@ Click the waveform beside the Windows clock or in the Mac menu bar to check the 
 - **Reliability** shows the watcher, worker, queue, recent deliveries, recovery actions and storage review.
 - **Advanced** controls queue size, prefix handling and a custom speech executable. [Custom command guide](../../docs/recipes/tts-command.md)
 
+## Version 1.3.0 preview
+
+The following controls are in development for Windows and macOS. Upgrading keeps existing profiles. New rules start off, audio follows the system output and the theme follows system appearance.
+
+| Where | What you can do |
+| --- | --- |
+| Tray or menu bar | Pause all speech for 15, 30 or 60 minutes. **Resume** skips messages that arrived during the pause. The waveform moves while a voice is playing. |
+| Speech → Focus | **Full screen** uses the foreground window size to detect full-screen apps, including games and video. **Always** keeps game mode on. Both allow only attention alerts you already enabled. |
+| Speech → Skip repeated lines | Suppress a repeated line from the same session for 5, 15, 30 or 60 seconds after successful playback. Another session can still say the same thing. |
+| Speech → Projects | Add a folder, then click the mode and volume to cycle through the choices. The most specific matching folder wins. A disabled assistant, disabled subagent updates, a stricter assistant mode or quiet hours still take precedence. A project volume of zero silences that project. |
+| Voice → Output and assistant voices | Choose a device for Jarvis only. If it disappears, reconnect it or choose **System default**. External players that manage their own routing require the default route. |
+| Voice → Codex or Claude Code | Choose a trusted local Piper model with its matching `.onnx.json` sidecar. This overrides the engine for that assistant. **Reset** returns to the shared voice. Review each model’s license before use. |
+| Reliability | See why a line played or was skipped. Earlier entries can lack the new details. |
+| Advanced → Desktop | Preview Light, Dark or System. Apply to save, or Revert to restore your previous choice. |
+
+Press **Ctrl + Alt + J** on Windows or **Command + Option + J** on Mac while the manager is running to stop current and pending speech. Listening continues. This leaves an existing pause in place. If the shortcut is in use, choose **Stop speaking** from the native tray menu. External commands may manage their own volume or playback.
+
+**Advanced → Portable settings** exports the current form to a new JSON file. It includes speech preferences, volumes, quiet hours, appearance, game mode, repeat filtering and maintenance. Import stages those preferences until you choose **Apply**. It leaves model and project paths, devices, engines, custom commands, assistant registrations, timers and history on the original machine. Keep the new file under 64 KiB.
+
+The portable Windows and Mac updater keeps the previous copy while checking for an early exit from the replacement. If launch fails it attempts to restore the previous state. Windows Installer handles its own transaction. A later failure still requires manual recovery.
+
 ## Keyboard controls in development builds
 
 Use Ctrl on Windows and Command on Mac. These shortcuts work inside Settings.

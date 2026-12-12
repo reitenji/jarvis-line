@@ -25,6 +25,10 @@ Left-click the waveform beside the clock for the quick panel. Right-click for th
 
 Use **Speech** for global controls and **Integrations** to set each assistant’s speech mode and **Include subagents** independently. Subagent speech defaults to off. **Voice → Voice options** manages models and fallback playback. **Reliability** shows deliveries, queue recovery actions and storage. [All desktop controls](../desktop/README.md#everyday-controls)
 
+### 1.3.0 preview
+
+Use **Ctrl + Alt + J** to stop speaking while the manager is running. Right-click the tray icon to pause or resume. **Speech → Focus** can limit full-screen interruptions to enabled attention alerts. Set the playback device and assistant voices under **Voice**. [See preview controls and limits](../desktop/README.md#version-130-preview)
+
 ## Remove Jarvis Line
 
 Disconnect any direct hooks you installed. Stop listening and choose **Quit manager**. For an MSI installation, uninstall Jarvis Line in Windows Settings under **Apps → Installed apps**. For a portable copy, remove its extracted folder. Account settings and downloaded voices live separately. You can remove eligible voice downloads in **Voice → Voice options** before uninstalling. A [separately installed Codex plugin](../../docs/CODEX-PLUGIN.md#support-and-removal) has its own removal command.

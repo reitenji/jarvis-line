@@ -107,8 +107,16 @@ impl Draft {
 }
 
 pub fn value_label(key: &str, value: &Value) -> String {
+    if key == "output_device" {
+        return value["name"]
+            .as_str()
+            .unwrap_or("System default")
+            .to_owned();
+    }
     if let Some(n) = value.as_u64() {
         return match key {
+            "repeat_window_seconds" if n == 0 => "Off".into(),
+            "repeat_window_seconds" => format!("{n} seconds"),
             "cleanup_interval_hours" | "update_check_interval_hours" => match n {
                 24 => "Daily".into(),
                 168 => "Weekly".into(),
@@ -133,6 +141,11 @@ pub fn value_label(key: &str, value: &Value) -> String {
     }
     match value.as_str().unwrap_or_default() {
         "" if key == "quiet_hours" => "Off",
+        "system" if key == "desktop_theme" => "System",
+        "dark" if key == "desktop_theme" => "Dark",
+        "light" if key == "desktop_theme" => "Light",
+        "on" if key == "game_mode" => "Always",
+        "auto" if key == "game_mode" => "Full screen",
         "system" if cfg!(windows) => "Windows voice",
         "system" => "System voice",
         "macos" => "macOS say",

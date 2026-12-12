@@ -271,7 +271,7 @@ fn source_key(p: &Path, source: &str) -> String {
             );
         }
     }
-    p.to_string_lossy().into_owned()
+    format!("{source}:file-{}", digest(&[&p.to_string_lossy()], 32))
 }
 fn read_file(p: &Path) -> io::Result<File> {
     let f = OpenOptions::new()
@@ -300,6 +300,7 @@ struct Session {
     ino: u64,
     dirty: bool,
     claude: bool,
+    claude_cwd: Option<PathBuf>,
     origin: CodexOrigin,
     initial_end: u64,
 }
@@ -405,6 +406,12 @@ impl Session {
             f.seek(SeekFrom::Start(offset))?;
             origin = CodexOrigin::from_file(&mut f)?;
         }
+        let claude_cwd = if claude {
+            f.seek(SeekFrom::Start(offset))?;
+            integrations::rules::recent_cwd(&mut f, true)?
+        } else {
+            None
+        };
         let child = if claude {
             path.parent()
                 .and_then(Path::file_name)
@@ -419,6 +426,7 @@ impl Session {
         let session = Self {
             initial_end: m.len(),
             origin,
+            claude_cwd,
             tail: Tail::from_offset(f, offset),
             key,
             mark,
@@ -437,13 +445,13 @@ impl Session {
         state: &mut Value,
         action: Action,
         cfg: &Value,
+        observed_ms: i64,
     ) -> io::Result<bool> {
-        let admit = if self.origin.is_child() {
-            events::admit_child_record
-        } else {
-            events::admit_record
-        };
-        admit(store, bin, state, &self.key, action, cfg, &self.mark)
+        let cwd = self.claude_cwd.as_deref().or(self.origin.cwd());
+        let project = integrations::rules::project(cfg, cwd);
+        let child = self.origin.is_child() || self.key.contains("/agent:");
+        let origin = events::Origin::record(&self.mark, child, project, observed_ms);
+        events::finish(store, bin, state, &self.key, action, cfg, origin)
     }
     fn checkpoint(&self, s: &mut Value) {
         // A restart re-reads only the incomplete suffix, never a delivered record.
@@ -551,7 +559,7 @@ fn supervise(
                     s["__watch_offsets__"][&h.mark] = json!({"dev":h.dev,"ino":h.ino,"cold_end":h.tail.offset(),"updated_ts_ms":now()});
                     store.save(STATE, &s)?;
                     h.checkpoint(&mut s);
-                    h.publish(store, bin, &mut s, a, &cfg)?;
+                    h.publish(store, bin, &mut s, a, &cfg, now())?;
                 } else {
                     store.save(STATE, &s)?;
                 }
@@ -602,6 +610,9 @@ fn supervise(
                         claude || h.origin.accepts(&v, integrations::subagents(&cfg, "codex"));
                     if accepted {
                         let action = if claude {
+                            if let Some(path) = integrations::rules::cwd(&v) {
+                                h.claude_cwd = Some(path.into());
+                            }
                             claude_events::action(&v, &cfg)
                         } else {
                             action(&v, &cfg)
@@ -623,10 +634,11 @@ fn supervise(
             };
             // Config may have changed between directory refreshes. Fence admission
             // against a mute or a delayed write from before reactivation.
+            let observed_ms = now();
             let live_cfg = store.config()?;
             let source = if claude { "claude" } else { "codex" };
             let child = h.origin.is_child() || h.key.contains("/agent:");
-            let since = integrations::active_since(&live_cfg, source, child);
+            let since = integrations::transcript_since(&live_cfg, source, child, observed_ms);
             if !integrations::enabled(&live_cfg, source)
                 || child && !integrations::subagents(&live_cfg, source)
                 || since > 0
@@ -659,7 +671,7 @@ fn supervise(
             }
             h.checkpoint(&mut s);
             h.dirty = false;
-            if h.publish(store, bin, &mut s, a, &live_cfg)? {
+            if h.publish(store, bin, &mut s, a, &live_cfg, observed_ms)? {
                 if let Some(input) = input {
                     outstanding.insert(input, now());
                 }
@@ -906,15 +918,7 @@ mod tests {
                 .unwrap();
             let mut next = original.clone();
             h.checkpoint(&mut next);
-            events::admit_record(
-                &st,
-                home.path(),
-                &mut next,
-                &h.key,
-                a.unwrap(),
-                &cfg,
-                &h.mark,
-            )
+            h.publish(&st, home.path(), &mut next, a.unwrap(), &cfg, now())
         };
         // A failed queue publication must not commit the offset or the debounce.
         fs::create_dir(st.hooks.join(QUEUE)).unwrap();

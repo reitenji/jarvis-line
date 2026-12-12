@@ -318,6 +318,27 @@ fn publish(app: &Path, dest: &Path) -> io::Result<()> {
     Ok(())
 }
 
+// A successful spawn does not guarantee that the platform loader or GPUI
+// initialized. Keep the original staged through the first seconds of startup.
+// MSI has its own transaction and runs outside this path.
+fn launch_desktop(cmd: &mut Command) -> io::Result<()> {
+    let mut child = cmd.spawn()?;
+    for _ in 0..15 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return Err(io::Error::other(format!(
+                    "The new app exited during startup ({status})."
+                )));
+            }
+            Ok(None) => {}
+            // An unknown process state cannot safely be treated as a dead app.
+            Err(_) => return Ok(()),
+        }
+    }
+    Ok(())
+}
+
 fn activate(
     mut staging: tempfile::TempDir,
     app: &Path,
@@ -384,10 +405,7 @@ fn install_package(
         extract(path, &app)?;
         pause()?;
         activate(staging, &app, &dest, || {
-            Command::new(dest.join("JarvisLine.exe"))
-                .current_dir(&dest)
-                .spawn()
-                .map(|_| ())
+            launch_desktop(Command::new(dest.join("JarvisLine.exe")).current_dir(&dest))
         })?;
     }
     Ok(json!({"started":true}))
@@ -467,10 +485,7 @@ fn install_package(
     pause()?;
     activate(staging, &app, old, || {
         // Launch Services would re-activate the still-running old instance.
-        Command::new(old.join("Contents/MacOS/JarvisLine"))
-            .current_dir(parent)
-            .spawn()
-            .map(|_| ())
+        launch_desktop(Command::new(old.join("Contents/MacOS/JarvisLine")).current_dir(parent))
     })?;
     Ok(json!({"started":true}))
 }
@@ -479,6 +494,18 @@ fn install_package(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn early_exit_is_a_failed_launch_even_when_the_loader_succeeds() {
+        let mut cmd = Command::new(env::current_exe().unwrap());
+        cmd.arg("--list")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000);
+        let err = launch_desktop(&mut cmd).unwrap_err();
+        assert!(err.to_string().contains("exited during startup"));
+    }
 
     #[test]
     fn failed_launch_rolls_back_and_allows_retry() {

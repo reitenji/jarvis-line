@@ -14,12 +14,30 @@ fn packaged_runtime_reports_desktop_state() {
         assert!(report["runtime_version"].is_string());
         assert!(report["current"]["line_language"].is_string());
         assert!(report["current"]["volume_percent"].is_number());
+        for key in crate::desktop_settings::defaults()
+            .as_object()
+            .unwrap()
+            .keys()
+        {
+            assert!(
+                crate::desktop_settings::valid(key, &report["current"][key]),
+                "Invalid {key}"
+            );
+        }
         assert!(report["status"]["queue_jobs"].is_number());
         assert!(
             report["backend_options"]
                 .as_array()
                 .is_some_and(|arr| { arr.iter().any(|item| item["id"] == "piper") })
         );
+    }
+    let outputs = cli.execute(Action::Devices).expect("read playback devices");
+    for device in outputs["devices"].as_array().expect("device catalog") {
+        assert!(device["name"].is_string());
+        assert!(crate::desktop_settings::valid(
+            "output_device",
+            &device["id"]
+        ));
     }
     let voices = cli
         .execute(Action::VoiceOptions)
@@ -260,7 +278,9 @@ fn mac_config_and_windows_inspect_share_controls() {
         "cleanup_enabled":true,"cleanup_interval_hours":168}),
     )
     .unwrap();
-    assert_eq!(view["current"], draft());
+    let mut expected = draft();
+    crate::desktop_settings::populate(&mut expected, &json!({}));
+    assert_eq!(view["current"], expected);
     let off = json!({"quiet_hours":null});
     assert_eq!(make_plan(&off, true).unwrap()["quiet_hours"], "");
     assert_eq!(patch(&off).unwrap(), off);

@@ -20,6 +20,10 @@ Click the waveform to check the queue, test your voice or stop listening. Right-
 
 **Speech** sets the global speech mode, volume of the completion chime, quiet hours and attention alerts. Under **Integrations**, each assistant has its own speech mode and **Include subagents** switch. Both switches start off. Use **Voice → Voice options** for the system voice, local downloads and fallback playback. [All desktop controls](../../desktop/README.md#everyday-controls)
 
+### 1.3.0 preview
+
+Use **Command + Option + J** to stop speaking while the manager is running. The menu bar panel can pause speech for 15, 30 or 60 minutes. Choose an output device under **Voice** and follow the system appearance under **Advanced**. [See preview controls and limits](../../desktop/README.md#version-130-preview)
+
 ## When nothing speaks
 
 - If the voice test is silent, check the output device and volume, then try the system voice.

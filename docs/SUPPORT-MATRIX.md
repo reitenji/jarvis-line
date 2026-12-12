@@ -14,6 +14,8 @@ Jarvis Line v1.2.0 ships a shared Rust and GPUI desktop for Windows x64 and Appl
 
 ## Desktop controls
 
+The table covers the stable v1.2.0 desktop. The [v1.3.0 preview](../apps/desktop/README.md#version-130-preview) adds project rules, assistant voices, timed pauses, output routing, appearance preferences and portable settings. Full-screen detection uses window geometry and can also trigger for video or presentations. Linux has no desktop device picker or automatic full-screen detection.
+
 Both desktop apps share [the same settings window](../apps/desktop/README.md). Left-click the tray or menu bar icon to check the queue and listening status. Right-click for shortcuts.
 
 | Page | Available controls |

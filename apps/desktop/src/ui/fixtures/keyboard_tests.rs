@@ -43,6 +43,44 @@ fn picker(cx: &mut TestAppContext, win: WindowHandle<Desktop>) {
 }
 
 #[test]
+fn playback_picker_saves_an_endpoint_id_and_restores_the_selection_after_reordering() {
+    let (mut cx, win) = open(Page::Voice);
+    let select = |cx: &mut TestAppContext, reverse: bool| {
+        win.update(cx, |v, w, cx| {
+            let mut outputs = vec![
+                json!({"id":"","name":"System default"}),
+                json!({"id":"usb-1","name":"USB"}),
+                json!({"id":"usb-2","name":"USB (2)"}),
+            ];
+            if reverse {
+                outputs.swap(1, 2);
+            }
+            v.handle(
+                Intent::ShowOptions(Form::Settings, "output_device", "Output device", outputs),
+                w,
+                cx,
+            );
+        })
+        .unwrap();
+        draw(cx, win);
+    };
+    select(&mut cx, false);
+    press(&mut cx, win, "down");
+    press(&mut cx, win, "enter");
+    let current = |cx: &TestAppContext| {
+        win.read_with(cx, |v, _| v.prefs.values["output_device"].clone())
+            .unwrap()
+    };
+    assert_eq!(current(&cx), "usb-1");
+    select(&mut cx, true);
+    press(&mut cx, win, "enter");
+    assert_eq!(current(&cx), "usb-1");
+    win.update(&mut cx, |v, w, cx| v.handle(Intent::Revert, w, cx))
+        .unwrap();
+    assert_eq!(current(&cx), "");
+}
+
+#[test]
 fn setup_requires_fresh_consent_when_switching_assistants() {
     let (mut cx, win) = open(Page::Review);
     win.update(&mut cx, |v, w, cx| {

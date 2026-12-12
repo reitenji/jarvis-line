@@ -197,27 +197,8 @@ pub(super) fn cancelled(queue: &Value, job: &Value, now: i64) -> bool {
     timestamp(&queue["attention_cancellations"][key]).is_ok_and(|ts| ts >= now - STALE_MS)
 }
 
-pub(super) fn policy_for_job(cfg: &Value, job: &Value) -> Result<(), &'static str> {
-    use jarvis_line_native::integrations;
-    let key = field(job, "session_key");
-    let phase = field(job, "phase");
-    if let Some(src) = integrations::source_of_key(key) {
-        let child = job["subagent"] == true || key.contains("/agent:");
-        if !integrations::enabled(cfg, src) || (child && !integrations::subagents(cfg, src)) {
-            return Err("speak_mode");
-        }
-        // A mute and unmute may both occur while this job waits or renders.
-        let since = integrations::active_since(cfg, src, child);
-        if since > 0 && timestamp(&job["enqueued_ts_ms"]).unwrap_or(0) < since {
-            return Err("expired");
-        }
-        policy_mode(cfg, phase, integrations::speech_mode(cfg, src))
-    } else {
-        policy(cfg, phase)
-    }
-}
-pub(super) fn policy(cfg: &Value, phase: &str) -> Result<(), &'static str> {
-    policy_mode(cfg, phase, field(cfg, "speak_mode"))
+pub(super) fn policy_for_job(cfg: &Value, job: &Value, now: i64) -> Result<(), &'static str> {
+    jarvis_line_native::integrations::rules::check(cfg, job, now)
 }
 
 #[test]
@@ -236,78 +217,10 @@ fn reactivation_drops_prior_jobs_only_for_the_affected_sessions() {
             let job =
                 json!({"session_key":key,"phase":"final","subagent":child,"enqueued_ts_ms":ts});
             assert_eq!(
-                policy_for_job(&cfg, &job).is_ok(),
+                policy_for_job(&cfg, &job, ts).is_ok(),
                 ts >= cutoff,
                 "{key} at {ts}"
             );
         }
     }
-}
-fn policy_mode(cfg: &Value, phase: &str, mode: &str) -> Result<(), &'static str> {
-    if cfg["speech_enabled"] == false {
-        return Err("speech_disabled");
-    }
-    let p = priority(phase);
-    if p == 2 && cfg["attention_enabled"] != true {
-        return Err("attention_disabled");
-    }
-    let mode = mode.trim().to_ascii_lowercase();
-    let allowed = match mode.as_str() {
-        "off" | "silent" | "disabled" => false,
-        _ if p == 2 => true,
-        "both" | "commentary_and_final" | "all" => true,
-        "commentary_only" | "commentary" => p != 1,
-        _ => p == 1,
-    };
-    if !allowed {
-        return Err("speak_mode");
-    }
-    // SAFETY: localtime_r writes the caller's tm; read only on success.
-    let tm = unsafe {
-        let t = libc::time(std::ptr::null_mut());
-        let mut tm = std::mem::MaybeUninit::<libc::tm>::uninit();
-        #[cfg(unix)]
-        let failed = libc::localtime_r(&t, tm.as_mut_ptr()).is_null();
-        #[cfg(windows)]
-        let failed = libc::localtime_s(tm.as_mut_ptr(), &t) != 0;
-        if failed {
-            return Err("local_time_unavailable");
-        }
-        tm.assume_init()
-    };
-    let day = (tm.tm_wday + 6) % 7;
-    let named = [
-        "monday",
-        "tuesday",
-        "wednesday",
-        "thursday",
-        "friday",
-        "saturday",
-        "sunday",
-    ][day as usize];
-    let quiet = |s: &str| s.trim().eq_ignore_ascii_case(named) || s.trim() == day.to_string();
-    if cfg["quiet_days"].as_array().is_some_and(|a| {
-        a.iter()
-            .any(|x| x.as_i64() == Some(day as i64) || x.as_str().is_some_and(quiet))
-    }) || field(cfg, "quiet_days").split(',').any(quiet)
-    {
-        return Err("quiet_day");
-    }
-    fn minutes(s: &str) -> Option<i64> {
-        let (h, m) = s.trim().split_once(':')?;
-        h.trim()
-            .parse::<i64>()
-            .ok()?
-            .checked_mul(60)?
-            .checked_add(m.trim().parse().ok()?)
-    }
-    if let Some((a, b)) = field(cfg, "quiet_hours").split_once('-') {
-        if let (Some(a), Some(b)) = (minutes(a), minutes(b)) {
-            let now = i64::from(tm.tm_hour * 60 + tm.tm_min);
-            if (a <= b && (a..b).contains(&now)) || (a > b && (now >= a || now < b)) {
-                return Err("quiet_hours");
-            }
-        }
-    }
-    Ok(())
 }

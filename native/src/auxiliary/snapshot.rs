@@ -24,7 +24,16 @@ fn deliveries() -> Result<Vec<Value>> {
         };
         if !matches!(
             e["event"].as_str(),
-            Some("received" | "queued" | "speaking" | "completed" | "failed" | "skipped")
+            Some(
+                "received"
+                    | "queued"
+                    | "speaking"
+                    | "completed"
+                    | "failed"
+                    | "skipped"
+                    | "expired"
+                    | "cancelled"
+            )
         ) {
             continue;
         }
@@ -34,6 +43,7 @@ fn deliveries() -> Result<Vec<Value>> {
             .or_insert_with(|| json!({"phase":"unknown","session_id":"","received_ts_ms":ts}));
         rec["updated_ts_ms"] = json!(ts);
         rec["state"] = e["event"].clone();
+        crate::delivery::copy_decision(&e, rec);
         for k in [
             "session_id",
             "phase",
@@ -47,7 +57,7 @@ fn deliveries() -> Result<Vec<Value>> {
             }
         }
         if rec["phase"] == "final_answer" {
-            rec["phase"] = json!("unknown");
+            rec["phase"] = json!("final");
         }
     }
     let mut items = Vec::new();

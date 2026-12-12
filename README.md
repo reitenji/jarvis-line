@@ -8,7 +8,9 @@
 
 **[Download for Windows x64](https://github.com/reitenji/jarvis-line/releases/download/v1.2.0/JarvisLine-Windows-x64-Setup.msi)** · [Portable ZIP](https://github.com/reitenji/jarvis-line/releases/download/v1.2.0/JarvisLine-windows-x86_64.zip) · **[Download for Mac](https://github.com/reitenji/jarvis-line/releases/download/v1.2.0/JarvisLine-macOS.dmg)** · [Linux CLI](#downloads-and-guides)
 
-<p align="center"><img src="docs/desktop-settings.png" width="824" alt="Jarvis Line settings on the shared Windows and Mac desktop"></p>
+<p align="center"><img src="docs/desktop-settings.png" width="824" alt="Jarvis Line 1.3.0 preview with Piper, the session watcher and background controls"></p>
+
+*Screenshots show the Windows 1.3.0 development build with sample data. The downloads above are the stable 1.2.0 release.*
 
 ## Choose what you hear
 
@@ -17,7 +19,13 @@
 - **Keep speech local.** Use an installed system voice immediately, or download English Piper or Kokoro after reviewing the model license. These voices work offline without a Jarvis account or API key.
 - **Keep the window closed.** Click the waveform beside the Windows clock or in the Mac menu bar to see the queue, test the voice or stop listening. Right-click for the native shortcut menu.
 
-<p align="center"><img src="docs/windows-quick-panel.png" width="368" alt="Windows quick panel with voice, queue, listening and attention controls"></p>
+## Preview the next desktop
+
+Keep a game full screen and let only enabled attention alerts through. Pause speech for 15, 30 or 60 minutes from the tray. To cut off the current sentence and clear pending speech, press **Ctrl + Alt + J** on Windows or **Command + Option + J** on Mac.
+
+<p align="center"><img src="docs/desktop-voice-light.png" width="65%" alt="Choose a playback device and local Piper voices for Codex and Claude Code in the light theme"> <img src="docs/windows-quick-panel.png" width="31%" alt="Windows quick panel with voice, queue and timed pause controls"></p>
+
+Give Codex and Claude Code distinct Piper voices, route playback to a headset and set a quieter volume for a project. If a line is missing, **Reliability** shows the assistant, speech rule and outcome. [Explore the 1.3.0 controls](apps/desktop/README.md#version-130-preview).
 
 ## Hear your first update
 

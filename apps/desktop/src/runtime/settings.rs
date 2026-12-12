@@ -21,6 +21,9 @@ const EXTRAS: [&str; 9] = [
 ];
 
 pub(super) fn normalize(report: &mut Value, cfg: &Value) -> Result<()> {
+    if report["current"].is_object() {
+        crate::desktop_settings::populate(&mut report["current"], cfg);
+    }
     let current = report["current"]
         .as_object_mut()
         .ok_or("Missing setup settings")?;
@@ -232,6 +235,7 @@ pub(super) fn patch(edit: &Value) -> Result<Value> {
             {
                 out[key] = value.clone()
             }
+            key if crate::desktop_settings::valid(key, value) => out[key] = value.clone(),
             _ => return Err(format!("Unsupported setting or invalid value for {key}.")),
         }
     }

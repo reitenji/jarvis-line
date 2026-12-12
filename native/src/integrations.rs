@@ -3,6 +3,8 @@
 use serde_json::{json, Value};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+pub mod rules;
 
 pub const SOURCES: [&str; 2] = ["codex", "claude"];
 
@@ -56,9 +58,16 @@ pub fn stamp_activation(previous: &Value, next: &mut Value, now_ms: i64) {
     }
 }
 pub fn active_since(cfg: &Value, source: &str, child: bool) -> i64 {
+    transcript_since(cfg, source, child, i64::MAX)
+}
+
+/// While snoozed, route fresh records through admission for the muted trace.
+/// Once the timer ends, reject late writes dating from the silent interval.
+pub fn transcript_since(cfg: &Value, source: &str, child: bool, observed_ms: i64) -> i64 {
     let start = setting(cfg, source, "enabled_since_ms")
         .as_i64()
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .max(rules::resume_at(cfg, observed_ms));
     if child {
         start.max(
             setting(cfg, source, "subagents_since_ms")
@@ -120,6 +129,7 @@ pub struct CodexOrigin {
     child_id: Option<String>,
     history: bool,
     live_boundary: bool,
+    cwd: Option<PathBuf>,
 }
 
 impl CodexOrigin {
@@ -128,12 +138,17 @@ impl CodexOrigin {
         if record["type"] == "session_meta" {
             if !self.classified {
                 self.classified = true;
+                self.cwd = rules::cwd(p).map(Path::to_owned);
                 if codex_child_source(&p["source"]) {
                     self.child_id = Some(p["id"].as_str().unwrap_or("").to_owned());
                 }
             } else if !self.live_boundary && self.child_id.is_some() {
                 // A second header is copied history until a child-specific live marker.
                 self.history = true;
+            }
+        } else if record["type"] == "turn_context" && !self.history {
+            if let Some(path) = rules::cwd(p) {
+                self.cwd = Some(path.to_owned());
             }
         } else if record["type"] == "event_msg"
             && p["type"] == "thread_settings_applied"
@@ -155,7 +170,13 @@ impl CodexOrigin {
     pub fn is_child(&self) -> bool {
         self.child_id.is_some()
     }
+    pub fn cwd(&self) -> Option<&Path> {
+        self.cwd.as_deref()
+    }
     pub fn child_header(file: &mut File) -> io::Result<bool> {
+        Ok(Self::header(file)?.is_child())
+    }
+    pub fn header(file: &mut File) -> io::Result<Self> {
         let position = file.stream_position()?;
         file.rewind()?;
         let mut first = Vec::new();
@@ -167,14 +188,14 @@ impl CodexOrigin {
         if let Ok(v) = serde_json::from_slice(&first) {
             origin.observe(&v);
         }
-        Ok(origin.is_child())
+        Ok(origin)
     }
 
     /// Recover origin state before a resumed tail; preserve the tail's byte offset.
     pub fn from_file(file: &mut File) -> io::Result<Self> {
         let offset = file.stream_position()?;
         file.rewind()?;
-        let result = (|| {
+        let result: io::Result<Self> = (|| {
             let mut state = Self::default();
             let mut reader = BufReader::new((&mut *file).take(offset));
             let mut buf = Vec::new();
@@ -209,7 +230,15 @@ impl CodexOrigin {
             Ok(state)
         })();
         file.seek(SeekFrom::Start(offset))?;
-        result
+        let mut state = result?;
+        // Most sessions are long: recover the current turn from a bounded tail
+        // and otherwise retain the first session header's working directory.
+        if !state.history && offset > 0 {
+            if let Some(path) = rules::recent_cwd(file, false)? {
+                state.cwd = Some(path);
+            }
+        }
+        Ok(state)
     }
 }
 

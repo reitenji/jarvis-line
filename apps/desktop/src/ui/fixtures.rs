@@ -6,6 +6,129 @@ use serde_json::json;
 #[cfg(test)]
 mod keyboard_tests;
 
+#[test]
+fn theme_previews_are_local_and_revert_to_saved_colors() {
+    use gpui::TestAppContext;
+    let mut cx = TestAppContext::single();
+    let dark = |quick| {
+        let mut view = fixture(Page::Advanced, quick);
+        view.info["current"]["desktop_theme"] = "dark".into();
+        view.prefs.refresh(&view.info["current"]);
+        view
+    };
+    let settings = cx.open_window(size(px(640.), px(440.)), |_, _| dark(false));
+    let tray = cx.open_window(size(px(302.), px(390.)), |_, _| dark(true));
+    let render = |cx: &mut TestAppContext, win: gpui::WindowHandle<Desktop>| {
+        cx.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
+            .unwrap();
+        win.read_with(cx, |view, _| view.palette).unwrap()
+    };
+    let initial = render(&mut cx, settings);
+    settings
+        .update(&mut cx, |view, _, cx| {
+            view.select(super::Form::Settings, "desktop_theme", "light".into());
+            cx.notify();
+        })
+        .unwrap();
+    assert_ne!(render(&mut cx, settings), initial);
+    assert_eq!(render(&mut cx, tray), initial);
+    settings
+        .update(&mut cx, |view, w, cx| {
+            view.handle(super::Intent::Revert, w, cx)
+        })
+        .unwrap();
+    assert_eq!(render(&mut cx, settings), initial);
+}
+
+#[cfg(all(test, debug_assertions))]
+#[test]
+fn waveform_moves_only_during_visible_playback() {
+    use gpui::{TestAppContext, VisualTestContext, WindowVisibility};
+    use std::time::Duration;
+    let mut cx = TestAppContext::single();
+    let win = cx.open_window(size(px(824.), px(696.)), |_, _| {
+        fixture(Page::General, false)
+    });
+    let mut visual = VisualTestContext::from_window(win.into(), &cx);
+    let mut heights = |cx: &mut TestAppContext| {
+        cx.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
+            .unwrap();
+        ["brand-wave", "summary-wave"].map(|id| visual.debug_bounds(id).unwrap().size.height)
+    };
+    let idle = heights(&mut cx);
+    win.update(&mut cx, |view, _, cx| view.set_speaking(true, cx))
+        .unwrap();
+    let start = heights(&mut cx);
+    cx.executor().advance_clock(Duration::from_millis(175));
+    let next = heights(&mut cx);
+    assert_ne!(start[0], next[0]);
+    assert_ne!(start[1], next[1]);
+    cx.simulate_window_visibility_change(win.into(), WindowVisibility::Hidden);
+    assert_eq!(heights(&mut cx), idle);
+    cx.simulate_window_visibility_change(win.into(), WindowVisibility::Visible);
+    assert_ne!(heights(&mut cx), idle);
+    win.update(&mut cx, |view, _, cx| view.set_speaking(false, cx))
+        .unwrap();
+    assert_eq!(heights(&mut cx), idle);
+}
+
+#[cfg(all(test, debug_assertions))]
+#[test]
+fn tray_themes_fit_with_alerts_and_playback_controls() {
+    use gpui::{TestAppContext, VisualTestContext};
+    for (width, height) in [(302., 390.), (368., 454.)] {
+        for theme in ["light", "dark"] {
+            for speaking in [true, false] {
+                let mut cx = TestAppContext::single();
+                let win = cx.open_window(size(px(width), px(height)), move |_, _| {
+                    let mut view = fixture(Page::General, true);
+                    view.info["current"]["desktop_theme"] = theme.into();
+                    view.info["current"]["speak_mode"] = "commentary_and_final".into();
+                    view.info["status"]["speaking"] = speaking.into();
+                    if !speaking {
+                        view.info["current"]["snooze_until_ms"] =
+                            (crate::runtime::millis() + 1_800_000).into();
+                    }
+                    view.prefs.refresh(&view.info["current"]);
+                    view.message(
+                        "Unable to start the voice worker. Try again from Settings.",
+                        true,
+                    );
+                    view
+                });
+                cx.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
+                    .unwrap();
+                let mut visual = VisualTestContext::from_window(win.into(), &cx);
+                let mut previous = px(0.);
+                for name in [
+                    "snooze-controls",
+                    "quick-notice",
+                    "playback-controls",
+                    "tray-actions",
+                ] {
+                    let bounds = visual.debug_bounds(name).expect("visible controls");
+                    assert!(
+                        bounds.top() >= previous
+                            && bounds.bottom() <= px(height)
+                            && bounds.left() >= px(0.)
+                            && bounds.right() <= px(width),
+                        "{theme} {width} {name} {bounds:?} after {previous:?}"
+                    );
+                    previous = bounds.bottom();
+                }
+                win.read_with(&cx, |view, _| {
+                    assert_eq!(
+                        view.palette,
+                        super::theme::Palette::resolve(Some(theme), Default::default())
+                    );
+                    assert!(!view.prefs.dirty());
+                })
+                .unwrap();
+            }
+        }
+    }
+}
+
 fn fixture(page: Page, quick: bool) -> Desktop {
     let mut app = Desktop {
         page,
@@ -15,12 +138,18 @@ fn fixture(page: Page, quick: bool) -> Desktop {
             "runtime_version":env!("CARGO_PKG_VERSION"),"config_exists":true,
             "backend_options":[{"id":"system","available":true},{"id":"piper","ready":true,"available":true},{"id":"kokoro","requires_install":true}],
             "current":{"tts":"piper","speech_enabled":true,"attention_enabled":true,"volume_percent":70,"chime_volume_percent":50,"speak_mode":"final_only","line_language":"English","final_chime_enabled":true,"quiet_hours":"","max_queue_size":8,"max_spoken_chars":240,
+              "desktop_theme":"system","game_mode":"off","repeat_window_seconds":0,"snooze_until_ms":0,
+              "output_device":"","codex_piper_model":"","claude_piper_model":"","project_rules":[],
               "maintenance":{"update_check_enabled":true,"cleanup_enabled":true,"update_check_interval_hours":24,"cleanup_interval_hours":24}},
             "ui_options":{"line_language":["English","Turkish"],"quiet_hours":[null,"22:00-08:00"],"max_spoken_chars":[120,240,300],"max_queue_size":[4,8,16],"update_check_interval_hours":[6,24],"cleanup_interval_hours":[24,168]},
-            "status":{"watcher":{"ok":true},"audio_worker":{"idle_ok":true},"queue_jobs":0,"codex_hook_installed":true}
+            "status":{"watcher":{"ok":true},"audio_worker":{"idle_ok":true},"queue_jobs":0,"codex_hook_installed":true,"speaking":false}
         }),
+        devices: json!([{"id":"fixture-speaker","name":"Speakers"}]),
         release: json!({"latest":env!("CARGO_PKG_VERSION"),"available":false}),
-        diagnostic: json!({"health":"Healthy","deliveries":[{"phase":"Final","state":"Completed","backend":"Piper"}]}),
+        diagnostic: json!({"health":"Healthy","deliveries":[
+            {"phase":"final","source":"codex","state":"Completed","backend":"Piper","reason":"allowed","setting":"final_only"},
+            {"phase":"commentary","source":"codex","state":"Skipped","reason":"speak_mode","setting":"final_only"}
+        ]}),
         ..Default::default()
     };
     app.prefs.refresh(&app.info["current"]);
@@ -33,8 +162,14 @@ fn fixture(page: Page, quick: bool) -> Desktop {
 }
 
 pub fn render() {
-    let compact = std::env::args_os().skip(3).any(|arg| arg == "--compact");
-    let claude = std::env::args_os().skip(3).any(|arg| arg == "--claude");
+    let flag = |name: &str| std::env::args_os().skip(3).any(|arg| arg == name);
+    let compact = flag("--compact");
+    let end = flag("--end");
+    let claude = flag("--claude");
+    let theme = if flag("--light") { "light" } else { "dark" };
+    let speaking = flag("--speaking");
+    let snoozed = flag("--snoozed");
+    let error = flag("--error");
     let output = std::path::PathBuf::from(
         std::env::args_os()
             .nth(2)
@@ -85,6 +220,21 @@ pub fn render() {
                             move |_, cx| {
                                 cx.new(|_| {
                                     let mut view = fixture(page, quick);
+                                    view.info["current"]["desktop_theme"] = theme.into();
+                                    view.info["status"]["speaking"] = speaking.into();
+                                    if snoozed {
+                                        view.info["current"]["snooze_until_ms"] = (crate::runtime::millis() + 900_000).into();
+                                    }
+                                    if end {
+                                        let path = if cfg!(windows) { r"C:\Projects\Sample app" } else { "/Projects/Sample app" };
+                                        view.info["current"]["project_rules"] = json!([
+                                            {"path":path,"mode":"commentary_and_final"}
+                                        ]);
+                                    }
+                                    view.prefs.refresh(&view.info["current"]);
+                                    if quick && error {
+                                        view.message("Unable to start the voice worker. Try again from Settings.", true);
+                                    }
                                     if claude {
                                         view.setup["agent_target"] = "claude".into();
                                         view.setup["install_claude_hook"] = true.into();
@@ -109,6 +259,10 @@ pub fn render() {
                     cx.update(|cx| {
                         cx.update_window(window.into(), |_, window, cx| {
                             window.draw(cx).clear(cx);
+                            if end && !quick {
+                                window.dispatch_keystroke(gpui::Keystroke::parse("end").unwrap(), cx);
+                                window.draw(cx).clear(cx);
+                            }
                             let frame = window.render_to_image().expect("Render offscreen");
                             frame
                                 .save(output.join(format!("{name}.png")))

@@ -513,6 +513,13 @@ fn runtime_process() {
         return;
     };
     let args: Vec<String> = serde_json::from_str(&words).unwrap();
+    if args[0] == "slow-sink" {
+        let root = profile_home().unwrap();
+        fs::write(root.join("started"), b"").unwrap();
+        std::thread::sleep(Duration::from_secs(10));
+        fs::write(root.join("finished"), b"").unwrap();
+        return;
+    }
     if args[0] == "sink" || args[0] == "failing-sink" {
         use io::Write;
         fs::OpenOptions::new()
@@ -978,4 +985,200 @@ fn crashed_watcher_recovers_without_losing_or_replaying_a_record() {
             "{scenario}"
         );
     }
+}
+
+fn wait_until_ready(condition: impl Fn() -> bool) {
+    let limit = Instant::now() + Duration::from_secs(12);
+    while !condition() {
+        assert!(Instant::now() < limit, "runtime event did not arrive");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn decisions(root: &Path) -> Vec<Value> {
+    fs::read_to_string(root.join(".codex/hooks/jarvis_line_trace.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+#[test]
+fn delivery_rules_follow_each_transcript_record_and_redact_project_paths() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let _stop = StopOnDrop(fixture_command(root, &["stop"]));
+    let private = root.join("private-folder");
+    let mut cfg = silent_config();
+    cfg["integration_claude_enabled"] = true.into();
+    cfg["project_rules"] = json!([{"path":private,"mode":"off"}]);
+    fs::write(root.join("config"), cfg.to_string()).unwrap();
+    let sessions = root.join(".codex/sessions");
+    let project = root.join(".claude/projects/example");
+    fs::create_dir_all(&sessions).unwrap();
+    fs::create_dir_all(&project).unwrap();
+    let codex = sessions.join("rollout-00000000-0000-4000-8000-000000000001.jsonl");
+    let claude = project.join("example.jsonl");
+    let header = json!({"type":"session_meta","payload":{"cwd":private.join("nested")}});
+    fs::write(&codex, format!("{header}\n")).unwrap();
+    fs::write(&claude, "").unwrap();
+    captured(root, &["start"]);
+    let hooks = root.join(".codex/hooks");
+    wait_until_ready(|| {
+        fs::read_to_string(hooks.join("jarvis_line_watcher.log"))
+            .unwrap_or_default()
+            .matches("watch-add ")
+            .count()
+            == 2
+    });
+    use io::Write;
+    let mut out = fs::OpenOptions::new().append(true).open(codex).unwrap();
+    let reply = |s: &str| json!({"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","text":format!("Jarvis line: {s}")}});
+    let context = json!({"type":"turn_context","payload":{"cwd":root}});
+    writeln!(
+        out,
+        "{}\n{context}\n{}",
+        reply("private-codex"),
+        reply("accepted")
+    )
+    .unwrap();
+    let record = json!({"type":"assistant","cwd":private,"message":{"role":"assistant","stop_reason":"end_turn",
+        "content":[{"type":"text","text":"Jarvis line: private-claude"}]}});
+    fs::write(claude, format!("{record}\n")).unwrap();
+    wait_until_ready(|| {
+        let events = decisions(root);
+        events.iter().any(|v| v["event"] == "completed")
+            && events.iter().filter(|v| v["event"] == "skipped").count() == 2
+    });
+    assert_eq!(fs::read_to_string(root.join("sink")).unwrap(), "accepted\n");
+    // A legacy hook without cwd must not bypass the rule from its transcript.
+    claude_event(
+        root,
+        "Stop",
+        json!({"session_id":"example","hook_event_name":"Stop",
+        "last_assistant_message":"Jarvis line: private-claude"}),
+    );
+    let events = decisions(root);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|v| v["event"] == "skipped" && v["source"] == "claude")
+            .count(),
+        2
+    );
+    for src in ["codex", "claude"] {
+        assert!(events.iter().any(|v| v["source"] == src
+            && v["event"] == "skipped"
+            && v["reason"] == "speak_mode"
+            && v["message_id"].is_string()
+            && v["setting"] == "off"
+            && v["phase"] == "final"
+            && v["rule"] == "project"));
+    }
+    assert!(!json!(events).to_string().contains("private-"));
+    assert!(!fs::read_to_string(hooks.join(".jarvis_line_state.json"))
+        .unwrap()
+        .contains("accepted"));
+    for name in [
+        "jarvis_line_audio_queue.json",
+        ".jarvis_line_state.json",
+        "jarvis_line_latest_messages.json",
+    ] {
+        assert!(!fs::read_to_string(hooks.join(name))
+            .unwrap()
+            .contains("private-folder"));
+    }
+}
+
+#[test]
+fn delivery_rules_interrupt_a_running_job_and_discard_older_queued_jobs() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let _stop = StopOnDrop(fixture_command(root, &["stop"]));
+    let mut cfg = silent_config();
+    cfg["command_env"]["JL_WINDOWS_TEST_ARGS"] = json!(["slow-sink"]).to_string().into();
+    fs::write(root.join("config"), cfg.to_string()).unwrap();
+    let emit = |id: &str| {
+        captured(
+            root,
+            &[
+                "emit",
+                "--source",
+                "codex",
+                "--session",
+                id,
+                "--phase",
+                "final",
+                "--line",
+                "test",
+            ],
+        )
+    };
+    emit("active");
+    let marker = root.join(".codex/hooks/.jarvis-speaking");
+    wait_until_ready(|| root.join("started").exists() && marker.exists());
+    emit("queued");
+    cfg = silent_config();
+    cfg["silence_before_ms"] = json!(std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis());
+    let mut f = tempfile::NamedTempFile::new_in(root).unwrap();
+    serde_json::to_writer(&mut f, &cfg).unwrap();
+    f.persist(root.join("config")).unwrap();
+    wait_until_ready(|| {
+        decisions(root)
+            .iter()
+            .filter(|v| v["reason"] == "stopped")
+            .count()
+            == 2
+    });
+    assert!(!marker.exists());
+    assert!(!root.join("finished").exists());
+    assert!(!root.join("sink").exists());
+    emit("fresh");
+    wait_until_ready(|| root.join("sink").is_file());
+}
+
+#[test]
+fn delivery_rules_debounce_successes_across_phases_but_isolate_sessions() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let _stop = StopOnDrop(fixture_command(root, &["stop"]));
+    let mut cfg = silent_config();
+    cfg["repeat_window_seconds"] = 60.into();
+    cfg["dedupe_window_seconds"] = 0.into();
+    fs::write(root.join("config"), cfg.to_string()).unwrap();
+    let emit = |id: &str, phase: &str| {
+        captured(
+            root,
+            &[
+                "emit",
+                "--source",
+                "codex",
+                "--session",
+                id,
+                "--phase",
+                phase,
+                "--line",
+                "same line",
+            ],
+        )
+    };
+    emit("one", "commentary");
+    wait_until_ready(|| decisions(root).iter().any(|v| v["event"] == "completed"));
+    emit("one", "final");
+    wait_until_ready(|| decisions(root).iter().any(|v| v["reason"] == "repeat"));
+    emit("two", "final");
+    wait_until_ready(|| {
+        decisions(root)
+            .iter()
+            .filter(|v| v["event"] == "completed")
+            .count()
+            == 2
+    });
+    assert_eq!(
+        fs::read_to_string(root.join("sink")).unwrap(),
+        "same line\nsame line\n"
+    );
 }

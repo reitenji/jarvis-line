@@ -30,8 +30,8 @@ if ($IsMacOS) {
     $flags += @('--features', 'gpui_platform/runtime_shaders')
 }
 cargo test @flags
-# Exercise GPUI keyboard delivery on a test platform, with no packaged CLI or user profile.
-cargo test @flags --features visual-tests --bin JarvisLine -- keyboard_tests
+# Test GPUI keyboard delivery and themes without opening the packaged app.
+cargo test @flags --features visual-tests --bin JarvisLine -- ui::fixtures
 cargo build @flags --bins
 
 $metadata = cargo metadata --format-version 1 --locked --no-deps --manifest-path $desktop | ConvertFrom-Json

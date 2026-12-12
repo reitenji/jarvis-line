@@ -14,20 +14,29 @@ use std::{
 
 pub(super) enum Source {
     Codex(CodexOrigin),
-    Claude { child: bool },
+    Claude { child: bool, cwd: Option<PathBuf> },
 }
 
 impl Source {
     pub(super) fn is_child(&self) -> bool {
         match self {
             Self::Codex(origin) => origin.is_child(),
-            Self::Claude { child } => *child,
+            Self::Claude { child, .. } => *child,
         }
     }
 
+    pub(super) fn project(&self, cfg: &Value) -> Option<String> {
+        let cwd = match self {
+            Self::Codex(origin) => origin.cwd(),
+            Self::Claude { cwd, .. } => cwd.as_deref(),
+        };
+        integrations::rules::project(cfg, cwd)
+    }
+
     pub(super) fn resume(&mut self, file: &mut File) -> io::Result<()> {
-        if let Self::Codex(origin) = self {
-            *origin = CodexOrigin::from_file(file)?;
+        match self {
+            Self::Codex(origin) => *origin = CodexOrigin::from_file(file)?,
+            Self::Claude { cwd, .. } => *cwd = integrations::rules::recent_cwd(file, true)?,
         }
         Ok(())
     }
@@ -83,16 +92,19 @@ impl Source {
                 }
                 "codex"
             }
-            Self::Claude { child } => {
+            Self::Claude { child, cwd } => {
                 if *child && !integrations::subagents(cfg, "claude") {
                     return None;
+                }
+                if let Some(path) = integrations::rules::cwd(record) {
+                    *cwd = Some(path.to_owned());
                 }
                 "claude"
             }
         };
         // A delayed write to an already open file can predate reactivation.
         // Only live records without a timestamp may rely on their arrival time.
-        let since = integrations::active_since(cfg, source, self.is_child());
+        let since = integrations::transcript_since(cfg, source, self.is_child(), now());
         if !integrations::enabled(cfg, source)
             || ((backfill && since > 0 || !record["timestamp"].is_null())
                 && !fresh(record, since.max(now() - 90_000)))
@@ -161,7 +173,7 @@ pub(super) fn transcripts(
                     if child && !integrations::subagents(cfg, name) {
                         continue;
                     }
-                    (key, Source::Claude { child })
+                    (key, Source::Claude { child, cwd: None })
                 }
                 _ => (session_key(&path), Source::Codex(CodexOrigin::default())),
             };
@@ -200,7 +212,15 @@ pub(super) fn hook(bin: &Path, driver: Driver, event: &str, input: impl Read) ->
     if let Some(action) = claude_events::hook_action(&payload, event, &cfg) {
         let _lock = st.lock()?;
         let mut state = st.state()?;
-        events::admit(&st, bin, &mut state, &key, action, &cfg)?;
+        events::finish(
+            &st,
+            bin,
+            &mut state,
+            &key,
+            action,
+            &cfg,
+            events::Origin::claude_hook(&st, &key, &cfg, &payload),
+        )?;
     }
     if matches!(event, "SessionStart" | "Stop") {
         super::launch(&st, bin, false)?;
@@ -239,7 +259,10 @@ mod tests {
             &json!({}),
             true,
             "claude:alpha".into(),
-            Source::Claude { child: false },
+            Source::Claude {
+                child: false,
+                cwd: None,
+            },
         )
         .unwrap();
         writeln!(f, "{}", record("live")).unwrap();

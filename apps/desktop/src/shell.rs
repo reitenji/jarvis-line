@@ -14,6 +14,7 @@ use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
 
+mod hotkey;
 mod placement;
 #[cfg(windows)]
 #[path = "shell/windows.rs"]
@@ -23,6 +24,8 @@ mod platform;
 mod platform;
 
 enum Request {
+    Playback(Option<u32>),
+    ShortcutBusy,
     Toggle(tray_icon::Rect),
     Settings(SettingsSource),
     Listen,
@@ -87,7 +90,7 @@ pub fn run() {
     });
     app.run(move |cx| {
         let mut tray_error = None;
-        let tray = match Tray::new(tx) {
+        let tray = match Tray::new(tx.clone()) {
             Ok(tray) => Some(tray),
             Err(error) => {
                 eprintln!("Could not create the Jarvis Line tray icon: {error}");
@@ -118,6 +121,12 @@ pub fn run() {
             panel_opening: false,
             blurred: None,
         });
+        if !std::env::args_os().any(|arg| arg == "--runtime") {
+            #[cfg(windows)]
+            hotkey::install(tx);
+            #[cfg(target_os = "macos")]
+            hotkey::install(tx, cx);
+        }
         cx.on_window_closed(|cx, id| {
             let shell = cx.global_mut::<Shell>();
             if shell.panel.is_some_and(|w| w.window_id() == id) {
@@ -142,6 +151,21 @@ pub fn run() {
         cx.spawn(async move |cx| {
             while let Ok(request) = rx.recv().await {
                 cx.update(|cx| match request {
+                    Request::Playback(minutes) => {
+                        let desktop = cx.global::<Shell>().desktop.clone();
+                        desktop.update(cx, |app, cx| app.interrupt(minutes, cx));
+                    }
+                    Request::ShortcutBusy => {
+                        let desktop = cx.global::<Shell>().desktop.clone();
+                        desktop.update(cx, |app, cx| {
+                            app.shortcut_busy = true;
+                            app.message(
+                                "Shortcut unavailable. Use Stop speaking in the tray menu.",
+                                true,
+                            );
+                            cx.notify();
+                        });
+                    }
                     Request::Toggle(rect) => toggle(rect, cx),
                     Request::Settings(source) => cx.defer(move |cx| show_settings(source, cx)),
                     Request::Test => dispatch(Action::TestVoice, cx),
@@ -171,8 +195,61 @@ pub fn refresh_tray(cx: &mut App) {
     dispatch(Action::Inspect, cx);
 }
 
+pub fn sync_panel(data: &serde_json::Value, cx: &mut App) {
+    if let Some(handle) = cx
+        .try_global::<Shell>()
+        .and_then(|s| s.panel)
+        .and_then(|p| p.downcast::<Desktop>())
+    {
+        let _ = handle.update(cx, |view, _, cx| view.sync_snapshot(data.clone(), cx));
+    }
+}
+
+fn marker_active(path: &std::path::Path) -> bool {
+    path.symlink_metadata().is_ok_and(|m| {
+        m.is_file()
+            && m.len() == 4
+            && m.modified()
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age < Duration::from_secs(90))
+    })
+}
+
 fn schedule_refresh(cx: &App) {
+    // The audio worker owns this short-lived marker. Never start a CLI process
+    // to animate the waveform. No filesystem polling while both views are closed.
+    if let Some(marker) = std::env::home_dir().map(|p| p.join(".codex/hooks/.jarvis-speaking")) {
+        cx.spawn(async move |cx| {
+            loop {
+                let open = cx.update(|cx| {
+                    let s = cx.global::<Shell>();
+                    s.panel.is_some() || s.settings.is_some()
+                });
+                if open {
+                    let path = marker.clone();
+                    let active = cx
+                        .background_spawn(async move { marker_active(&path) })
+                        .await;
+                    cx.update(|cx| {
+                        let s = cx.global::<Shell>();
+                        let desktop = s.desktop.clone();
+                        let panel = s.panel.and_then(|w| w.downcast::<Desktop>());
+                        desktop.update(cx, |view, cx| view.set_speaking(active, cx));
+                        if let Some(panel) = panel {
+                            let _ = panel.update(cx, |view, _, cx| view.set_speaking(active, cx));
+                        }
+                    });
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(if open { 160 } else { 1000 }))
+                    .await;
+            }
+        })
+        .detach();
+    }
     cx.spawn(async |cx| {
+        let mut last = Instant::now();
         loop {
             cx.background_executor()
                 .timer(Duration::from_secs(10))
@@ -180,15 +257,13 @@ fn schedule_refresh(cx: &App) {
             cx.update(|cx| {
                 // The main desktop exists before the first window is opened.
                 // Keep its native menu in sync even with --tray or all windows closed.
-                refresh_tray(cx);
-                if let Some(handle) = cx.global::<Shell>().panel
-                    && let Some(window) = handle.downcast::<Desktop>()
+                let s = cx.global::<Shell>();
+                if s.settings.is_some()
+                    || s.panel.is_some()
+                    || last.elapsed() >= Duration::from_secs(60)
                 {
-                    let _ = window.update(cx, |view, window, cx| {
-                        if window.is_visible() {
-                            view.dispatch(Action::Inspect, cx);
-                        }
-                    });
+                    last = Instant::now();
+                    refresh_tray(cx);
                 }
             });
         }
@@ -442,6 +517,12 @@ impl Tray {
             &settings,
             &PredefinedMenuItem::separator(),
             &listen,
+            &MenuItem::with_id("silence", "Stop speaking", true, None),
+            &MenuItem::with_id("snooze15", "Pause for 15 minutes", true, None),
+            &MenuItem::with_id("snooze30", "Pause for 30 minutes", true, None),
+            &MenuItem::with_id("snooze60", "Pause for 1 hour", true, None),
+            &MenuItem::with_id("resume", "Resume speech", true, None),
+            &PredefinedMenuItem::separator(),
             &MenuItem::with_id("test", "Test voice", true, None),
             &PredefinedMenuItem::separator(),
             &MenuItem::with_id("quit", "Quit manager", true, None),
@@ -461,6 +542,11 @@ impl Tray {
             let request = match event.id.0.as_str() {
                 "settings" => Request::Settings(SettingsSource::Tray),
                 "listen" => Request::Listen,
+                "silence" => Request::Playback(None),
+                "snooze15" => Request::Playback(Some(15)),
+                "snooze30" => Request::Playback(Some(30)),
+                "snooze60" => Request::Playback(Some(60)),
+                "resume" => Request::Playback(Some(0)),
                 "test" => Request::Test,
                 "quit" => Request::Quit,
                 _ => return,
@@ -510,6 +596,18 @@ fn waveform() -> Result<Icon, tray_icon::BadIcon> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn waveform_only_detects_a_fresh_worker_marker() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join(".jarvis-speaking");
+        assert!(!super::marker_active(&p));
+        std::fs::write(&p, b"JL1\n").unwrap();
+        assert!(super::marker_active(&p));
+        let file = std::fs::File::options().write(true).open(&p).unwrap();
+        file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(120))
+            .unwrap();
+        assert!(!super::marker_active(&p));
+    }
     use super::*;
 
     #[test]

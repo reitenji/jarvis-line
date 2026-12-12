@@ -1,4 +1,5 @@
 use super::*;
+use jarvis_line_native::audio_output;
 type Guard<'a> = dyn Fn() -> io::Result<()> + 'a;
 
 #[derive(Debug)]
@@ -98,10 +99,21 @@ fn custom_command(cfg: &Value, key: &str, text: &str, path: &Path) -> io::Result
     Ok(cmd)
 }
 fn child(
+    cmd: Command,
+    input: Option<&[u8]>,
+    timeout: Duration,
+    audible: bool,
+    g: &Guard,
+) -> SpeechResult {
+    child_io(cmd, input, timeout, audible, None, g)
+}
+
+fn child_io(
     mut cmd: Command,
     input: Option<&[u8]>,
     timeout: Duration,
     audible: bool,
+    capture: Option<&mut Vec<u8>>,
     g: &Guard,
 ) -> SpeechResult {
     #[cfg(windows)]
@@ -117,7 +129,11 @@ fn child(
         } else {
             Stdio::null()
         })
-        .stdout(Stdio::null())
+        .stdout(if capture.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stderr(Stdio::null())
         .spawn()?;
     #[cfg(windows)]
@@ -138,6 +154,10 @@ fn child(
         }
     };
     thread::scope(|scope| {
+        let reader = capture.map(|bytes| {
+            let stdout = proc.stdout.take().unwrap();
+            scope.spawn(move || stdout.take(MAX + 1).read_to_end(bytes))
+        });
         let writer = input.map(|s| {
             let mut stdin = proc.stdin.take().unwrap();
             scope.spawn(move || stdin.write_all(s))
@@ -171,6 +191,11 @@ fn child(
             w.join()
                 .unwrap_or_else(|_| Err(io::Error::other("input failed")))
                 .map_err(after_launch)?
+        }
+        if let Some(r) = reader {
+            r.join()
+                .unwrap_or_else(|_| Err(io::Error::other("output failed")))
+                .map_err(after_launch)?;
         }
         Ok(())
     })
@@ -232,6 +257,7 @@ fn child_job(child: &std::process::Child) -> io::Result<std::os::windows::io::Ow
     }
 }
 pub(super) fn speak(cfg: &Value, text: &str, g: &Guard) -> io::Result<()> {
+    audio_output::available(cfg).map_err(io::Error::other)?;
     let tts = cfg["tts"]
         .as_str()
         .unwrap_or("system")
@@ -252,8 +278,14 @@ pub(super) fn speak(cfg: &Value, text: &str, g: &Guard) -> io::Result<()> {
 }
 fn speak_with(backend: &str, cfg: &Value, text: &str, g: &Guard) -> SpeechResult {
     g().map_err(SpeechError::Terminal)?;
+    let device = selected_output(cfg)?;
     match backend {
         "command" => {
+            if !device.is_empty() && (cfg["command_mode"] != "file" || !cfg["player"].is_null()) {
+                return Err(SpeechError::Terminal(invalid(
+                    "external_player_output_unsupported",
+                )));
+            }
             if cfg["command_mode"] == "file" {
                 let wav = tempfile::Builder::new()
                     .suffix(".wav")
@@ -270,7 +302,7 @@ fn speak_with(backend: &str, cfg: &Value, text: &str, g: &Guard) -> SpeechResult
                 if cfg["player"].is_null() {
                     let mut bytes = Vec::new();
                     read_file(&wav)?.take(MAX + 1).read_to_end(&mut bytes)?;
-                    play_bytes(&bytes, g)
+                    play_bytes(cfg, &bytes, g)
                 } else {
                     child(
                         custom_command(cfg, "player", text, &wav)?,
@@ -303,7 +335,7 @@ fn speak_with(backend: &str, cfg: &Value, text: &str, g: &Guard) -> SpeechResult
             selected["tts"] = backend.into();
             let wav = jarvis_line_native::voices::synthesize_wav(&selected, text)
                 .map_err(|_| io::Error::other("offline synthesis failed"))?;
-            play_bytes(&wav, g)
+            play_bytes(cfg, &wav, g)
         }
         _ => Err(invalid("unsupported Windows speech provider").into()),
     }
@@ -313,6 +345,7 @@ pub(super) fn chime(cfg: &Value, g: &Guard) -> io::Result<()> {
     if vol == 0. {
         return Ok(());
     }
+    audio_output::available(cfg).map_err(io::Error::other)?;
     let mut bytes = vec![0; 44 + 8640 * 2];
     let len = unsafe {
         jarvis_line_native::chime::jarvis_line_chime_wav(vol, bytes.as_mut_ptr(), bytes.len())
@@ -320,19 +353,26 @@ pub(super) fn chime(cfg: &Value, g: &Guard) -> io::Result<()> {
     if len == 0 {
         return Err(invalid("could not render chime"));
     }
-    play_bytes(&bytes[..len], g).map_err(Into::into)
+    play_bytes(cfg, &bytes[..len], g).map_err(Into::into)
 }
-fn play_bytes(bytes: &[u8], g: &Guard) -> SpeechResult {
+fn selected_output(cfg: &Value) -> Result<&str, SpeechError> {
+    audio_output::selected(cfg).map_err(|e| SpeechError::Terminal(invalid(e)))
+}
+fn native_player(cfg: &Value) -> Result<Command, SpeechError> {
     let mut cmd = Command::new(std::env::current_exe()?);
-    cmd.args(["native-play", "--stdin"]);
-    pipe_wav(cmd, bytes, g)
+    cmd.args(["native-play", "--stdin"])
+        .env("JL_OUTPUT_DEVICE", selected_output(cfg)?);
+    Ok(cmd)
+}
+fn play_bytes(cfg: &Value, bytes: &[u8], g: &Guard) -> SpeechResult {
+    pipe_wav(native_player(cfg)?, bytes, g)
 }
 fn pipe_wav(cmd: Command, bytes: &[u8], g: &Guard) -> SpeechResult {
     g().map_err(SpeechError::Terminal)?;
     validate_wav(bytes)?;
     child(cmd, Some(bytes), Duration::from_secs(65), true, g)
 }
-fn validate_wav(bytes: &[u8]) -> io::Result<()> {
+fn validate_wav(bytes: &[u8]) -> io::Result<(hound::WavSpec, usize)> {
     if !(44..=16 * 1024 * 1024).contains(&bytes.len())
         || &bytes[..4] != b"RIFF"
         || &bytes[8..12] != b"WAVE"
@@ -356,7 +396,7 @@ fn validate_wav(bytes: &[u8]) -> io::Result<()> {
     if cursor.position() + n != bytes.len() as u64 {
         return Err(invalid("incomplete or trailing PCM data"));
     }
-    Ok(())
+    Ok((spec, cursor.position() as usize))
 }
 pub(super) fn native_play() -> io::Result<()> {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -372,9 +412,15 @@ pub(super) fn native_play() -> io::Result<()> {
     let bytes = rx
         .recv_timeout(Duration::from_secs(10))
         .map_err(|_| io::Error::new(ErrorKind::TimedOut, "incomplete WAV input"))??;
-    validate_wav(&bytes)?;
+    let (_spec, _offset) = validate_wav(&bytes)?;
     #[cfg(windows)]
     {
+        if let Some(id) = std::env::var_os("JL_OUTPUT_DEVICE").filter(|s| !s.is_empty()) {
+            let id = id
+                .to_str()
+                .ok_or_else(|| invalid("invalid output device"))?;
+            return audio_output::play_pcm(id, _spec, bytes, _offset);
+        }
         use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_MEMORY, SND_NODEFAULT, SND_SYNC};
         // Synchronous: bytes are valid until the driver finishes. Parent owns our
         // kill-on-close job and never retries an uncertain, failed or cancelled play.
@@ -415,21 +461,51 @@ fn system(cfg: &Value, text: &str, g: &Guard) -> SpeechResult {
         PathBuf::from(OsString::from_wide(&dir[..n]))
             .join(r"WindowsPowerShell\v1.0\powershell.exe"),
     );
-    const SCRIPT:&str=concat!("$ErrorActionPreference='Stop'; [Console]::InputEncoding=[Text.UTF8Encoding]::new($false); ",
-        "Add-Type -AssemblyName System.Speech; $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; try { ",
-        "$s.Volume=[int]$env:JL_VOLUME; $s.Rate=[int]$env:JL_RATE; if ($env:JL_VOICE) {$s.SelectVoice($env:JL_VOICE)}; ",
-        "$text=[Console]::In.ReadToEnd(); if ($text.Length -gt 0) {$s.SetOutputToDefaultAudioDevice(); $s.Speak($text)} } finally {$s.Dispose()}");
+    const SETUP: &str = concat!(
+        "$ErrorActionPreference='Stop'; [Console]::InputEncoding=[Text.UTF8Encoding]::new($false); ",
+        "Add-Type -AssemblyName System.Speech; ",
+        "$s=New-Object System.Speech.Synthesis.SpeechSynthesizer; try { ",
+        "$s.Volume=[int]$env:JL_VOLUME; $s.Rate=[int]$env:JL_RATE; ",
+        "if ($env:JL_VOICE) {$s.SelectVoice($env:JL_VOICE)}; ",
+        "$text=[Console]::In.ReadToEnd(); if ($text.Length -gt 0) {"
+    );
+    // With a pinned device, System.Speech only synthesizes. Its audio stays in
+    // memory and follows the same cancellable PCM path as Piper and the chime.
+    let pinned = !selected_output(cfg)?.is_empty();
+    let render = if pinned {
+        concat!(
+            "$m=[IO.MemoryStream]::new(); $s.SetOutputToWaveStream($m); ",
+            "$s.Speak($text); $s.SetOutputToNull(); $bytes=$m.ToArray(); ",
+            "[Console]::OpenStandardOutput().Write($bytes,0,$bytes.Length)"
+        )
+    } else {
+        "$s.SetOutputToDefaultAudioDevice(); $s.Speak($text)"
+    };
+    let script = [SETUP, render, "} } finally {$s.Dispose()}"].concat();
     cmd.args([
         "-NoLogo",
         "-NoProfile",
         "-NonInteractive",
         "-Command",
-        SCRIPT,
+        &script,
     ])
     .env("JL_VOLUME", ((vol * 100.) as u32).to_string())
     .env("JL_RATE", (rate as i32).to_string())
     .env("JL_VOICE", cfg["system_voice"].as_str().unwrap_or(""));
-    child(cmd, Some(text.as_bytes()), Duration::from_secs(60), true, g)
+    if pinned {
+        let mut wav = Vec::new();
+        child_io(
+            cmd,
+            Some(text.as_bytes()),
+            Duration::from_secs(60),
+            false,
+            Some(&mut wav),
+            g,
+        )?;
+        play_bytes(cfg, &wav, g)
+    } else {
+        child(cmd, Some(text.as_bytes()), Duration::from_secs(60), true, g)
+    }
 }
 #[cfg(not(windows))]
 fn system(_: &Value, _: &str, _: &Guard) -> SpeechResult {
@@ -470,6 +546,33 @@ pub(super) fn rss() -> u64 {
 mod tests {
     use super::*;
     #[test]
+    fn native_player_receives_only_the_saved_route_including_explicit_default() {
+        for device in ["", "{0.0.0.00000000}.{abc-123}"] {
+            let cmd = native_player(&json!({"output_device":device})).unwrap();
+            assert_eq!(
+                cmd.get_args().collect::<Vec<_>>(),
+                ["native-play", "--stdin"]
+            );
+            assert!(cmd
+                .get_envs()
+                .any(|(k, v)| k == "JL_OUTPUT_DEVICE" && v == Some(std::ffi::OsStr::new(device))));
+        }
+        assert!(native_player(&json!({"output_device":13})).is_err());
+    }
+    #[test]
+    fn pinned_output_cannot_launch_external_speakers_or_a_default_fallback() {
+        for cfg in [
+            json!({"tts":"command", "output_device":"headset"}),
+            json!({"tts":"command", "command_mode":"file","player":["invalid"],"output_device":"headset"}),
+            json!({"tts":"command","output_device":false}),
+        ] {
+            assert!(matches!(
+                speak_with("command", &cfg, "sample", &|| Ok(())),
+                Err(SpeechError::Terminal(_))
+            ));
+        }
+    }
+    #[test]
     fn capture_wav_fixture() {
         let Some(path) = std::env::var_os("JL_CAPTURE_TEST_WAVE") else {
             return;
@@ -480,7 +583,13 @@ mod tests {
         let mut b = Vec::new();
         io::stdin().lock().read_to_end(&mut b).unwrap();
         validate_wav(&b).unwrap();
+        if std::env::var_os("JL_CAPTURE_ECHO").is_some() {
+            io::stdout().lock().write_all(&b).unwrap();
+        }
         fs::write(path, b).unwrap();
+        if std::env::var_os("JL_CAPTURE_PLAYING").is_some() {
+            thread::sleep(Duration::from_secs(10));
+        }
     }
     #[test]
     fn bounded_pcm_transport_is_literal_and_cancellable() {
@@ -522,5 +631,38 @@ mod tests {
         )
         .is_err());
         assert!(start.elapsed() < Duration::from_secs(3) && !sink.exists());
+
+        // Simulate the System.Speech child, including binary stdout exceeding
+        // pipe capacity. The test runner also writes its own text to stdout.
+        let mut synth = command();
+        synth.env("JL_CAPTURE_ECHO", "1");
+        let mut captured = Vec::new();
+        child_io(
+            synth,
+            Some(&wav),
+            Duration::from_secs(3),
+            false,
+            Some(&mut captured),
+            &|| Ok(()),
+        )
+        .unwrap();
+        let at = captured.windows(4).position(|s| s == b"RIFF").unwrap();
+        assert_eq!(&captured[at..at + wav.len()], wav);
+        fs::remove_file(&sink).unwrap();
+
+        // Cancellation also terminates a player after the complete WAV has
+        // reached the sink, without sending it to another player.
+        let mut active = command();
+        active.env("JL_CAPTURE_PLAYING", "1");
+        let start = Instant::now();
+        let interrupted = pipe_wav(active, &wav, &|| {
+            if sink.exists() {
+                Err(io::Error::other("cancelled"))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(matches!(interrupted,Err(SpeechError::Terminal(e)) if e.to_string()=="cancelled"));
+        assert!(start.elapsed() < Duration::from_secs(3));
     }
 }

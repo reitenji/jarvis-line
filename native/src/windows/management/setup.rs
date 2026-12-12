@@ -86,6 +86,8 @@ fn inspection(
         "volume_percent": volume_percent(&cfg["volume"]).or_else(|| volume_percent(&defaults["volume"])),
         "final_chime_enabled": cfg["final_chime_enabled"] != false,
     });
+    let mut current = current;
+    crate::desktop_settings::populate(&mut current, &cfg);
     let mut report = json!({
         "version": 1, "current": current, "language": lang,
         "speech_enabled": cfg["speech_enabled"] != false,

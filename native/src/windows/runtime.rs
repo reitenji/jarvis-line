@@ -17,6 +17,7 @@ mod resident;
 #[path = "../watch/retention.rs"]
 mod retention;
 use integration::Source;
+use integrations::rules;
 use jarvis_line_native::integrations;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -267,12 +268,7 @@ fn trace_event(hooks: &Path, event: &str, job: Option<&Value>, mut meta: Value) 
         meta["event"] = event.into();
         meta["ts_ms"] = now().into();
         if let Some(j) = job {
-            for k in ["message_id", "phase", "attention_type"] {
-                if let Some(v) = j[k].as_str() {
-                    meta[k] = v.chars().take(128).collect::<String>().into()
-                }
-            }
-            meta["session_id"] = digest(&[jobs::field(j, "session_key")], 12).into();
+            rules::trace_identity(&mut meta, j);
         }
         let _ = append_log(&hooks.join("jarvis_line_trace.jsonl"), &format!("{meta}\n"));
     }
@@ -628,6 +624,7 @@ fn timestamp_cutoff_preserves_rfc3339_precision() {
     assert!(!check("2026-01-01T00:00Z", 0));
 }
 
+type ObservedAction = (u64, events::Action, Option<String>);
 struct Session {
     file: File,
     key: String,
@@ -692,7 +689,7 @@ impl Session {
     fn checkpoint_at(&self, s: &mut Value, offset: u64, discard: bool) {
         s["__watch_offsets__"][&self.mark] = json!({"dev":self.ids.0,"ino":self.ids.1,"offset":offset,"discard":discard,"updated_ts_ms":now()});
     }
-    fn poll(&mut self, cfg: &Value) -> io::Result<Option<Vec<(u64, events::Action)>>> {
+    fn poll(&mut self, cfg: &Value) -> io::Result<Option<Vec<ObservedAction>>> {
         let mut chunk = [0u8; 16384];
         let n = self.file.read(&mut chunk)?;
         if n == 0 {
@@ -713,7 +710,7 @@ impl Session {
                     if let Ok(v) = serde_json::from_slice::<Value>(&self.pending) {
                         let backfill = self.offset - (self.pending.len() as u64) < self.initial_end;
                         if let Some(a) = self.source.action(&v, cfg, backfill) {
-                            actions.push((self.offset, a))
+                            actions.push((self.offset, a, self.source.project(cfg)))
                         }
                     }
                 }
@@ -803,6 +800,7 @@ fn supervise(
             if h.file.metadata()?.len() == h.offset {
                 continue;
             }
+            let observed_ms = now();
             let cfg = st.config()?;
             let Some(actions) = h.poll(&cfg)? else {
                 continue;
@@ -813,7 +811,7 @@ fn supervise(
             if !active(&s, WATCH, id) {
                 return Ok(());
             }
-            for (offset, a) in actions {
+            for (offset, a, project) in actions {
                 if let events::Action::Cancel(t) = &a {
                     if s["__watch_inputs__"][digest(&[&h.key, "input_required", t], 24)].is_null() {
                         continue;
@@ -821,12 +819,9 @@ fn supervise(
                 }
                 // Admission publishes the job and its recovery receipt together before saving this offset.
                 h.checkpoint_at(&mut s, offset, false);
-                let admit = if h.source.is_child() {
-                    events::admit_child_record
-                } else {
-                    events::admit_record
-                };
-                admit(st, bin, &mut s, &h.key, a, &cfg, &h.mark)?;
+                let origin =
+                    events::Origin::record(&h.mark, h.source.is_child(), project, observed_ms);
+                events::finish(st, bin, &mut s, &h.key, a, &cfg, origin)?;
             }
             h.checkpoint(&mut s);
             st.save(STATE, &s)?;
@@ -857,13 +852,16 @@ fn guard(
     preview_after_stop: Option<i64>,
 ) -> io::Result<Value> {
     let cfg = st.config()?;
-    jobs::policy_for_job(&cfg, j).map_err(io::Error::other)?;
+    jobs::policy_for_job(&cfg, j, now()).map_err(io::Error::other)?;
     let _l = st.lock()?;
     let s = st.state()?;
     if stop_blocks_playback(&s, preview_after_stop) || id.is_some_and(|id| !active(&s, AUDIO, id)) {
         return Err(io::Error::other("retired"));
     }
     if id.is_some() {
+        if rules::repeated(&s, &cfg, j, now()) {
+            return Err(io::Error::other("repeat"));
+        }
         let exp = jobs::timestamp(&j["expires_ts_ms"])?;
         if exp != 0 && exp <= now() || jobs::timestamp(&j["enqueued_ts_ms"])? < now() - 90_000 {
             return Err(io::Error::other("expired"));
@@ -898,14 +896,21 @@ fn play(st: &Store, id: Option<&str>, j: &Value, preview: Option<&Value>) -> io:
             r => break r?,
         }
     };
-    let cfg = check()?;
+    let mut cfg = check()?;
+    rules::apply_output(&mut cfg, j);
     let cfg = preview.unwrap_or(&cfg);
     let text = jobs::field(j, "jarvis_line");
     if text.trim().is_empty() || text.len() > 16384 || text.contains('\0') {
         return Err(invalid("invalid speech text"));
     }
+    let _speaking = rules::Speaking::start(&st.hooks);
     if id.is_some() {
-        trace_event(&st.hooks, "speaking", Some(j), json!({}));
+        let mut meta = rules::details(cfg, j, "allowed");
+        meta["queue_delay_ms"] = now()
+            .saturating_sub(jobs::timestamp(&j["enqueued_ts_ms"]).unwrap_or_default())
+            .max(0)
+            .into();
+        trace_event(&st.hooks, "speaking", Some(j), meta);
         if jobs::priority(jobs::field(j, "phase")) == 1 && cfg["final_chime_enabled"] != false {
             let _ = audio::chime(cfg, &|| {
                 if check()?["final_chime_enabled"] == false {
@@ -917,14 +922,26 @@ fn play(st: &Store, id: Option<&str>, j: &Value, preview: Option<&Value>) -> io:
         }
     }
     g()?;
-    audio::speak(cfg, text, &g)
+    audio::speak(cfg, text, &g)?;
+    if let Some(id) = id.filter(|_| cfg["repeat_window_seconds"].as_i64().unwrap_or(0) > 0) {
+        // A history write failure cannot retroactively fail an audible line.
+        let _ = (|| -> io::Result<()> {
+            let _lock = st.lock()?;
+            let mut state = st.state()?;
+            if active(&state, AUDIO, id) && rules::remember(&mut state, cfg, j, now()) {
+                st.save(STATE, &state)?;
+            }
+            Ok(())
+        })();
+    }
+    Ok(())
 }
 pub fn test_speech(cfg: &Value, text: &str) -> Result<(), String> {
     let st = Store::open(launcher).map_err(|e| e.to_string())?;
     play(
         &st,
         None,
-        &json!({"phase":"final","jarvis_line":text}),
+        &json!({"phase":"final","jarvis_line":text,"enqueued_ts_ms":now()}),
         Some(cfg),
     )
     .map_err(|e| e.to_string())
@@ -969,17 +986,19 @@ fn drain(st: &Store, id: &str) -> io::Result<()> {
         if let Some(j) = job {
             startup = false;
             let res = play(st, Some(id), &j, None);
-            let name = match res.as_ref().err().map(|e| e.to_string()).as_deref() {
-                None => "completed",
-                Some("cancelled") => "cancelled",
-                Some("expired") => "expired",
-                Some(
-                    "retired" | "speech_disabled" | "speak_mode" | "quiet_hours" | "quiet_day"
-                    | "attention_disabled",
-                ) => "skipped",
-                _ => "failed",
+            let error = res.err().map(|e| e.to_string());
+            let (name, meta) = match error.as_deref() {
+                None => ("completed", json!({})),
+                Some("cancelled") => ("cancelled", json!({"reason":"cancelled"})),
+                Some("expired") => ("expired", json!({"reason":"expired"})),
+                Some(reason) if rules::is_skip(reason) => (
+                    "skipped",
+                    rules::details(&st.config().unwrap_or_default(), &j, reason),
+                ),
+                // Never log device, process or filesystem errors containing private data.
+                _ => ("failed", json!({"reason":"playback_failed"})),
             };
-            trace_event(&st.hooks, name, Some(&j), json!({}));
+            trace_event(&st.hooks, name, Some(&j), meta);
             last = Instant::now();
             next = last;
         } else if over_rss || idle > 0. && last.elapsed().as_secs_f64() >= idle {

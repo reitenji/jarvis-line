@@ -6,7 +6,12 @@
 - Separate controls for Codex and opt-in Claude Code, including **Include subagents** for each. Subagent speech starts off. The main session can still announce its own result.
 - Desktop update checks with package verification and a confirmation step. [Upgrade guide](apps/desktop/README.md#updates)
 
-## In development
+## In development for v1.3.0
+
+- Full-screen focus, repeat filtering, per-project mode and volume, timed pauses and a global stop shortcut.
+- Per-assistant Piper models, application audio output, live playback animation and reasons for spoken or skipped lines.
+- System, light and dark themes plus portable settings import and export. [Preview controls](apps/desktop/README.md#version-130-preview)
+- Reduce background checks when the desktop is closed and limit the size of recent diagnostic reads.
 
 - [Keyboard navigation and compact panels](apps/desktop/README.md#keyboard-controls-in-development-builds) with automated GPUI input and layout tests.
 - Optional Claude Code setup with separate consent for account-wide hooks.
