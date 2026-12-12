@@ -84,6 +84,8 @@ Use Ctrl on Windows and Command on Mac. These shortcuts work inside Settings.
 
 ## Updates
 
+If you installed version 1.2.0 with Windows Setup, choose **Quit manager** from the tray and run the [1.3.0 MSI](https://github.com/reitenji/jarvis-line/releases/download/v1.3.0/JarvisLine-Windows-x64-Setup.msi) directly. Version 1.2.0 can select the portable ZIP for an installed copy. Version 1.3.0 corrects this for future updates.
+
 Choose **Updates → Check now** to check the stable GitHub release. The screen distinguishes the installed desktop, bundled speech runtime and public release. Automatic checks follow the interval you select. For a newer stable release, choose **Install update…**, review the target version and select **Download and install**.
 
 Jarvis checks the selected release, package name, size and SHA-256 digest from GitHub. If verification fails, leave the installed copy in place and check the [release assets](https://github.com/reitenji/jarvis-line/releases). After verification, listening pauses. Follow the steps for your package.
