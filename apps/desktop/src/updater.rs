@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     env, fs,
-    io::Read,
+    io::{self, Read},
     path::Path,
     process::{Command, Stdio},
 };
@@ -182,17 +182,52 @@ const MSI: &str = "JarvisLine-Windows-x64-Setup.msi";
 const ZIP: &str = "JarvisLine-windows-x86_64.zip";
 #[cfg(windows)]
 fn package() -> &'static str {
-    let installed = env::var_os("LOCALAPPDATA")
-        .map(|root| PathBuf::from(root).join("Programs/Jarvis Line/JarvisLine.exe"));
-    match (installed, env::current_exe()) {
-        (Some(a), Ok(b))
-            if a.to_string_lossy()
-                .eq_ignore_ascii_case(&b.to_string_lossy()) =>
-        {
-            MSI
-        }
+    match (env::var_os("LOCALAPPDATA"), env::current_exe()) {
+        (Some(root), Ok(exe)) => windows_package(Path::new(&root), &exe),
         _ => ZIP,
     }
+}
+
+#[cfg(windows)]
+fn windows_package(root: &Path, exe: &Path) -> &'static str {
+    // Compare path components. The joined suffix uses '/', while Windows
+    // normally returns '\' and can include a verbatim drive prefix.
+    fn normalized(path: &Path) -> Option<PathBuf> {
+        let text = path.to_str()?.to_ascii_lowercase();
+        if let Some(unc) = text.strip_prefix(r"\\?\unc\") {
+            return Some(PathBuf::from(format!(r"\\{unc}")));
+        }
+        Some(PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text)))
+    }
+    let installed = root.join("Programs/Jarvis Line/JarvisLine.exe");
+    if root.is_absolute()
+        && normalized(&installed)
+            .zip(normalized(exe))
+            .is_some_and(|(a, b)| a == b)
+    {
+        MSI
+    } else {
+        ZIP
+    }
+}
+
+fn validate_executables(root: &Path, required: &[&str]) -> Outcome<()> {
+    for file in required {
+        let usable = root.join(file).symlink_metadata().is_ok_and(|m| {
+            #[cfg(target_os = "macos")]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if m.permissions().mode() & 0o111 == 0 {
+                    return false;
+                }
+            }
+            m.is_file() && m.len() > 0
+        });
+        if !usable {
+            return Err(format!("The update is missing a usable {file}."));
+        }
+    }
+    Ok(())
 }
 
 pub fn instructions() -> &'static str {
@@ -230,7 +265,6 @@ fn portable_entry(name: &str) -> Outcome<PathBuf> {
 
 #[cfg(windows)]
 fn extract(path: &Path, root: &Path) -> Outcome<()> {
-    use std::io;
     let fail = |e: io::Error| e.to_string();
     let mut archive =
         zip::ZipArchive::new(fs::File::open(path).map_err(fail)?).map_err(|e| e.to_string())?;
@@ -253,12 +287,64 @@ fn extract(path: &Path, root: &Path) -> Outcome<()> {
             return Err("Unexpected ZIP entry size.".into());
         }
     }
-    for file in ["JarvisLine.exe", "bin/jarvis-line.exe"] {
-        if !root.join(file).is_file() {
-            return Err("Incomplete portable package.".into());
-        }
+    validate_executables(root, &["JarvisLine.exe", "bin/jarvis-line.exe"])
+}
+
+#[cfg(windows)]
+fn publish(app: &Path, dest: &Path) -> io::Result<()> {
+    // The portable installer always targets a fresh sibling directory.
+    fs::rename(app, dest)
+}
+
+#[cfg(target_os = "macos")]
+fn publish(app: &Path, dest: &Path) -> io::Result<()> {
+    use std::{
+        ffi::{CString, c_char, c_int, c_uint},
+        os::unix::ffi::OsStrExt,
+    };
+
+    unsafe extern "C" {
+        fn renamex_np(from: *const c_char, to: *const c_char, flags: c_uint) -> c_int;
+    }
+    const RENAME_SWAP: c_uint = 0x00000002;
+    let from = CString::new(app.as_os_str().as_bytes())?;
+    let to = CString::new(dest.as_os_str().as_bytes())?;
+    // Exchange both bundles atomically on the same volume. A crash between
+    // separate renames would leave the installed app path empty.
+    // SAFETY: Both NUL-terminated path buffers live for the entire call.
+    if unsafe { renamex_np(from.as_ptr(), to.as_ptr(), RENAME_SWAP) } != 0 {
+        return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+fn activate(
+    mut staging: tempfile::TempDir,
+    app: &Path,
+    dest: &Path,
+    launch: impl FnOnce() -> io::Result<()>,
+) -> Outcome<()> {
+    publish(app, dest).map_err(|e| format!("Could not put the update in place. {e}"))?;
+    // Until launch or rollback succeeds, staging can hold the original Mac app.
+    staging.disable_cleanup(cfg!(target_os = "macos"));
+    let result = launch();
+    if result.is_err()
+        && let Err(error) = publish(dest, app)
+    {
+        #[cfg(target_os = "macos")]
+        return Err(format!(
+            "Could not restore the previous app. It is preserved at {}. {error}",
+            app.display()
+        ));
+        #[cfg(windows)]
+        return Err(format!(
+            "Could not open the new copy. Move {} before retrying. {error}",
+            dest.display()
+        ));
+    }
+    staging.disable_cleanup(false);
+    result
+        .map_err(|e| format!("Could not open the update. The previous copy is still in place. {e}"))
 }
 
 #[cfg(windows)]
@@ -294,13 +380,15 @@ fn install_package(
             .prefix("JarvisUpdate-")
             .tempdir_in(parent)
             .map_err(|e| e.to_string())?;
-        extract(path, staging.path())?;
+        let app = staging.path().join("app");
+        extract(path, &app)?;
         pause()?;
-        fs::rename(staging.path(), &dest).map_err(|e| e.to_string())?;
-        Command::new(dest.join("JarvisLine.exe"))
-            .current_dir(dest)
-            .spawn()
-            .map_err(|e| e.to_string())?;
+        activate(staging, &app, &dest, || {
+            Command::new(dest.join("JarvisLine.exe"))
+                .current_dir(&dest)
+                .spawn()
+                .map(|_| ())
+        })?;
     }
     Ok(json!({"started":true}))
 }
@@ -336,7 +424,6 @@ fn install_package(
         .tempdir_in(parent)
         .map_err(|_| "Move Jarvis Line.app to a writable Applications folder first.")?;
     let app = staging.path().join("Jarvis Line.app");
-    let backup = staging.path().join("Previous.app");
     let mount = work.path().join("image");
     fs::create_dir(&mount).map_err(|e| e.to_string())?;
     run(Command::new("/usr/bin/hdiutil")
@@ -369,31 +456,22 @@ fn install_package(
     if !version.status.success() || String::from_utf8_lossy(&version.stdout).trim() != chosen {
         return Err("The app version does not match the release.".into());
     }
+    validate_executables(
+        &app,
+        &[
+            "Contents/MacOS/JarvisLine",
+            "Contents/Resources/runtime/bin/jarvis-line",
+            "Contents/Resources/runtime/bin/jarvis-play",
+        ],
+    )?;
     pause()?;
-    fs::rename(old, &backup).map_err(|e| e.to_string())?;
-    // Retain the backup if a rollback itself fails.
-    let stage = staging.keep();
-    let replace = fs::rename(&app, old)
-        .map_err(|e| e.to_string())
-        .and_then(|_| {
-            // Launch the verified executable directly. Launch Services would
-            // otherwise try to re-activate the still-running old instance.
-            let opened = Command::new(old.join("Contents/MacOS/JarvisLine"))
-                .current_dir(parent)
-                .spawn()
-                .map(|_| ())
-                .map_err(|e| e.to_string());
-            if opened.is_err() {
-                fs::rename(old, &app).map_err(|e| e.to_string())?;
-            }
-            opened
-        });
-    if replace.is_err() {
-        fs::rename(&backup, old)
-            .map_err(|_| format!("The previous app was preserved in {}.", stage.display()))?;
-    }
-    let _ = fs::remove_dir_all(&stage);
-    replace?;
+    activate(staging, &app, old, || {
+        // Launch Services would re-activate the still-running old instance.
+        Command::new(old.join("Contents/MacOS/JarvisLine"))
+            .current_dir(parent)
+            .spawn()
+            .map(|_| ())
+    })?;
     Ok(json!({"started":true}))
 }
 
@@ -401,6 +479,135 @@ fn install_package(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn failed_launch_rolls_back_and_allows_retry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("new version");
+        #[cfg(target_os = "macos")]
+        {
+            fs::create_dir(&dest).unwrap();
+            fs::write(dest.join("version"), "old").unwrap();
+        }
+        for fail in [true, false] {
+            let staging = tempfile::tempdir_in(tmp.path()).unwrap();
+            let app = staging.path().join("app");
+            fs::create_dir(&app).unwrap();
+            fs::write(app.join("version"), "new").unwrap();
+            let result = activate(staging, &app, &dest, || {
+                assert_eq!(fs::read_to_string(dest.join("version")).unwrap(), "new");
+                #[cfg(target_os = "macos")]
+                assert_eq!(fs::read_to_string(app.join("version")).unwrap(), "old");
+                if fail {
+                    Err(io::Error::other("launch failed"))
+                } else {
+                    Ok(())
+                }
+            });
+            assert_eq!(result.is_err(), fail);
+            assert!(!app.parent().unwrap().exists());
+            #[cfg(windows)]
+            assert_eq!(dest.exists(), !fail);
+            #[cfg(target_os = "macos")]
+            assert_eq!(
+                fs::read_to_string(dest.join("version")).unwrap(),
+                if fail { "old" } else { "new" }
+            );
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn failed_swap_back_preserves_previous_app() {
+        let tmp = tempfile::tempdir().unwrap();
+        let staging = tempfile::tempdir_in(tmp.path()).unwrap();
+        let app = staging.path().join("app");
+        let dest = tmp.path().join("installed");
+        fs::create_dir(&app).unwrap();
+        fs::create_dir(&dest).unwrap();
+        fs::write(dest.join("version"), "old").unwrap();
+        let error = activate(staging, &app, &dest, || {
+            fs::remove_dir(&dest)?;
+            Err(io::Error::other("launch failed"))
+        })
+        .unwrap_err();
+        assert!(error.contains(&app.display().to_string()));
+        assert_eq!(fs::read_to_string(app.join("version")).unwrap(), "old");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn never_replace_an_existing_portable_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let staging = tempfile::tempdir_in(tmp.path()).unwrap();
+        let app = staging.path().join("app");
+        let dest = tmp.path().join("existing");
+        fs::create_dir(&app).unwrap();
+        fs::create_dir(&dest).unwrap();
+        fs::write(dest.join("version"), "original").unwrap();
+        assert!(activate(staging, &app, &dest, || panic!("unexpected launch")).is_err());
+        assert_eq!(
+            fs::read_to_string(dest.join("version")).unwrap(),
+            "original"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn select_msi_only_for_the_installer_location() {
+        assert_eq!(
+            windows_package(
+                Path::new(r"\\server\Profiles\Local"),
+                Path::new(r"\\?\UNC\server\Profiles\Local\Programs\Jarvis Line\JarvisLine.exe"),
+            ),
+            MSI
+        );
+        let local = Path::new(r"C:\Users\Test User\AppData\Local");
+        for path in [
+            r"C:\Users\Test User\AppData\Local\Programs\Jarvis Line\JarvisLine.exe",
+            r"c:\users\Test User\AppData\Local\PROGRAMS/Jarvis Line\jarvisline.EXE",
+            r"\\?\C:\Users\Test User\AppData\Local\Programs\Jarvis Line\JarvisLine.exe",
+        ] {
+            assert_eq!(windows_package(local, Path::new(path)), MSI, "{path}");
+        }
+        for path in [
+            r"C:\Users\Test User\AppData\Local\Programs\Jarvis Line Portable\JarvisLine.exe",
+            r"D:\Users\Test User\AppData\Local\Programs\Jarvis Line\JarvisLine.exe",
+            r"C:\Users\Test User\AppData\Local\Programs\Jarvis Line\Other.exe",
+        ] {
+            assert_eq!(windows_package(local, Path::new(path)), ZIP, "{path}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn portable_zip_requires_nonempty_runtime_and_keeps_hidden_files() {
+        use std::io::Write;
+        use zip::{ZipWriter, write::SimpleFileOptions};
+        for runtime in ["", "runtime"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let archive = tmp.path().join(ZIP);
+            let mut zip = ZipWriter::new(fs::File::create_new(&archive).unwrap());
+            let options = SimpleFileOptions::default();
+            zip.add_directory("JarvisLine-windows-x86_64/", options)
+                .unwrap();
+            let marker = ".jarvis-line-native-plugin-hook";
+            for (file, data) in [
+                ("JarvisLine.exe", "app"),
+                ("bin/jarvis-line.exe", runtime),
+                (marker, ""),
+            ] {
+                zip.start_file(format!("JarvisLine-windows-x86_64/{file}"), options)
+                    .unwrap();
+                zip.write_all(data.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+            let output = tmp.path().join("extract");
+            let result = extract(&archive, &output);
+            assert_eq!(result.is_ok(), !runtime.is_empty(), "{result:?}");
+            assert!(output.join(marker).is_file());
+        }
+    }
 
     #[test]
     fn only_new_stable_semver_versions_can_install() {
@@ -429,6 +636,12 @@ mod tests {
         let mut release =
             json!({"tag_name":"v100.0.0","draft":false,"prerelease":false,"assets":[asset]});
         assert_eq!(artifact(&release, tag, file), Ok((85, digest)));
+        let mut duplicate = release.clone();
+        duplicate["assets"]
+            .as_array_mut()
+            .unwrap()
+            .push(release["assets"][0].clone());
+        assert!(artifact(&duplicate, tag, file).is_err());
         assert!(artifact(&release, "100.0.1", file).is_err());
         for key in ["draft", "prerelease"] {
             release[key] = true.into();
