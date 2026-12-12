@@ -336,7 +336,9 @@ fn scheduled(jobs: &mut Vec<Value>, job: Value, limit: usize, ts: i64) -> io::Re
             expires: j["expires_ts_ms"].as_i64().unwrap_or(0),
             priority: priority(text(j, "phase")),
             same_session: (j["session_key"] == new["session_key"]) as u8,
-            same_message: (j["message_id"] == new["message_id"]) as u8,
+            // Match the worker's (session, message) identity even for reused IDs.
+            same_message: (j["session_key"] == new["session_key"]
+                && j["message_id"] == new["message_id"]) as u8,
             same_attention: (j["attention_type"] == new["attention_type"]) as u8,
         })
         .collect();
@@ -361,6 +363,30 @@ fn scheduled(jobs: &mut Vec<Value>, job: Value, limit: usize, ts: i64) -> io::Re
     *jobs = keep[..n as usize].iter().map(|&i| jobs[i].take()).collect();
     Ok(())
 }
+
+#[test]
+fn overlapping_finals_supersede_only_work_from_the_same_session() {
+    // Simulate adapter-local IDs. Hold the consumer while both assistants
+    // publish many turns using the same two session names.
+    let sessions = ["codex:alpha", "claude:alpha", "codex:beta", "claude:beta"];
+    let mut pending = Vec::new();
+    for turn in 0..24 {
+        let now = 1_000_000 + turn * 1000;
+        for phase in ["commentary", "final", "final"] {
+            for key in sessions {
+                let job = json!({"session_key":key,"message_id":format!("{phase}-{turn}"),
+                    "phase":phase,"enqueued_ts_ms":now});
+                scheduled(&mut pending, job, 8, now).unwrap();
+            }
+        }
+        assert_eq!(pending.len(), sessions.len(), "turn {turn}");
+        for (job, key) in pending.iter().zip(sessions) {
+            assert_eq!(job["session_key"], key);
+            assert_eq!(job["message_id"], format!("final-{turn}"));
+        }
+    }
+}
+
 // Published in the same atomic replacement as the job. The worker may drain the
 // queue before the watcher restarts, so the receipt must live outside "jobs".
 pub(super) fn recover_handoff(store: &Store, s: &mut Value) -> io::Result<()> {

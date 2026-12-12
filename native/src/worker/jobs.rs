@@ -143,6 +143,47 @@ pub(super) fn claim(
     Ok(winner)
 }
 
+#[test]
+fn overlapping_finals_drain_once_per_session_without_replaying_older_turns() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.json");
+    let temp = dir.path().join("queue.tmp");
+    let mut recent = Recent::new();
+    let mut queue = json!({"jobs":[]});
+    let sessions = ["codex:alpha", "claude:alpha", "codex:beta", "claude:beta"];
+    for turn in 0..24 {
+        let now = 1_000_000 + turn * 1000;
+        let jobs = queue["jobs"].as_array_mut().unwrap();
+        let mut expected = HashSet::new();
+        for key in sessions {
+            let job = |id: i64, line: &str, ts: i64| {
+                json!({"session_key":key,
+                "message_id":format!("final-{id}"), "phase":"final",
+                "jarvis_line":line,"enqueued_ts_ms":ts})
+            };
+            if turn > 0 {
+                // A late repeat has a new enqueue time and the original message ID.
+                jobs.push(job(turn - 1, "already delivered", now));
+            }
+            jobs.push(job(turn, "superseded", now));
+            jobs.push(job(turn, "current", now));
+            jobs.push(job(-1, "stale", now - STALE_MS - 1));
+            expected.insert(key);
+        }
+        save(&queue, &path, &temp).unwrap();
+        for _ in sessions {
+            let claimed = claim(&path, &temp, &mut recent, now).unwrap().unwrap();
+            assert!(expected.remove(field(&claimed, "session_key")), "{claimed}");
+            assert_eq!(claimed["message_id"], format!("final-{turn}"));
+            assert_eq!(claimed["jarvis_line"], "current");
+        }
+        assert!(claim(&path, &temp, &mut recent, now).unwrap().is_none());
+        queue = read_json(&path).unwrap().unwrap();
+        assert_eq!(queue["jobs"], json!([]));
+    }
+}
+
 pub(super) fn cancelled(queue: &Value, job: &Value, now: i64) -> bool {
     if priority(field(job, "phase")) != 2 {
         return false;
