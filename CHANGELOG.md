@@ -1,25 +1,27 @@
 # Changelog
 
-## Unreleased
+## 1.3.0 - 2026-12-12
 
-### 1.3.0 preview
+### Speech and focus
 
-- The settings window and quick panel use the original Jarvis Line bow tie artwork. The Windows notification area uses the same icon as the app. A moving waveform identifies active playback.
-- Delayed Codex and Claude Code hooks with old timestamps respect Stop and Snooze. A cancelled line no longer suppresses a fresh retry after Stop.
-- On Windows the watcher retries short file-sharing conflicts when saving its position and pending work.
-- The tray supports timed pauses and a global stop shortcut. Game mode can limit full-screen interruptions to enabled attention alerts.
-- Choose separate Piper models for Codex and Claude Code, route playback to a specific device and customize speech by project. Optional duplicate filtering applies within a session.
-- The desktop adds light, dark and system themes, live playback animation, explanations for skipped messages and portable settings with review before import.
-- Idle tray refresh runs once a minute. Open windows share a status snapshot and Windows reads at most 256 KiB of trace data for recent deliveries.
-- Portable Windows and Mac updates detect early process exits during launch and try to restore the previous version.
+- Pause all speech for 15, 30 or 60 minutes from the tray or menu bar. Stop current and pending speech with **Ctrl + Alt + J** on Windows or **Command + Option + J** on Mac.
+- Let only enabled attention alerts through during full-screen games and presentations. Set speech mode and volume by project folder, or filter repeated lines in a session.
+- Choose a playback device for Jarvis and separate local Piper models for Codex and Claude Code. Jarvis skips speech if the selected device disconnects.
+- Review recent deliveries in **Reliability** to see which assistant and rule triggered or suppressed a line.
 
-- Settings now accepts keyboard shortcuts before the first click. Tab brings controls into view and Escape cancels a pending choice. The quick panel keeps Settings and Quit accessible on shorter displays.
-- Setup Assistant can prepare Codex or Claude Code instructions. Hook registration stays optional. Connecting Claude Code requires a separate confirmation.
-- The quick panel uses the full tray icon position, including overflow icons and taskbars on another monitor. Opening a new Settings window from the tray uses that monitor.
-- The Windows updater recognizes the standard MSI installation across path formats and rejects empty portable executables. A launch failure rolls back the staged portable copy or tries to restore the previous Mac bundle.
-- Codex hooks preserve subagent identity through playback. Re-enabling speech filters older timestamped records and queued jobs for affected sessions.
-- The speech queue keeps replies from different sessions separate even when their message IDs match.
-- Windows reads settings and Codex hook files saved with a UTF-8 byte order mark. Migration backups preserve the original file bytes.
+### Desktop
+
+- Choose light, dark or system appearance. Settings and the quick panel display the original Jarvis Line icon. A moving waveform shows when audio is playing.
+- Import and export portable preferences from **Advanced**. Review changes before applying. Commands, devices, local paths and hook registrations stay on the original machine.
+- Use the keyboard from the first screen. Tab reveals focused controls and Escape cancels a choice. The compact panel fits short displays and follows the tray icon across monitors.
+- Prepare Codex or Claude Code instructions in Setup Assistant. Connecting Claude Code still requires separate confirmation.
+
+### Reliability
+
+- Preserve subagent identity, keep simultaneous sessions separate and ignore timestamped hooks from before a stop or pause. Cancelled lines no longer suppress a fresh retry after Stop.
+- Retry short Windows file conflicts when saving the queue or watcher position. Read older UTF-8 settings and hook files with a byte order mark while preserving the original backup.
+- Check for early launch failures during portable Windows and Mac updates and attempt rollback. Windows recognizes the standard MSI location across path formats.
+- Share status between open windows, check once a minute when the tray is idle and limit Windows recent-delivery reads to 256 KiB.
 
 ## 1.2.0 - 2026-12-12
 

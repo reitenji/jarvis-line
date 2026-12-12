@@ -169,7 +169,7 @@ Selected TTS: kokoro
 Next: Jarvis Line is healthy. Use `jarvis-line tts test` to test speech.
 ```
 
-## `audio devices` in the 1.3.0 preview
+## `audio devices`
 
 ```sh
 jarvis-line audio devices --json
@@ -277,8 +277,8 @@ jarvis-line update check
 ```
 
 ```text
-Current version: 1.2.0
-Latest version: 1.2.0
+Current version: 1.3.0
+Latest version: 1.3.0
 Jarvis Line is up to date.
 ```
 

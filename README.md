@@ -2,15 +2,13 @@
 
 # Jarvis Line
 
-**Hear when Codex or Claude Code finishes a task or needs your input.** Stay in your editor while Jarvis Line reads one short sentence. If two sessions finish together, you hear their updates one at a time.
+**Hear when Codex or Claude Code finishes a task or needs your input.** Jarvis Line reads a short update through your chosen speakers or headset. Give each assistant a different voice and hear simultaneous replies one at a time.
 
-> “The build passed. I need your approval to publish it.”
+> “The build passed. I’m ready to publish when you approve.”
 
-**[Download for Windows x64](https://github.com/reitenji/jarvis-line/releases/download/v1.2.0/JarvisLine-Windows-x64-Setup.msi)** · [Portable ZIP](https://github.com/reitenji/jarvis-line/releases/download/v1.2.0/JarvisLine-windows-x86_64.zip) · **[Download for Mac](https://github.com/reitenji/jarvis-line/releases/download/v1.2.0/JarvisLine-macOS.dmg)** · [Linux CLI](#downloads-and-guides)
+**[Download for Windows x64](https://github.com/reitenji/jarvis-line/releases/download/v1.3.0/JarvisLine-Windows-x64-Setup.msi)** · [Portable ZIP](https://github.com/reitenji/jarvis-line/releases/download/v1.3.0/JarvisLine-windows-x86_64.zip) · **[Download for Mac](https://github.com/reitenji/jarvis-line/releases/download/v1.3.0/JarvisLine-macOS.dmg)** · [Linux CLI](#downloads-and-guides)
 
-<p align="center"><img src="docs/desktop-settings.png" width="824" alt="Jarvis Line 1.3.0 preview with Piper, the session watcher and background controls"></p>
-
-*Screenshots show the Windows 1.3.0 development build with sample data. The downloads above are the stable 1.2.0 release.*
+<p align="center"><img src="docs/desktop-settings.png" width="824" alt="Jarvis Line 1.3.0 on Windows with English Piper, completion alerts and listening controls"></p>
 
 ## Choose what you hear
 
@@ -19,13 +17,22 @@
 - **Keep speech local.** Use an installed system voice immediately, or download English Piper or Kokoro after reviewing the model license. These voices work offline without a Jarvis account or API key.
 - **Keep the window closed.** Click the Jarvis Line icon beside the Windows clock or the waveform in the Mac menu bar to see the queue, test the voice or stop listening. Right-click for the native shortcut menu.
 
-## Preview the next desktop
+## Stay focused
 
-Keep a game full screen and let only enabled attention alerts through. Pause speech for 15, 30 or 60 minutes from the tray. To cut off the current sentence and clear pending speech, press **Ctrl + Alt + J** on Windows or **Command + Option + J** on Mac.
+In a full-screen game or presentation, **Game mode** lets only enabled attention alerts through. For a quiet break, pause speech for 15, 30 or 60 minutes. When the pause ends, Jarvis skips the messages that arrived while you were away.
+
+| Stop speech immediately | Shortcut |
+| --- | --- |
+| Windows | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>J</kbd> |
+| Mac | <kbd>⌘</kbd> + <kbd>Option</kbd> + <kbd>J</kbd> |
+
+The shortcut stops the current line and pending speech. Jarvis keeps listening for new updates.
 
 <p align="center"><img src="docs/desktop-voice-light.png" width="65%" alt="Choose a playback device and local Piper voices for Codex and Claude Code in the light theme"> <img src="docs/windows-quick-panel.png" width="31%" alt="Windows quick panel with voice, queue and timed pause controls"></p>
 
-Give Codex and Claude Code distinct Piper voices, route playback to a headset and set a quieter volume for a project. If a line is missing, **Reliability** shows the assistant, speech rule and outcome. [Explore the 1.3.0 controls](apps/desktop/README.md#version-130-preview).
+**Make a busy project quieter.** Choose its folder in **Speech → Projects**, lower the volume or limit updates to completions. Filter repeated lines within a session. Open **Reliability** to see which rule let a line through or kept it silent. [Explore speech and playback controls](apps/desktop/README.md#speech-and-playback).
+
+*Screenshots show the Windows app with sample settings. The same controls are available on Mac.*
 
 ## Hear your first update
 
@@ -43,19 +50,19 @@ To hear a delegated task finish, turn on **Include subagents** for that assistan
 
 ## Downloads and guides
 
-**[Jarvis Line v1.2.0](https://github.com/reitenji/jarvis-line/releases/tag/v1.2.0)** brings the same Rust and [GPUI](https://gpui.rs/) desktop to Windows and Mac. The interface is in English. Set the spoken language separately in **Speech** and choose a matching voice.
+**[Jarvis Line v1.3.0](https://github.com/reitenji/jarvis-line/releases/tag/v1.3.0)** uses Rust and [GPUI](https://gpui.rs/) on both Windows and Mac. The interface is in English. Set the spoken language separately in **Speech** and choose a matching voice.
 
 | Platform | Download | Guide |
 | --- | --- | --- |
-| Windows x64 | [Installer](https://github.com/reitenji/jarvis-line/releases/download/v1.2.0/JarvisLine-Windows-x64-Setup.msi) · [Portable ZIP](https://github.com/reitenji/jarvis-line/releases/download/v1.2.0/JarvisLine-windows-x86_64.zip) | [Install and use the tray](apps/windows/README.md) |
-| macOS on Apple silicon | [DMG](https://github.com/reitenji/jarvis-line/releases/download/v1.2.0/JarvisLine-macOS.dmg) | [Install, signing and upgrades](apps/macos/JarvisLine/README.md) |
-| Linux CLI preview | [x64](https://github.com/reitenji/jarvis-line/releases/download/v1.2.0/JarvisLine-linux-x86_64.tar.gz) · [ARM64](https://github.com/reitenji/jarvis-line/releases/download/v1.2.0/JarvisLine-linux-aarch64.tar.gz) | [Commands](docs/COMMANDS.md) · [Platform support](docs/SUPPORT-MATRIX.md#platforms) |
+| Windows x64 | [Installer](https://github.com/reitenji/jarvis-line/releases/download/v1.3.0/JarvisLine-Windows-x64-Setup.msi) · [Portable ZIP](https://github.com/reitenji/jarvis-line/releases/download/v1.3.0/JarvisLine-windows-x86_64.zip) | [Install and use the tray](apps/windows/README.md) |
+| macOS on Apple silicon | [DMG](https://github.com/reitenji/jarvis-line/releases/download/v1.3.0/JarvisLine-macOS.dmg) | [Install, signing and upgrades](apps/macos/JarvisLine/README.md) |
+| Linux CLI preview | [x64](https://github.com/reitenji/jarvis-line/releases/download/v1.3.0/JarvisLine-linux-x86_64.tar.gz) · [ARM64](https://github.com/reitenji/jarvis-line/releases/download/v1.3.0/JarvisLine-linux-aarch64.tar.gz) | [Commands](docs/COMMANDS.md) · [Platform support](docs/SUPPORT-MATRIX.md#platforms) |
 
-[SHA-256 checksums](https://github.com/reitenji/jarvis-line/releases/download/v1.2.0/SHA256SUMS) · [Release notes](CHANGELOG.md) · [Shared desktop guide](apps/desktop/README.md)
+[SHA-256 checksums](https://github.com/reitenji/jarvis-line/releases/download/v1.3.0/SHA256SUMS) · [Release notes](CHANGELOG.md) · [Shared desktop guide](apps/desktop/README.md)
 
 ## Upgrading
 
-From v1.2.0, open **Updates → Check now**. If a newer stable version is available, choose **Install update…** and confirm. Jarvis verifies the package against GitHub’s SHA-256 digest, then opens the Windows installer, launches a new portable copy or replaces and reopens the Mac app. Your settings and downloaded voices stay in place. Resume listening in the new version. [Upgrade steps for each package](apps/desktop/README.md#updates)
+On v1.2.0 or later, open **Updates → Check now**. If a newer stable version is available, choose **Install update…** and confirm. Jarvis verifies the package against GitHub’s SHA-256 digest, then opens the Windows installer, launches a new portable copy or replaces and reopens the Mac app. Your settings and downloaded voices stay in place. Resume listening in the new version. [Upgrade steps for each package](apps/desktop/README.md#updates)
 
 ## Help and project
 

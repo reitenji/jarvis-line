@@ -60,7 +60,7 @@ answered request. They do not contain the original Codex request or answer.
 Temporary Kokoro audio is deleted after playback by default. A crash or forced
 shutdown can leave temporary files behind under `~/.jarvis-line/tts/generated`.
 
-### Desktop 1.3.0 preview
+### Playback controls and portable settings
 
 Project rules store your selected folder paths in local settings. Queued rules use a folder fingerprint. The optional repeat filter remembers digests of completed lines. Delivery diagnostics use fixed labels for the assistant, speech mode, rule and outcome. A short-lived `.jarvis-speaking` marker in the hooks folder drives the waveform.
 
