@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.1 - 2026-12-13
+
+- Restore missing text in Settings and the menu bar panel on macOS. A new Mac test verifies that the system font draws visible pixels.
+- Refresh Mac desktop settings and listener status in a single runtime call, checking each voice only once per refresh.
+- Skip unnecessary directory scans between scheduled cleanups on Mac. Manual cleanup is unchanged.
+
 ## 1.3.0 - 2026-12-12
 
 ### Speech and focus

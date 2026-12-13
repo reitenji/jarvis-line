@@ -74,6 +74,55 @@ pub fn prepare_voice_support() -> Result<(), String> {
     storage::prepare(&storage::home()?)
 }
 
+fn due(now: u64, then: u64, hours: u64) -> bool {
+    then == 0 || then > now || now.saturating_sub(then) >= hours.max(1).saturating_mul(3600)
+}
+
+#[test]
+fn update_and_cleanup_obey_scheduled_intervals() {
+    assert!(!due(86_400, 86_399, 24));
+    assert!(due(86_401, 1, 24));
+    assert!(due(86_400, 0, 24));
+    assert!(!due(86_400, 1, 168));
+}
+
+// A desktop tick needs only the two clocks, not a voice probe or file inventory.
+fn maintenance_status(h: &Path) -> R<Value> {
+    let (cfg, source) = storage::read(h, false)?;
+    let mut report = json!({"cleanup_due":false, "update_due":false});
+    if source.is_none() {
+        return Ok(report);
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_secs();
+    if cfg.get("cleanup_enabled").is_none_or(|v| v == true) {
+        let state = crate::auxiliary::cleanup_state().map_err(|e| e.to_string())?;
+        report["cleanup_due"] = due(
+            now,
+            state["last_success_ts"].as_u64().unwrap_or(0),
+            cfg["cleanup_interval_hours"].as_u64().unwrap_or(24),
+        )
+        .into();
+    }
+    if cfg.get("update_check_enabled").is_none_or(|v| v == true)
+        && due(
+            now,
+            cfg["last_update_check_ts"].as_u64().unwrap_or(0),
+            cfg["update_check_interval_hours"].as_u64().unwrap_or(24),
+        )
+    {
+        crate::update_settings::validate_repo_setting(&cfg)?;
+        report["update_due"] = true.into();
+        report["official_release"] = cfg["update_git_repo"]
+            .as_str()
+            .is_none_or(|r| r == "https://github.com/reitenji/jarvis-line.git")
+            .into();
+    }
+    Ok(report)
+}
+
 fn input(limit: u64) -> R<Vec<u8>> {
     let mut b = vec![];
     std::io::stdin()
@@ -261,13 +310,27 @@ pub fn run(args: &[OsString], bin_dir: &Path) -> Option<ExitCode> {
             })()
         }
         ["config", rest @ ..] => config(rest).or_else(|| extra::run(&words, bin_dir))?,
+        ["maintenance", "status", "--json"] => storage::home()
+            .and_then(|h| maintenance_status(&h))
+            .map(|status| {
+                show(&status);
+                0
+            }),
         ["setup", "inspect", flags @ ..] => {
-            let lang = match *flags {
-                ["--json"] => None,
-                ["--json", "--language", v] | ["--language", v, "--json"] => Some(v),
-                _ => return None,
-            };
-            storage::home().and_then(|h| setup::inspect(&h, lang))
+            let (mut json, mut with_status, mut lang) = (false, false, None);
+            let mut flags = flags.iter().copied();
+            while let Some(flag) = flags.next() {
+                match flag {
+                    "--json" if !json => json = true,
+                    "--language" if lang.is_none() => lang = Some(flags.next()?),
+                    "--with-status" if !with_status => with_status = true,
+                    _ => return None,
+                }
+            }
+            if !json {
+                return None;
+            }
+            storage::home().and_then(|h| setup::inspect(&h, bin_dir, lang, with_status))
         }
         ["setup", "apply", flags @ ..]
             if flags

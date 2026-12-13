@@ -1,6 +1,5 @@
-//! Adapt the current macOS runtime's individual read and maintenance commands.
-//! The Windows CLI provides these operations in a single request.
-use super::{Command, Result, Runtime, Stdio, SystemTime, UNIX_EPOCH, Value, due, json};
+//! macOS-specific voice integration and scheduled desktop actions.
+use super::{Command, Result, Runtime, Stdio, Value, json, millis};
 
 /// Gate path-dependent actions on the official DMG (including macOS's
 /// numbered mounts) and in Gatekeeper's temporary app relocation folder.
@@ -25,44 +24,17 @@ pub(super) fn needs_move(runtime: &std::path::Path) -> bool {
 impl Runtime {
     pub(super) fn mac_maintenance(&self) -> Result<Value> {
         let mut report = json!({"release":null,"cleanup_ran":false});
-        let config = self.json(&["setup", "inspect", "--json"], None)?;
-        if config["config_exists"] != true {
-            return Ok(report);
+        let schedule = self.json(&["maintenance", "status", "--json"], None)?;
+        if schedule["cleanup_due"] == true {
+            let done = self.json(&["cleanup", "run", "--json"], None)?;
+            report["cleanup_ran"] = (done["already_running"] == false).into();
         }
-        let cfg = self.json(&["config", "get"], None)?;
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_secs();
-        if cfg["cleanup_enabled"] == true {
-            let status = self.json(&["cleanup", "status", "--json"], None)?;
-            if status["already_running"] == false
-                && due(
-                    now,
-                    status["last_success_at"].as_u64().unwrap_or(0),
-                    cfg["cleanup_interval_hours"].as_u64().unwrap_or(24),
-                )
-            {
-                let done = self.json(&["cleanup", "run", "--json"], None)?;
-                report["cleanup_ran"] = (done["already_running"] == false).into();
-            }
-        }
-        if cfg["update_check_enabled"] == true
-            && due(
-                now,
-                cfg["last_update_check_ts"].as_u64().unwrap_or(0),
-                cfg["update_check_interval_hours"].as_u64().unwrap_or(24),
-            )
-        {
-            if cfg["update_source"] != "pypi"
-                && cfg["update_git_repo"]
-                    .as_str()
-                    .is_none_or(|r| r == "https://github.com/reitenji/jarvis-line.git")
-            {
+        if schedule["update_due"] == true {
+            if schedule["official_release"] == true {
                 // A public tag can appear before its signed bundle finishes building.
                 self.invoke(
                     &["config", "patch"],
-                    Some(&json!({"last_update_check_ts":now})),
+                    Some(&json!({"last_update_check_ts":millis() / 1000})),
                 )?;
                 report["release"] = crate::updater::check()?;
             } else {

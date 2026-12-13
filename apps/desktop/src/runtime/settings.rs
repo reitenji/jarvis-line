@@ -2,12 +2,6 @@
 //! a minimal settings patch. Neither operation writes a user file from the GUI.
 use super::{Assistant, Result, Value, json};
 
-const SCHEDULE: [&str; 4] = [
-    "cleanup_enabled",
-    "cleanup_interval_hours",
-    "update_check_enabled",
-    "update_check_interval_hours",
-];
 const EXTRAS: [&str; 9] = [
     "maintenance",
     "speech_enabled",
@@ -19,58 +13,6 @@ const EXTRAS: [&str; 9] = [
     "chime_volume_percent",
     "final_chime_enabled",
 ];
-
-pub(super) fn normalize(report: &mut Value, cfg: &Value) -> Result<()> {
-    if report["current"].is_object() {
-        crate::desktop_settings::populate(&mut report["current"], cfg);
-    }
-    let current = report["current"]
-        .as_object_mut()
-        .ok_or("Missing setup settings")?;
-    for (key, default) in [
-        ("speech_enabled", json!(true)),
-        ("max_queue_size", json!(8)),
-        ("max_spoken_chars", json!(240)),
-        ("speak_without_prefix", json!(false)),
-        ("final_chime_enabled", json!(true)),
-    ] {
-        current.insert(key.into(), cfg.get(key).cloned().unwrap_or(default));
-    }
-    for (key, field, default) in [
-        ("volume", "volume_percent", 0.7),
-        ("final_chime_volume", "chime_volume_percent", 1.),
-    ] {
-        let level = cfg[key]
-            .as_f64()
-            .or_else(|| cfg[key].as_str()?.parse().ok())
-            .filter(|n| (0.0..=1.0).contains(n))
-            .unwrap_or(default);
-        current.insert(field.into(), json!((100. * level).round() as u8));
-    }
-    current.insert(
-        "quiet_hours".into(),
-        cfg["quiet_hours"].as_str().unwrap_or("").into(),
-    );
-    let editor = match &cfg["command"] {
-        Value::String(s) => s.clone(),
-        Value::Array(a) if !a.is_empty() => cfg["command"].to_string(),
-        _ => String::new(),
-    };
-    current.insert("command_editor".into(), editor.into());
-    let mut schedule = json!({});
-    for key in SCHEDULE {
-        schedule[key] = cfg.get(key).cloned().unwrap_or_else(|| {
-            if key.ends_with("_enabled") {
-                true.into()
-            } else {
-                24.into()
-            }
-        });
-    }
-    current.insert("maintenance".into(), schedule);
-    report["speech_enabled"] = report["current"]["speech_enabled"].clone();
-    Ok(())
-}
 
 // A baseline enables a three-way merge. If an external edit conflicts with a local
 // edit, prompt for a fresh review instead of silently picking either value.

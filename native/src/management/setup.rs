@@ -5,10 +5,10 @@ use std::path::Path;
 #[path = "../setup_contract.rs"]
 mod contract;
 use contract::{language, plan, BACKENDS, MODES};
-pub(super) fn inspect(h: &Path, lang: Option<&str>) -> R<i32> {
-    let (mut c, source) = storage::read(h, false)?;
-    crate::legacy_voice::apply(h, &mut c);
-    let exists = source.is_some();
+pub(super) fn inspect(h: &Path, bin: &Path, lang: Option<&str>, with_status: bool) -> R<i32> {
+    let view = health::inspect(h)?;
+    let c = &view.config;
+    let exists = view.exists;
     let current = c["line_language"].as_str().and_then(|v| language(v).ok());
     let l = match lang.map(language).transpose() {
         Ok(l) => l.or_else(|| current.clone()).unwrap_or("English".into()),
@@ -16,9 +16,9 @@ pub(super) fn inspect(h: &Path, lang: Option<&str>) -> R<i32> {
     };
     let mut options = vec![];
     let en = l == "English";
-    let (k, kd) = health::ready("kokoro", &c);
-    let (s, sd) = health::ready("system", &c);
-    let (p, pd) = health::ready("piper", &c);
+    let (k, ref kd) = view.kokoro;
+    let (s, ref sd) = view.system;
+    let (p, ref pd) = view.piper;
     let custom = health::truth(&c["command"]);
     for (id, label, available, ready, recommended, install, detail) in [
         (
@@ -81,15 +81,64 @@ pub(super) fn inspect(h: &Path, lang: Option<&str>) -> R<i32> {
     ] {
         options.push(json!({"id":id,"label":label,"available":available,"ready":ready,"recommended":recommended,"requires_install":install,"detail":detail}))
     }
-    println!(
-        "{}",
-        json!({"version":1,"environment":{"platform":if cfg!(target_os="linux") {"Linux"} else {"Darwin"},"config_exists":exists,"kokoro_ready":k,"kokoro_detail":kd,
+    let mut report = json!({"version":1,"environment":{"platform":if cfg!(target_os="linux") {"Linux"} else {"Darwin"},"config_exists":exists,"kokoro_ready":k,"kokoro_detail":kd,
         "system_tts_ready":s,"system_tts_detail":sd,"macos_say_ready":s && !cfg!(target_os="linux"),"piper_ready":p,"piper_detail":pd},
         "current":{"tts":c["tts"].as_str().filter(|v|BACKENDS.contains(v)).unwrap_or("system"),"line_language":current.as_ref().unwrap_or(&l),
         "speak_mode":c["speak_mode"].as_str().filter(|v|MODES.contains(v)).unwrap_or("final_only"),"attention_enabled":c["attention_enabled"]==true},
-        "language":l,"backend_options":options,"ui_options":storage::catalog(h)?["contract"]["ui_options"],"needs_setup":!exists,"config_exists":exists})
-    );
+        "language":l,"backend_options":options,"ui_options":view.catalog["contract"]["ui_options"],"needs_setup":!exists,"config_exists":exists});
+    if with_status {
+        desktop_fields(
+            &mut report["current"],
+            c,
+            &view.catalog["contract"]["defaults"],
+        );
+        report["speech_enabled"] = report["current"]["speech_enabled"].clone();
+        report["runtime_version"] = env!("CARGO_PKG_VERSION").into();
+        report["status"] = health::snapshot_for(h, bin, &view)?;
+    }
+    println!("{report}");
     Ok(0)
+}
+
+// Only expose editable fields, never the full config or private backend settings.
+fn desktop_fields(current: &mut Value, cfg: &Value, defaults: &Value) {
+    crate::desktop_settings::populate(current, cfg);
+    let setting = |key: &str| cfg.get(key).unwrap_or(&defaults[key]).clone();
+    for key in [
+        "speech_enabled",
+        "max_queue_size",
+        "max_spoken_chars",
+        "speak_without_prefix",
+        "final_chime_enabled",
+    ] {
+        current[key] = setting(key);
+    }
+    for (key, field, fallback) in [
+        ("volume", "volume_percent", 0.7),
+        ("final_chime_volume", "chime_volume_percent", 1.),
+    ] {
+        let level = cfg[key]
+            .as_f64()
+            .or_else(|| cfg[key].as_str()?.parse().ok())
+            .filter(|n| (0.0..=1.0).contains(n))
+            .unwrap_or(fallback);
+        current[field] = json!((100. * level).round() as u8);
+    }
+    current["quiet_hours"] = cfg["quiet_hours"].as_str().unwrap_or("").into();
+    current["command_editor"] = match &cfg["command"] {
+        Value::String(s) => s.clone(),
+        Value::Array(a) if !a.is_empty() => cfg["command"].to_string(),
+        _ => String::new(),
+    }
+    .into();
+    for key in [
+        "cleanup_enabled",
+        "cleanup_interval_hours",
+        "update_check_enabled",
+        "update_check_interval_hours",
+    ] {
+        current["maintenance"][key] = setting(key);
+    }
 }
 fn error(msg: &str, code: i32) -> i32 {
     println!("{}", json!({"version":1,"ok":false,"error":msg}));

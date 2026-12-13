@@ -45,6 +45,53 @@ impl Fixture {
 }
 
 #[test]
+fn desktop_maintenance_reads_the_clock_without_scanning_or_changing_files() {
+    let f = Fixture::new();
+    let schedule = || -> Value {
+        serde_json::from_str(&f.run(&["maintenance", "status", "--json"], 0)).unwrap()
+    };
+    let idle = json!({"cleanup_due":false,"update_due":false});
+    assert_eq!(schedule(), idle);
+    let config = "jarvis_line_config.json";
+    let state = ".jarvis_line_cleanup_state.json";
+    let now = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    f.write(
+        config,
+        json!({"tts":"system", "cleanup_interval_hours":168, "last_update_check_ts":now,
+        "command_env":{"TOKEN":PRIVATE}}),
+    );
+    f.write(state, json!({"last_success_ts":now - 48 * 3600}));
+    // Any attempt to inventory the generated folder would hit an unsafe link.
+    symlink(&f.hooks, f.home.path().join(".jarvis-line")).unwrap();
+    assert_eq!(schedule(), idle);
+    f.write(config, json!({"tts":"system","update_check_enabled":false}));
+    assert_eq!(schedule(), json!({"cleanup_due":true,"update_due":false}));
+    f.write(config, json!({"tts":"system","cleanup_enabled":false}));
+    assert_eq!(
+        schedule(),
+        json!({"cleanup_due":false,"update_due":true,"official_release":true})
+    );
+    f.write(
+        config,
+        json!({"tts":"system","update_git_repo":"https://example.org/repo.git"}),
+    );
+    assert_eq!(
+        schedule(),
+        json!({"cleanup_due":true,"update_due":true,"official_release":false})
+    );
+    f.write(
+        config,
+        json!({"tts":"system","cleanup_enabled":false,"update_check_enabled":false}),
+    );
+    assert_eq!(schedule(), idle);
+    assert_eq!(fs::read_dir(&f.hooks).unwrap().count(), 2);
+    assert!(!f.home.path().join("Library").exists());
+}
+
+#[test]
 fn reports_and_snapshots_only_disclose_allowlisted_fields() {
     let f = Fixture::new();
     f.write(
