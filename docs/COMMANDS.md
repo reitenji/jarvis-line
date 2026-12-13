@@ -80,6 +80,10 @@ falls back to `English`. Invalid explicit input returns versioned JSON and exit
 code `2`. With `--language`, the top-level `language` is the requested preview;
 `current.line_language` continues to report the actual configured language.
 
+Use `jarvis-line setup inspect --json --with-status` for a read-only desktop
+refresh. The response includes the current controls and a `status` object
+with watcher, audio worker and queue state. No voice test or repair runs.
+
 Create a reviewed plan such as `plan.json`:
 
 ```json
@@ -131,7 +135,8 @@ Setup plan input is limited to `65,536` UTF-8 bytes, rejects unknown fields,
 and validates backend compatibility before config or network mutation. Failure
 responses remain versioned JSON on stdout with a non-zero exit code. The machine
 interface returns instruction text for manual paste and leaves Markdown files
-untouched. Windows inspection includes extra desktop settings such as
+untouched. Windows inspection and Unix inspection with `--with-status` include
+extra desktop settings such as
 `current.command_editor`, which can contain your custom executable and
 arguments. Keep raw inspection output private. Use a reviewed
 [support report](#support-report) for issue reports.
@@ -201,6 +206,10 @@ Inspect safe, reclaimable Jarvis Line runtime artifacts without changing files:
 jarvis-line cleanup status
 jarvis-line cleanup status --json
 ```
+
+On macOS and Linux, `jarvis-line maintenance status --json` checks only
+whether cleanup or an update check is due. It does not scan generated files,
+delete anything or contact GitHub.
 
 Remove the same eligible artifacts now:
 
@@ -277,8 +286,8 @@ jarvis-line update check
 ```
 
 ```text
-Current version: 1.3.0
-Latest version: 1.3.0
+Current version: 1.3.1
+Latest version: 1.3.1
 Jarvis Line is up to date.
 ```
 

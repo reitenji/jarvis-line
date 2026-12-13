@@ -28,6 +28,80 @@ fn value(o: Output, code: i32) -> Value {
     serde_json::from_slice(&o.stdout).unwrap()
 }
 #[test]
+fn desktop_inspection_combines_live_status_and_only_the_editable_settings() {
+    let dir = tempdir().unwrap();
+    let h = dir.path();
+    let inspect = |args: &[&str]| value(run(h, args, b""), 0);
+    let desktop = || {
+        inspect(&[
+            "setup",
+            "inspect",
+            "--language",
+            "English",
+            "--json",
+            "--with-status",
+        ])
+    };
+    let fresh = desktop();
+    assert_eq!(fresh["config_exists"], false);
+    assert_eq!(fresh["current"]["volume_percent"], 70);
+    assert_eq!(fresh["runtime_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(fresh["status"], inspect(&["doctor", "--json"]));
+    assert_eq!(fs::read_dir(h).unwrap().count(), 0);
+
+    let hooks = h.join(".codex/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let file = hooks.join("jarvis_line_config.json");
+    let profile = json!({
+        "tts":"command", "command":["/bin/echo", "{text}"], "custom_secret":"not-for-the-ui",
+        "line_language":"Turkish", "volume":"0.35", "final_chime_volume":0.2,
+        "speech_enabled":false, "cleanup_interval_hours":168, "desktop_theme":"dark"
+    })
+    .to_string();
+    fs::write(&file, &profile).unwrap();
+    fs::write(
+        hooks.join(".jarvis_line_state.json"),
+        json!({
+            "__watcher__":{"pid":std::process::id()}, "__audio_worker__":{"pid":-1}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let plain = inspect(&["setup", "inspect", "--json", "--language", "English"]);
+    assert!(plain.get("status").is_none());
+    assert!(plain["current"].get("command_editor").is_none());
+    let view = desktop();
+    assert_eq!(view["status"], inspect(&["doctor", "--json"]));
+    assert_eq!(view["status"]["watcher"]["ok"], true);
+    assert_eq!(view["status"]["audio_worker"]["running"], false);
+    assert_eq!(view["environment"], plain["environment"]);
+    assert_eq!(view["backend_options"], plain["backend_options"]);
+    assert_eq!(view["current"]["line_language"], "Turkish");
+    assert_eq!(
+        view["current"]["maintenance"]["cleanup_interval_hours"],
+        168
+    );
+    assert_eq!(view["current"]["desktop_theme"], "dark");
+    assert_eq!(view["current"]["volume_percent"], 35);
+    assert_eq!(view["current"]["chime_volume_percent"], 20);
+    assert_eq!(
+        view["current"]["command_editor"],
+        r#"["/bin/echo","{text}"]"#
+    );
+    assert_eq!(view["speech_enabled"], false);
+    assert!(!view.to_string().contains("not-for-the-ui"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), profile);
+
+    fs::write(&file, br#"{"tts":"system","volume":0,"quiet_hours":null}"#).unwrap();
+    let changed = inspect(&["setup", "inspect", "--json", "--with-status"]);
+    assert_eq!(changed["current"]["tts"], "system");
+    assert_eq!(changed["current"]["volume_percent"], 0);
+    assert_eq!(changed["current"]["quiet_hours"], "");
+    assert_eq!(changed["current"]["command_editor"], "");
+    assert_eq!(changed["speech_enabled"], true);
+}
+
+#[test]
 fn legacy_index_is_ignored_without_migrating_settings() {
     use std::net::TcpListener;
     let dir = tempdir().unwrap();

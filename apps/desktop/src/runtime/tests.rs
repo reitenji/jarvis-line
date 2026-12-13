@@ -1,5 +1,5 @@
 use super::*;
-use settings::{changes, make_plan, normalize, patch, voice_request};
+use settings::{changes, make_plan, patch, voice_request};
 
 /// Run against an extracted preview to detect drift between the bundled CLI
 /// and the data the UI expects. Only issue read-only commands.
@@ -267,20 +267,7 @@ fn reject_unreviewed_or_invalid_settings() {
 }
 
 #[test]
-fn mac_config_and_windows_inspect_share_controls() {
-    let mut view = json!({"version":1, "config_exists":true,"current":{
-        "tts":"system","line_language":"English","attention_enabled":false,"speak_mode":"final_only"
-    }});
-    normalize(
-        &mut view,
-        &json!({"volume":0.7,"speech_enabled":true,"final_chime_volume":0.2,
-        "update_check_enabled":false,"update_check_interval_hours":48,
-        "cleanup_enabled":true,"cleanup_interval_hours":168}),
-    )
-    .unwrap();
-    let mut expected = draft();
-    crate::desktop_settings::populate(&mut expected, &json!({}));
-    assert_eq!(view["current"], expected);
+fn quiet_hours_and_zero_volume_are_preserved() {
     let off = json!({"quiet_hours":null});
     assert_eq!(make_plan(&off, true).unwrap()["quiet_hours"], "");
     assert_eq!(patch(&off).unwrap(), off);
@@ -357,12 +344,4 @@ fn invalid_actions_and_relative_runtime_paths_are_rejected_before_invocation() {
     assert!(resolve(&exe, relative.into_iter()).is_err());
     let absolute = ["--runtime".into(), exe.clone().into_os_string()];
     assert_eq!(resolve(&exe, absolute.into_iter()).unwrap(), exe);
-}
-
-#[test]
-fn update_and_cleanup_obey_scheduled_intervals() {
-    assert!(!due(86_400, 86_399, 24));
-    assert!(due(86_401, 1, 24));
-    assert!(due(86_400, 0, 24));
-    assert!(!due(86_400, 1, 168));
 }
