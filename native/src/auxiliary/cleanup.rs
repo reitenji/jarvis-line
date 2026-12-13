@@ -12,6 +12,14 @@ const TYPES: [&str; 4] = [
     "runtime_temp",
     "stale_locks",
 ];
+const STATE: &str = ".jarvis_line_cleanup_state.json";
+
+pub(crate) fn cleanup_state() -> Result<Value> {
+    files::read(files::HOOKS, STATE)?
+        .map(bounded)
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
 const COUNTS: [&str; 6] = [
     "eligible_files",
     "eligible_bytes",
@@ -384,20 +392,15 @@ pub(super) fn run(args: &[OsString]) -> Result<u8> {
             }
         }
     }
-    let state_name = ".jarvis_line_cleanup_state.json";
-    let prev = files::read(files::HOOKS, state_name)
-        .ok()
-        .flatten()
-        .and_then(|f| bounded(f).ok())
-        .unwrap_or_default();
+    let prev = cleanup_state().unwrap_or_default();
     let mut ts = prev["last_success_ts"].as_i64().filter(|v| *v > 0);
     if let Some(lock) = lock.as_ref().filter(|_| counts.iter().all(|c| c[5] == 0)) {
         let state = json!({"last_attempt_ts":prev["last_attempt_ts"].as_u64().unwrap_or(0),"last_success_ts":now});
-        if files::replace(&lock.hooks, state_name, &serde_json::to_vec(&state)?).is_ok() {
+        if files::replace(&lock.hooks, STATE, &serde_json::to_vec(&state)?).is_ok() {
             ts = Some(now)
         } else {
             op_errors += 1;
-            errors.push(json!({"category":"cleanup","name":state_name}));
+            errors.push(json!({"category":"cleanup","name":STATE}));
         }
     }
     let mode = if delete { "run" } else { "status" };

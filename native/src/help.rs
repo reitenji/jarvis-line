@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::process::ExitCode;
 
 const COMMANDS: &[(&str, &str)] = &[
-    ("setup", "inspect --json [--language NAME] | apply --stdin --json [--managed] | --default"),
+    ("setup", "inspect --json [--language NAME] [--with-status] | apply --stdin --json [--managed] | --default"),
     ("init", "[--codex] [--claude] [--language NAME] [--test]"),
     ("voice", "list --json | uninstall VOICE --yes --json | uninstall-app --yes [--keep-voices] --json"),
     ("install", "codex | claude"), ("uninstall", "codex | claude"), ("start", "[--test]"), ("stop", ""), ("restart", "[--test]"),
@@ -15,6 +15,8 @@ const COMMANDS: &[(&str, &str)] = &[
     ("instructions", "print | doctor | install [TARGET] [--language NAME] [--style minimal|strict]"),
     ("emit", "--stdin | --line TEXT"), ("logs", "tail"), ("trace", "[--limit N] [--json]"),
     ("diagnostics", "snapshot | recover"), ("cleanup", "status | run"),
+    #[cfg(unix)]
+    ("maintenance", "status --json"),
     ("support-report", "[--output PATH]"), ("migrate-config", "[--remove-legacy]"),
     ("update", "check | apply | install | configure"),
 ];

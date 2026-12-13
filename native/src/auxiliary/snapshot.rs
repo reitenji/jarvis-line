@@ -73,6 +73,23 @@ fn deliveries() -> Result<Vec<Value>> {
     items.truncate(12);
     Ok(items)
 }
+#[cfg(target_os = "macos")]
+pub(crate) fn macos_process_running(pid: i32) -> Option<bool> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+    let size = std::mem::size_of_val(&info) as i32;
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    // A partial read does not initialize the entire structure.
+    (read == size).then(|| unsafe { info.assume_init().pbi_status } != libc::SZOMB)
+}
+
 fn process(state: &Value, key: &str) -> (Option<i32>, bool) {
     let pid = i32::try_from(integer(&state[key]["pid"]))
         .ok()
@@ -82,14 +99,8 @@ fn process(state: &Value, key: &str) -> (Option<i32>, bool) {
             return io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
         }
         #[cfg(target_os = "macos")]
-        {
-            let mut b = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
-            let n = std::mem::size_of_val(&b) as i32;
-            if unsafe { libc::proc_pidinfo(p, libc::PROC_PIDTBSDINFO, 0, b.as_mut_ptr().cast(), n) }
-                == n
-            {
-                return unsafe { b.assume_init().pbi_status } != 5;
-            }
+        if let Some(running) = macos_process_running(p) {
+            return running;
         }
         #[cfg(target_os = "linux")]
         if let Ok(s) = std::fs::read_to_string(format!("/proc/{p}/stat")) {

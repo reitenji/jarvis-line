@@ -19,7 +19,8 @@ pub fn defaults() -> Value {
     })
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+// The desktop includes this module for validation; only the CLI builds the report.
+#[allow(dead_code)]
 pub fn populate(current: &mut Value, cfg: &Value) {
     for (k, default) in defaults().as_object().unwrap() {
         current[k] = cfg

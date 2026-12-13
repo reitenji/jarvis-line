@@ -428,20 +428,21 @@ impl Runtime {
     }
 
     fn inspect(&self) -> Result<Value> {
+        let args = [
+            "setup",
+            "inspect",
+            "--language",
+            "English",
+            "--json",
+            "--with-status",
+        ];
         let mut data = if cfg!(windows) {
             use std::sync::{LazyLock, Mutex};
             static CATALOG: LazyLock<Mutex<Catalog>> = LazyLock::new(Mutex::default);
             let mut catalog = CATALOG
                 .lock()
                 .map_err(|_| "Cannot read the voice catalog.")?;
-            let mut args = vec![
-                "setup",
-                "inspect",
-                "--language",
-                "English",
-                "--json",
-                "--with-status",
-            ];
+            let mut args = args.to_vec();
             if !catalog.revision.is_empty() {
                 args.extend(["--known-catalog", catalog.revision.as_str()]);
             }
@@ -449,16 +450,11 @@ impl Runtime {
             catalog.refresh(&mut view)?;
             view
         } else {
-            let mut view = self.json(
-                &["setup", "inspect", "--language", "English", "--json"],
-                None,
-            )?;
-            settings::normalize(&mut view, &self.json(&["config", "get"], None)?)?;
-            view["status"] = self.json(&["doctor", "--json"], None)?;
-            view
+            self.json(&args, None)?
         };
         if data["version"] != 1
             || !data["current"].is_object()
+            || !data["current"]["volume_percent"].is_number()
             || !data["status"].is_object()
             || !data["config_exists"].is_boolean()
             || !data["backend_options"].is_array()
@@ -470,6 +466,9 @@ impl Runtime {
             data["current"]["tts"] = tts.into();
         }
         static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        if data["runtime_version"].is_string() {
+            return Ok(data);
+        }
         if let Some(version) = VERSION.get() {
             data["runtime_version"] = json!(version);
         } else if let Ok((out, 0)) = self.invoke(&["--version"], None)
@@ -704,8 +703,4 @@ fn parse_mac_update(text: &str, code: i32) -> Result<Value> {
         return Err("Update check failed.".into());
     }
     Ok(json!({"latest":tag,"available":code==10}))
-}
-
-fn due(now: u64, then: u64, hours: u64) -> bool {
-    then == 0 || then > now || now.saturating_sub(then) >= hours.max(1).saturating_mul(3600)
 }

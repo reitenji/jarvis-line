@@ -45,6 +45,10 @@ pub(super) fn live(pid: &Value) -> bool {
     if unsafe { libc::kill(n, 0) } != 0 {
         return false;
     }
+    #[cfg(target_os = "macos")]
+    if let Some(running) = crate::auxiliary::macos_process_running(n) {
+        return running;
+    }
     Command::new("/bin/ps")
         .args(["-o", "stat=", "-p", &n.to_string()])
         .output()
@@ -106,12 +110,11 @@ pub(super) fn ready(id: &str, c: &Value) -> (bool, String) {
         _ => (false, "unknown tts backend".into()),
     }
 }
-fn warnings(h: &Path, c: &Value) -> R<Vec<String>> {
-    let data = storage::catalog(h)?;
+fn warnings(data: &Value, c: &Value) -> Vec<String> {
     let id = backend(c);
     let caps = &data["contract"]["backends"][id];
     if caps.is_null() {
-        return Ok(vec!["unknown tts backend".into()]);
+        return vec!["unknown tts backend".into()];
     }
     let mut out = vec![];
     for k in caps["ignores"].as_array().unwrap() {
@@ -142,12 +145,35 @@ fn warnings(h: &Path, c: &Value) -> R<Vec<String>> {
     if en && id == "kokoro" && !matches!(lang, "en-us" | "en-gb") {
         out.push("line_language is English but kokoro lang is not en-us/en-gb".into())
     }
-    Ok(out)
+    out
+}
+
+// Setup and health must describe the same profile even if a save races the poll.
+pub(super) struct Inspection {
+    pub(super) config: Value,
+    pub(super) exists: bool,
+    pub(super) catalog: Value,
+    pub(super) kokoro: (bool, String),
+    pub(super) piper: (bool, String),
+    pub(super) system: (bool, String),
+}
+pub(super) fn inspect(h: &Path) -> R<Inspection> {
+    let (mut config, source) = storage::read(h, false)?;
+    crate::legacy_voice::apply(h, &mut config);
+    Ok(Inspection {
+        exists: source.is_some(),
+        catalog: storage::catalog(h)?,
+        kokoro: ready("kokoro", &config),
+        piper: ready("piper", &config),
+        system: ready("system", &config),
+        config,
+    })
 }
 pub(super) fn snapshot(h: &Path, bin: &Path) -> R<Value> {
-    let (cfg, source) = storage::read(h, false)?;
-    let mut cfg = cfg;
-    crate::legacy_voice::apply(h, &mut cfg);
+    snapshot_for(h, bin, &inspect(h)?)
+}
+pub(super) fn snapshot_for(h: &Path, bin: &Path, view: &Inspection) -> R<Value> {
+    let cfg = &view.config;
     let state = state(h)?;
     let watcher = &state["__watcher__"]["pid"];
     let audio = &state["__audio_worker__"]["pid"];
@@ -160,17 +186,17 @@ pub(super) fn snapshot(h: &Path, bin: &Path) -> R<Value> {
     let running = live(audio);
     let idle =
         !running && jobs == 0 && cfg["audio_worker_idle_exit_seconds"].as_f64().unwrap_or(0.) > 0.;
-    let (kokoro, k) = ready("kokoro", &cfg);
-    let (piper, p) = ready("piper", &cfg);
-    let (system, s) = ready("system", &cfg);
-    let warnings = warnings(h, &cfg)?;
+    let (kokoro, ref k) = view.kokoro;
+    let (piper, ref p) = view.piper;
+    let (system, ref s) = view.system;
+    let warnings = warnings(&view.catalog, cfg);
     let cli = bin.join("jarvis-line");
     Ok(
-        json!({"config":source.is_some(),"hooks_json":h.join(".codex/hooks.json").exists(),"codex_hook_installed":hooks::installed(h,bin)?,"claude_hook_installed":super::claude::installed(h,bin).unwrap_or(false),
+        json!({"config":view.exists,"hooks_json":h.join(".codex/hooks.json").exists(),"codex_hook_installed":hooks::installed(h,bin)?,"claude_hook_installed":super::claude::installed(h,bin).unwrap_or(false),
         "watcher_script":cli.is_file(),"audio_worker_script":cli.is_file(),"kokoro":{"ok":kokoro,"detail":k},"piper":{"ok":piper,"detail":p},
         "system_tts":{"ok":system,"detail":s},"macos_say":{"ok":system && !cfg!(target_os="linux")},"command_tts":{"ok":truth(&cfg["command"]) && warnings.is_empty()},
         "watcher":{"ok":live(watcher),"pid":watcher},"audio_worker":{"ok":running||idle,"running":running,"idle_ok":idle,"pid":audio},
-        "queue":queue.is_some(),"queue_jobs":jobs,"latest_cache":h.join(".codex/hooks").join(CACHE).is_file(),"selected_tts":backend(&cfg),"warnings":warnings}),
+        "queue":queue.is_some(),"queue_jobs":jobs,"latest_cache":h.join(".codex/hooks").join(CACHE).is_file(),"selected_tts":backend(cfg),"warnings":warnings}),
     )
 }
 pub(super) fn runtime(h: &Path, bin: &Path, mode: &str, test: bool) -> R<i32> {

@@ -1,10 +1,10 @@
 # Support matrix
 
-Jarvis Line v1.3.0 ships a shared Rust and GPUI desktop for Windows x64 and Apple silicon Macs. Linux uses the native CLI.
+Jarvis Line v1.3.1 ships a shared Rust and GPUI desktop for Windows x64 and Apple silicon Macs. Linux uses the native CLI.
 
 ## Platforms
 
-[Release downloads and SHA-256 checksums](https://github.com/reitenji/jarvis-line/releases/tag/v1.3.0) · [Build verification](RUST-RUNTIME.md#verify-a-build)
+[Release downloads and SHA-256 checksums](https://github.com/reitenji/jarvis-line/releases/tag/v1.3.1) · [Build verification](RUST-RUNTIME.md#verify-a-build)
 
 | Platform | Packages | Controls and limits |
 | --- | --- | --- |
