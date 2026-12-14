@@ -14,8 +14,11 @@ One watcher tracks session files by cursor. It saves a receipt alongside the
 queued line so that a watcher restart can resume without skipping that line or
 queuing it again. One worker owns playback across sessions. The two local
 voices run with the bundled CPU ONNX Runtime and eSpeak
-NG. Install model files separately through Setup Assistant. At most
-one model is kept warm. The normal playback path passes audio in memory to
+NG. Install model files through Setup Assistant or Voice Library. A live watcher
+requests one silent warm-up for the selected local voice. The worker caches at
+most one model. Browsing does not start inference; previews and compatibility
+checks use a separate short-lived process. An RSS exit does not trigger repeated
+warm-ups of the same model. The normal playback path passes audio in memory to
 AVFoundation on macOS, the Windows audio API, or a supported Linux player.
 Explicit file mode or a playback fallback can still create a temporary file.
 

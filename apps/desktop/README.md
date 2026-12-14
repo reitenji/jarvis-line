@@ -38,8 +38,12 @@ Use **Apply** to save edited controls. Jarvis asks for confirmation before enabl
 Click the Jarvis Line icon beside the Windows clock or the waveform in the Mac menu bar to check the queue, test speech or control listening. Right-click for the native shortcut menu. Closing Settings leaves Jarvis available in the tray or menu bar. **Quit manager** closes the interface. Use **Stop listening** separately to stop the runtime.
 
 - **General** shows the current voice and watcher. Control the taskbar or Dock icon here.
-- **Speech** sets global speech, language, maximum length, quiet hours, attention alerts, and the completion chime and its volume.
-- **Voice → Voice options** manages local downloads, fallback playback, system voices and Kokoro settings. **Test voice** uses saved settings.
+- **Speech** sets global speech, maximum length, quiet hours, attention alerts, and the completion chime and its volume.
+- **Voice** pairs the engine with the spoken language. The downloadable Piper and Kokoro packages are for English. For another language, select a matching system or custom voice first, then update your assistant instructions. **Test voice** uses saved settings.
+- **Voice → Voice options → Settings** shows the saved engine. Keep model loaded prepares only the active local voice while listening. Turn it off to trade startup speed for lower idle memory.
+- **Voice → Voice Library → Browse** lists installed models and disk usage. Choose **Preview** to listen without switching. **Manage** opens verification, file location and per-model settings. Higher Piper length scale means slower speech. Kokoro has separate voice, pronunciation and speed controls. Apply edits, then choose **Use model** to switch. Match your assistant instructions to the new spoken language.
+- **Catalog** offers verified downloads. Review the source and license first. Cancel during transfer or retry a failed download. Downloading does not change the active selection. Repair checks or replaces managed files. Switch away from a primary, fallback or assistant voice before removing it.
+- **Link files** references trusted local files in place. For single-speaker eSpeak Piper, select the ONNX next to its matching `.onnx.json`. For Kokoro, select the ONNX and compatible `.bin` voice bank together. Linking runs a silent synthesis check. **Unlink** leaves your files on disk.
 - **Reliability** shows the watcher, worker, queue, recent deliveries, recovery actions and storage review.
 - **Advanced** controls queue size, prefix handling and a custom speech executable. [Custom command guide](../../docs/recipes/tts-command.md)
 
@@ -96,7 +100,11 @@ Jarvis checks the selected release, package name, size and SHA-256 digest from G
 | Windows portable ZIP | Jarvis opens the new copy from a separate folder beside the old one. Keep the old folder until you check the new copy. Disconnect direct hooks from the old copy before reconnecting them in the new one. Update any plugin path pointing to the old folder. |
 | macOS DMG | Jarvis stages and checks the replacement, swaps the application bundle and reopens it. The Applications folder must be writable. |
 
-Check **General** and select **Start listening** if stopped. Settings and downloaded models live outside the application package. Keep only one desktop manager running for the same user account.
+**Upgrading from 1.3.2 or earlier?** Check **General** and select **Start listening** if you were listening before. These versions cannot pass the previous state to their replacement.
+
+**With the new updater on both sides**, an in-app update resumes a running listener only when the matching new version opens within 24 hours. A stopped listener stays stopped. A manual stop cancels the pending restart. Snooze keeps its original end time. On Windows, finish the MSI and reopen the app from Start. A cancelled installer does not count as an upgrade: start listening manually in the old version if needed.
+
+Settings and downloaded models live outside the application package. Keep only one desktop manager running for the same user account.
 
 For the Windows ZIP and macOS DMG, Jarvis keeps the previous copy while it checks that the replacement starts. If the new copy exits during that check, Jarvis attempts to restore the previous one. Windows Installer handles recovery for the MSI. For a later failure, reinstall a known working package from [GitHub Releases](https://github.com/reitenji/jarvis-line/releases).
 

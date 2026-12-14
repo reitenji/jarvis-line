@@ -3,7 +3,7 @@ use super::{
     store::Paths,
 };
 #[path = "../../model_pins.rs"]
-mod pins;
+pub(crate) mod pins;
 use pins::{Asset, Voice, VOICES};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -103,7 +103,11 @@ pub fn ready(p: &Paths, bin: &Path, id: &str, cfg: &Value) -> R<()> {
             return Err(format!("Missing bundled native voice dependency: {n}"));
         }
     }
-    pair(&selected(p, v, cfg), v)
+    let paths = selected(p, v, cfg);
+    if crate::library::linked_files(cfg, id, &paths) {
+        return Ok(());
+    }
+    pair(&paths, v)
 }
 
 /// Invalidate the UI's availability display without re-reading unchanged model weights.
@@ -113,7 +117,7 @@ pub(super) fn catalog_revision(p: &Paths, bin: &Path, cfg: &Value, language: &st
     use std::os::windows::fs::MetadataExt;
     let mut revision = DefaultHasher::new();
     language.hash(&mut revision);
-    for key in ["line_language", "tts", "command"] {
+    for key in ["line_language", "tts", "command", "voice_library", "lang"] {
         cfg[key].to_string().hash(&mut revision);
     }
     for voice in &VOICES {
@@ -192,7 +196,7 @@ fn fetch(a: &Asset, out: &mut File) -> R<()> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("Cannot start Windows HTTPS download: {e}"))?;
-    let n = std::io::copy(&mut c.stdout.take().unwrap().take(a.bytes + 1), out);
+    let n = crate::transfer::copy(&mut c, out, a.bytes);
     if !matches!(n,Ok(bytes) if bytes==a.bytes) {
         let _ = c.kill();
     }
@@ -209,6 +213,13 @@ fn names(dir: &Path) -> R<Vec<std::ffi::OsString>> {
         .collect()
 }
 fn check(root: &Path, v: &Voice) -> R<()> {
+    layout(root, v)?;
+    pair(&filepaths(&root.join("models"), v), v)
+}
+pub fn verify_pair(id: &str, files: &[PathBuf]) -> R<()> {
+    pair(files, voice(id)?)
+}
+fn layout(root: &Path, v: &Voice) -> R<()> {
     let _guard = io::guard(root, false)?.ok_or("No app-managed installation.")?;
     let mark = io::read(&root.join(MARK))?.ok_or("Voice directory has no ownership marker")?;
     let md = root.join("models");
@@ -224,7 +235,10 @@ fn check(root: &Path, v: &Voice) -> R<()> {
     {
         return Err("Unexpected user files in voice directory; left untouched".into());
     }
-    pair(&filepaths(&md, v), v)
+    for name in names(&md)? {
+        io::source(&md.join(name))?.ok_or("Model changed.")?;
+    }
+    Ok(())
 }
 pub fn install(p: &Paths, id: &str, accepted: bool) -> R<()> {
     if !accepted {
@@ -233,14 +247,32 @@ pub fn install(p: &Paths, id: &str, accepted: bool) -> R<()> {
     install_pair(p, voice(id)?, fetch)
 }
 fn install_pair(p: &Paths, v: &Voice, download: impl Fn(&Asset, &mut File) -> R<()>) -> R<()> {
+    publish_pair(p, v, download, false)
+}
+pub fn repair(p: &Paths, id: &str) -> R<()> {
+    publish_pair(p, voice(id)?, fetch, true)
+}
+fn publish_pair(
+    p: &Paths,
+    v: &Voice,
+    download: impl Fn(&Asset, &mut File) -> R<()>,
+    repair: bool,
+) -> R<()> {
     let id = v.id;
     let parent = p.voices();
     let _guard = io::guard(&parent, true)?;
     let _lock = io::lock(&parent.join(".install.lock"))?;
     let dest = managed(p, v);
-    if io::guard(&dest, false)?.is_some() {
-        return check(&dest, v);
-    }
+    let prior = if io::guard(&dest, false)?.is_some() {
+        let checked = check(&dest, v);
+        if checked.is_ok() || !repair {
+            return checked;
+        }
+        layout(&dest, v)?;
+        Some(io::dir_id(&dest)?)
+    } else {
+        None
+    };
     let temp = tempfile::tempdir_in(&parent).map_err(|e| e.to_string())?;
     let staged = temp.path();
     let md = staged.join("models");
@@ -248,10 +280,12 @@ fn install_pair(p: &Paths, v: &Voice, download: impl Fn(&Asset, &mut File) -> R<
     let staging = io::guard(&md, false)?.ok_or("Staging directory disappeared")?;
     let old = selected(p, v, &p.raw()?.0);
     for (a, old) in v.assets.iter().zip(old) {
+        crate::transfer::check().map_err(|e| e.to_string())?;
         let dest = md.join(a.name);
         let mut out = File::create_new(&dest).map_err(|e| e.to_string())?;
         if let Ok(mut f) = verified(&old, a).or_else(|_| verified(&legacy(p, v).join(a.name), a)) {
             std::io::copy(&mut f, &mut out).map_err(|e| e.to_string())?;
+            crate::transfer::progress(a.bytes);
         } else {
             download(a, &mut out)?
         }
@@ -265,7 +299,26 @@ fn install_pair(p: &Paths, v: &Voice, download: impl Fn(&Asset, &mut File) -> R<
         json!({"version":1,"id":id,"directory":io::dir_id(staged)?,"models":io::dir_id(&md)?});
     io::publish(&staged.join(MARK), None, &io::bytes(&mark))?;
     drop(staging);
-    fs::rename(staged, &dest).map_err(|e| format!("Could not publish complete voice pair: {e}"))?;
+    crate::transfer::check().map_err(|e| e.to_string())?;
+    let mut backup = None;
+    if let Some(old) = prior {
+        layout(&dest, v)?;
+        if io::dir_id(&dest)? != old {
+            return Err("Package changed. Retry.".into());
+        }
+        let path = parent.join(format!("{}.previous", v.label));
+        if path.exists() {
+            return Err("Move the previous repair backup before retrying.".into());
+        }
+        fs::rename(&dest, &path).map_err(|e| e.to_string())?;
+        backup = Some(path);
+    }
+    if let Err(e) = fs::rename(staged, &dest) {
+        if let Some(path) = backup {
+            let _ = fs::rename(path, &dest);
+        }
+        return Err(format!("Could not publish complete voice pair: {e}"));
+    }
     let _ = temp.keep();
     Ok(())
 }
@@ -291,7 +344,15 @@ fn active(p: &Paths, v: &Voice, c: &Value) -> bool {
     }
     // Even differently cased, 8.3, or externally configured paths can resolve
     // to the same Windows files. Require an explicit switch before removal.
-    uses(v.id)
+    uses(v.id) || crate::library::referenced(c, v.id, &root.join("models").join(v.assets[0].name))
+}
+pub fn library_row(p: &Paths, id: &str, cfg: &Value) -> R<Value> {
+    let v = voice(id)?;
+    let root = managed(p, v);
+    let installed = layout(&root, v).is_ok();
+    let absent =
+        fs::symlink_metadata(&root).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    Ok(json!({"installed":installed,"installable":absent,"removable":installed&&!active(p,v,cfg)}))
 }
 pub fn row(p: &Paths, id: &str, c: &Value) -> R<Value> {
     let v = voice(id)?;

@@ -64,7 +64,7 @@ To hear a delegated task finish, turn on **Include subagents** for that assistan
 
 **Installed 1.2.0 with Windows Setup?** Quit Jarvis Line from the tray and run the [1.3.2 installer](https://github.com/reitenji/jarvis-line/releases/download/v1.3.2/JarvisLine-Windows-x64-Setup.msi). The 1.2.0 updater can mistake that installation for a portable copy. Version 1.3.0 fixes detection for future updates.
 
-For Mac and Windows portable starting with 1.2.0, and for installed Windows copies starting with 1.3.0, open **Updates → Check now**. If a newer stable version is available, choose **Install update…** and confirm. Jarvis verifies the package against GitHub’s SHA-256 digest, then opens the Windows installer, launches a new portable copy or replaces and reopens the Mac app. Your settings and downloaded voices stay in place. Resume listening in the new version. [Upgrade steps for each package](apps/desktop/README.md#updates)
+For Mac and Windows portable starting with 1.2.0, and for installed Windows copies starting with 1.3.0, open **Updates → Check now**. If a newer stable version is available, choose **Install update…** and confirm. Jarvis verifies the package against GitHub’s SHA-256 digest, then opens the Windows installer, launches a new portable copy or replaces and reopens the Mac app. Your settings and downloaded voices stay in place. When upgrading from 1.3.2 or earlier, resume listening manually if it was on. [Upgrade steps for each package](apps/desktop/README.md#updates)
 
 ## Help and project
 

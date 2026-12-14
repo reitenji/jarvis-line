@@ -49,6 +49,9 @@ pub(crate) fn config_catalog() -> R<Value> {
 pub fn stored_config() -> Result<Value, String> {
     storage::read(&storage::home()?, false).map(|(raw, _)| raw)
 }
+pub(crate) fn save_library(raw: &Value, updated: &Value) -> R<()> {
+    storage::save(&storage::home()?, updated, Some(raw), false).map(drop)
+}
 
 pub fn load_config() -> Result<Value, String> {
     let home = storage::home()?;

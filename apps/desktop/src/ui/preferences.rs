@@ -20,7 +20,7 @@ pub(super) enum ProjectEdit {
     Remove,
 }
 
-fn shorten(s: &str, max: usize) -> String {
+pub(super) fn shorten(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_string();
     }
@@ -73,6 +73,7 @@ impl Desktop {
             setting("Output device","",self.button(cx,"output_device",shorten(name,30),Intent::ShowOptions(Form::Settings,"output_device","Output device",options)).track_focus(&self.keyboard.picker_handle(Form::Settings,"output_device",cx))),
             hint("A local .onnx voice overrides the engine for that assistant. Keep its .onnx.json file alongside it.").py_2()
         ];
+        let engine = value_label("tts", &self.prefs.values["tts"]);
         for (key, title) in [
             ("codex_piper_model", "Codex"),
             ("claude_piper_model", "Claude Code"),
@@ -81,7 +82,7 @@ impl Desktop {
             let model = Path::new(path)
                 .file_name()
                 .and_then(|n| n.to_str())
-                .unwrap_or("Default voice");
+                .unwrap_or(&engine);
             rows.push(setting(
                 title,
                 shorten(model, 32),

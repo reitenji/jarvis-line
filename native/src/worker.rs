@@ -298,6 +298,8 @@ fn active(bin: &Path, home: &Path, nonce: &str) -> io::Result<()> {
     let mut next_beat = last_job;
     let mut idle_seconds = 60.0;
     let mut over_rss = false;
+    let mut warm = jarvis_line_native::voices::WarmVoice::default();
+    let mut resident = false;
     loop {
         let lock = rt.lock()?;
         let Some(mut state) = read_json(&rt.state)? else {
@@ -333,8 +335,20 @@ fn active(bin: &Path, home: &Path, nonce: &str) -> io::Result<()> {
             }
             rt.beat(&mut state)?;
             next_beat = Instant::now() + HEARTBEAT;
-            if first {
+            let watching = state["__watcher__"]["heartbeat_ts_ms"]
+                .as_i64()
+                .is_some_and(|t| (0..30_000).contains(&(now_ms().saturating_sub(t))));
+            if !watching {
+                warm = Default::default();
+            }
+            if watching && warm.changed(&cfg) && !over_rss {
                 startup_config = Some(cfg);
+            } else if !warm.enabled() || !watching {
+                jarvis_line_native::voices::release_session();
+                resident = false;
+            }
+            if resident && watching {
+                idle_seconds = 0.;
             }
         }
         // A fresh owner may always take one job, even below baseline RSS.
@@ -363,6 +377,7 @@ fn active(bin: &Path, home: &Path, nonce: &str) -> io::Result<()> {
             drop(lock);
             let started = Instant::now();
             let result = with_heartbeat(&rt, nonce, || rt.play(bin, &job, Some(nonce), None));
+            resident = warm.after_job();
             let (name, detail) = match result {
                 Ok(()) => (
                     "completed",
@@ -408,17 +423,9 @@ fn active(bin: &Path, home: &Path, nonce: &str) -> io::Result<()> {
         let previous = revisions();
         drop(lock);
         if let Some(cfg) = startup_config {
-            if cfg["speech_enabled"] != false
-                && cfg["warm_tts"] != false
-                && cfg["tts"]
-                    .as_str()
-                    .unwrap_or("kokoro")
-                    .eq_ignore_ascii_case("kokoro")
-            {
-                with_heartbeat(&rt, nonce, || playback::warm(&cfg)).ok();
-                next_beat = Instant::now();
-                continue;
-            }
+            resident = with_heartbeat(&rt, nonce, || jarvis_line_native::voices::warm(&cfg));
+            next_beat = Instant::now();
+            continue;
         }
         loop {
             std::thread::sleep(POLL);

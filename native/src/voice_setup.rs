@@ -1,8 +1,8 @@
 //! Bundled macOS voice management. No model, executable or deletion target is
 //! selected by searching PATH; config only selects read-only model candidates.
-mod assets;
-mod disk;
-mod maintenance;
+pub(crate) mod assets;
+pub(crate) mod disk;
+pub(crate) mod maintenance;
 
 use assets::*;
 use disk::*;
@@ -167,7 +167,7 @@ fn verify(id: &str, cfg: &Value) -> R<()> {
     let v = voice(id).map_err(msg)?;
     verify_paths(v, &selected(v, cfg, false).map_err(msg)?).map_err(|e| format!("{}: {e}", v.label))
 }
-fn do_install(id: &str, accepted: bool, force: bool) -> R<()> {
+pub(crate) fn do_install(id: &str, accepted: bool, force: bool) -> R<()> {
     let v = voice(id).map_err(msg)?;
     if !accepted {
         let license = if id == "piper" {

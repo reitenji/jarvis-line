@@ -43,6 +43,10 @@ fn packaged_runtime_reports_desktop_state() {
         .execute(Action::VoiceOptions)
         .expect("read voice settings");
     assert!(voices["values"].is_object());
+    if voices["tts"] == "piper" {
+        assert!(voices["model_name"].is_string());
+        assert!(voices["length_scale"].is_number());
+    }
     let status = cli.execute(Action::Diagnostics).expect("read diagnostics");
     assert!(status["deliveries"].is_array());
     let files = cli
@@ -275,6 +279,33 @@ fn quiet_hours_and_zero_volume_are_preserved() {
         patch(&json!({"quiet_hours":"","chime_volume_percent":0})).unwrap(),
         json!({"quiet_hours":null,"final_chime_volume":0.0})
     );
+}
+
+#[test]
+fn voice_edits_are_scoped_to_the_selected_engine() {
+    let mut inv = json!({"tts":"piper",
+        "values":{"voice":"a","lang":"en-gb","speed":1.08,"warm_tts":true,"warm_tts_text":"Ready.","system_rate":0,"fallback_tts":null},
+        "options":{"voice":["b"],"lang":["en-us"],"speed":[1.2],"warm_tts":[false],"warm_tts_text":["Hi"],"system_rate":[1],"fallback_tts":["system"]}});
+    for edit in [
+        json!({"voice":"b"}),
+        json!({"lang":"en-us"}),
+        json!({"speed":1.2}),
+        json!({"warm_tts_text":"Hi"}),
+        json!({"system_rate":1}),
+    ] {
+        assert!(voice_request(&edit, &inv).is_err(), "{edit}");
+    }
+    let mut draft = inv["values"].clone();
+    draft["warm_tts"] = false.into();
+    assert_eq!(
+        voice_request(&draft, &inv).unwrap()["changes"],
+        json!({"warm_tts":false})
+    );
+    assert!(voice_request(&json!({"fallback_tts":"system"}), &inv).is_ok());
+    inv["tts"] = "kokoro".into();
+    assert!(voice_request(&json!({"voice":"b","speed":1.2}), &inv).is_ok());
+    inv["tts"] = "system".into();
+    assert!(voice_request(&json!({"warm_tts":false}), &inv).is_err());
 }
 
 #[test]

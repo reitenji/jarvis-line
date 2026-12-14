@@ -76,6 +76,56 @@ fn append(path: &Path, line: &str) {
 }
 
 #[test]
+fn update_handoff_respects_a_later_stop_and_never_changes_preferences() {
+    let rt = Runtime::new();
+    let state = ".jarvis_line_state.json";
+    let file =
+        rt.0.join(".codex/sessions/rollout-00000000-aaaa-aaaa-aaaa-000000000001.jsonl");
+    append(&file, "old");
+    let cfg = rt.0.join(".codex/hooks/jarvis_line_config.json");
+    let prefs = json!({"tts":"piper","snooze_until_ms":4102444800000_i64}).to_string();
+    fs::write(&cfg, &prefs).unwrap();
+    let run = |args: &[&str]| {
+        let out = rt.cli(args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    let pause = ["watcher", "--pause-for-update", env!("CARGO_PKG_VERSION")];
+    let resume = ["watcher", "--resume-after-update"];
+    run(&["start"]);
+    wait(|| rt.json(state)["__watcher__"]["pid"].is_number());
+    run(&pause);
+    let inspect = rt.cli(&["setup", "inspect", "--json", "--with-status"]);
+    let view: Value = serde_json::from_slice(&inspect.stdout).unwrap();
+    assert_eq!(view["status"]["resume_update"], true);
+    assert_eq!(view["current"]["snooze_until_ms"], 4102444800000_i64);
+    run(&resume);
+    wait(|| {
+        rt.json(state)["__watcher__"]["pid"].is_number()
+            && rt.json(state)["__runtime__"]["stopped"] == false
+    });
+    let pid = rt.json(state)["__watcher__"]["pid"].clone();
+    run(&resume);
+    assert_eq!(rt.json(state)["__watcher__"]["pid"], pid);
+    run(&["watcher", "--pause-for-update", "9.0.0"]);
+    run(&resume);
+    assert_eq!(rt.json(state)["__runtime__"]["stopped"], true);
+    run(&["watcher", "--rollback-update", "9.0.0"]);
+    assert_eq!(rt.json(state)["__runtime__"]["stopped"], false);
+    run(&pause);
+    run(&pause);
+    run(&resume);
+    assert_eq!(rt.json(state)["__runtime__"]["stopped"], true);
+    run(&["start"]);
+    run(&pause);
+    run(&["stop"]);
+    run(&resume);
+    run(&pause);
+    run(&resume);
+    assert_eq!(rt.json(state)["__runtime__"]["stopped"], true);
+    assert_eq!(fs::read_to_string(cfg).unwrap(), prefs);
+}
+
+#[test]
 fn two_live_sessions_resume_without_replaying_delivered_records() {
     let rt = Runtime::new();
     let state = ".jarvis_line_state.json";

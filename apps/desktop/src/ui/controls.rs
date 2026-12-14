@@ -201,6 +201,8 @@ impl Desktop {
     pub(super) fn choices(&self, form: Form, key: &'static str) -> Vec<Value> {
         let field = key.rsplit('/').next().unwrap_or(key);
         let list = match field {
+            _ if form == Form::Filter => self.library.filters(field),
+            _ if form == Form::Profile => self.library.options[field].clone(),
             "desktop_theme" => json!(["system", "dark", "light"]),
             "game_mode" => json!(["off", "auto", "on"]),
             "repeat_window_seconds" => json!([0, 5, 15, 30, 60]),
@@ -217,12 +219,21 @@ impl Desktop {
                     .flatten()
                     .filter(|v| v["available"] == true || v["requires_install"] == true)
                     .filter(|v| {
+                        !crate::runtime::local_voice(&v["id"])
+                            || self.form(form)["line_language"] == "English"
+                    })
+                    .filter(|v| {
                         form == Form::Setup || v["requires_install"] != true || v["ready"] == true
                     })
                     .map(|v| v["id"].clone())
                     .collect(),
             ),
-            _ if form == Form::Voice => self.voices["options"][field].clone(),
+            _ if form == Form::Voice => {
+                if !crate::runtime::voice_field(&self.voices["tts"], field) {
+                    return Vec::new();
+                }
+                self.voices["options"][field].clone()
+            }
             _ => self.info["ui_options"][field].clone(),
         };
         let mut items = list.as_array().cloned().unwrap_or_default();

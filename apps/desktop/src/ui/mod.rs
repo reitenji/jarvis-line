@@ -4,6 +4,7 @@ pub(crate) mod fixtures;
 mod frame;
 mod icons;
 mod keyboard;
+mod library;
 mod motion;
 mod pages;
 mod preferences;
@@ -20,6 +21,8 @@ use state::{Draft, Page, setup_defaults, setup_request};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Form {
+    Filter,
+    Profile,
     Settings,
     Voice,
     Integrations,
@@ -34,6 +37,12 @@ enum Intent {
     Export,
     Import,
     Navigate(Page),
+    LibraryTab(bool),
+    ToggleFilters,
+    LibraryBack,
+    ImportVoice,
+    Reveal(std::path::PathBuf),
+    CancelDownload,
     Run(Action),
     Select(Form, &'static str, Value),
     ShowOptions(Form, &'static str, &'static str, Vec<Value>),
@@ -47,7 +56,6 @@ enum Intent {
     CopySetup,
     ChooseFile(bool),
     PasteCommand,
-    Releases,
     Link(&'static str),
     Taskbar,
     Settings,
@@ -69,6 +77,7 @@ pub struct Desktop {
     info: Value,
     prefs: Draft,
     integrations: Draft,
+    library: library::Library,
     voices: Value,
     voice: Draft,
     setup: Value,
@@ -145,6 +154,7 @@ impl Desktop {
             Page::Integrations => Action::Integrations,
             Page::Voice => Action::Devices,
             Page::Models => Action::VoiceOptions,
+            Page::Library => Action::Library(json!({"op":"list"})),
             Page::Storage => Action::Storage(false),
             Page::Reliability => Action::Diagnostics,
             _ => Action::Inspect,
@@ -173,6 +183,35 @@ impl Desktop {
     fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.overlay = None;
         self.message("", false);
+        if self.library.profile.dirty() {
+            self.message("Apply or revert your voice profile first.", true);
+            return;
+        }
+        if page == Page::Library && (self.prefs.dirty() || self.voice.dirty()) {
+            self.message(
+                "Apply or revert your changes before opening the library.",
+                true,
+            );
+            return;
+        }
+        if matches!(page, Page::Models | Page::Library) && self.info["config_exists"] != true {
+            self.message(
+                "Complete Setup Assistant before managing voice packages.",
+                true,
+            );
+            return;
+        }
+        if page == Page::Models
+            && ["tts", "line_language"]
+                .iter()
+                .any(|&key| self.prefs.values[key] != self.info["current"][key])
+        {
+            self.message(
+                "Apply or revert your engine and language changes first.",
+                true,
+            );
+            return;
+        }
         if page == Page::Setup && self.page != Page::Review {
             if self.prefs.dirty() || self.integrations.dirty() || self.voice.dirty() {
                 self.message("Apply or revert your changes before starting setup.", true);
@@ -181,6 +220,7 @@ impl Desktop {
             self.setup = setup_defaults(&self.info["current"]);
             self.accepted_license = false;
         }
+        self.library.close_detail();
         self.page = page;
         let action = self.refresh_action();
         if action != Action::Inspect {
@@ -191,14 +231,41 @@ impl Desktop {
         match form {
             Form::Settings => &self.prefs.values,
             Form::Voice => &self.voice.values,
+            Form::Filter => &self.library.filter,
+            Form::Profile => &self.library.profile.values,
             Form::Integrations => &self.integrations.values,
             Form::Setup => &self.setup,
         }
     }
     fn select(&mut self, form: Form, key: &str, value: Value) {
+        self.overlay = None;
+        if matches!(form, Form::Settings | Form::Setup)
+            && matches!(key, "tts" | "line_language")
+            && self.form(form)[key] != value
+        {
+            if self.voice.dirty() {
+                self.message("Apply or revert your changes in Voice options first.", true);
+                return;
+            }
+            if (key == "line_language"
+                && value != "English"
+                && runtime::local_voice(&self.form(form)["tts"]))
+                || (key == "tts"
+                    && runtime::local_voice(&value)
+                    && self.form(form)["line_language"] != "English")
+            {
+                self.message(
+                    "These local packages are English only. Select a system or custom voice first.",
+                    true,
+                );
+                return;
+            }
+        }
         let target = match form {
             Form::Settings => &mut self.prefs.values,
             Form::Voice => &mut self.voice.values,
+            Form::Filter => &mut self.library.filter,
+            Form::Profile => &mut self.library.profile.values,
             Form::Integrations => &mut self.integrations.values,
             Form::Setup => {
                 if key == "agent_target" && self.setup[key] != value {
@@ -217,7 +284,6 @@ impl Desktop {
         } else {
             target[key] = value;
         }
-        self.overlay = None;
         self.message("", false);
     }
     fn pick(&mut self, project: bool, cx: &mut Context<Self>) {
@@ -280,8 +346,12 @@ impl Desktop {
                 self.overlay = None;
                 self.message("", false)
             }
-            Releases => cx.open_url("https://github.com/reitenji/jarvis-line/releases"),
             Link(url) => cx.open_url(url),
+            CancelDownload => {
+                if let Some(transfer) = &self.library.transfer {
+                    transfer.cancel();
+                }
+            }
             _ if self.busy() => {
                 return;
             }
@@ -296,6 +366,26 @@ impl Desktop {
                 }
             }
             Run(a) => self.dispatch(a, cx),
+            ToggleFilters => {
+                self.library.show_filters = !self.library.show_filters;
+                self.library.filter = json!({});
+            }
+            LibraryTab(store) => {
+                self.library.show_filters = false;
+                self.library.catalog = store;
+                self.library.filter = json!({});
+                self.message("", false);
+            }
+            LibraryBack => {
+                if self.library.profile.dirty() {
+                    self.message("Apply or revert profile changes first.", true);
+                } else {
+                    self.library.close_detail();
+                    self.message("", false);
+                }
+            }
+            ImportVoice => self.import_voice(cx),
+            Reveal(path) => cx.reveal_path(&path),
             Select(form, key, value) => self.select(
                 form,
                 key,
@@ -351,6 +441,11 @@ impl Desktop {
                     self.dispatch(action, cx);
                 }
             }
+            Save if self.page == Page::Library => {
+                if self.library.profile.dirty() {
+                    self.dispatch(self.library.profile_action("settings"), cx);
+                }
+            }
             Save if self.page == Page::Models => {
                 let mut data = self.voice.patch();
                 data["tts"] = self.voices["tts"].clone();
@@ -360,6 +455,8 @@ impl Desktop {
             Revert => {
                 if self.page == Page::Integrations {
                     self.integrations.revert()
+                } else if self.page == Page::Library {
+                    self.library.profile.revert()
                 } else if self.page == Page::Models {
                     self.voice.revert()
                 } else {
@@ -426,9 +523,22 @@ impl Desktop {
         if !matches!(action, Inspect | Maintenance) {
             self.message("", false);
         }
+        if matches!(&action,Library(req) if req["op"]=="list") && self.library.profile.dirty() {
+            self.message("Apply or revert your voice profile first.", true);
+            return;
+        }
         self.pending = Some(action.clone());
+        let transfer = if let Download(id) = &action {
+            Some(self.start_download(id, cx))
+        } else {
+            None
+        };
         let work = cx.background_spawn(async move {
-            let result = runtime::execute(action.clone());
+            let result = if let Some(job) = transfer {
+                job.run()
+            } else {
+                runtime::execute(action.clone())
+            };
             (action, result)
         });
         // A tray popup can disappear while the CLI is still working. Keep its
@@ -438,8 +548,14 @@ impl Desktop {
             let (action, result) = work.await;
             owner.update(cx, |view, cx| {
                 view.pending = None;
+                if matches!(action, Download(_)) {
+                    view.library.transfer = None;
+                }
                 match result {
                     Ok(value) => view.received(action, value, cx),
+                    Err(e) if matches!(action, Download(_)) && e == "Download cancelled." => {
+                        view.message(e, false)
+                    }
                     Err(e) => {
                         if action == Inspect {
                             view.online = false;
@@ -487,11 +603,17 @@ impl Desktop {
                 if !self.quick {
                     shell::set_listening(Some(self.running()), cx);
                 }
-                if first && !self.quick && self.info["config_exists"] == false {
-                    self.show_page(Page::Setup, cx);
+                if first && !self.quick {
+                    if self.info["config_exists"] == false {
+                        self.show_page(Page::Setup, cx);
+                    } else if self.info["status"]["resume_update"] == true
+                        && !std::env::args_os().any(|arg| arg == "--runtime")
+                    {
+                        self.dispatch(ResumeUpdate, cx);
+                    }
                 }
             }
-            Interrupt(_) => self.dispatch(Inspect, cx),
+            Interrupt(_) | ResumeUpdate => self.dispatch(Inspect, cx),
             InstallUpdate(_) => shell::quit(cx),
             Devices => {
                 self.devices = data["devices"].clone();
@@ -556,7 +678,17 @@ impl Desktop {
                 self.message("Setup complete.", false);
                 self.dispatch(Inspect, cx);
             }
-            VoiceOptions | Download(_) | RemoveVoice(_) | SaveVoice(_) => {
+            Library(_) | Download(_) | RemoveVoice(_) => self.library_received(action, data, cx),
+            VoiceOptions | SaveVoice(_) => {
+                if self.voices["tts"] != data["tts"] {
+                    if self.voice.dirty() {
+                        self.message(
+                            "The engine changed elsewhere. Previous voice edits were not applied.",
+                            true,
+                        );
+                    }
+                    self.voice = Draft::default();
+                }
                 if let SaveVoice(request) = &action {
                     self.voice.saved(request);
                 }
@@ -564,8 +696,10 @@ impl Desktop {
                 self.voices = data;
                 if action != VoiceOptions {
                     self.message("Voice options updated.", false);
-                    self.dispatch(Inspect, cx);
                 }
+                // The package list tracks ownership, while inspection checks
+                // whether external and managed models are actually usable.
+                self.dispatch(Inspect, cx);
             }
             Integrations | SaveIntegrations(_) | Connect(..) => {
                 if let SaveIntegrations(request) = &action {
@@ -624,6 +758,39 @@ mod tests {
         assert!(!app.busy());
         app.queued = Some(Action::Save(json!({})));
         assert!(app.busy());
+    }
+    #[test]
+    fn library_filters_do_not_edit_the_active_voice() {
+        let mut app = Desktop::default();
+        app.prefs
+            .refresh(&json!({"tts":"piper","line_language":"English"}));
+        app.library.data = json!({"items":[{"installed":true,"engine":"piper","language":"English"},{"installed":true,"engine":"piper","language":"Turkish"},{"installed":false,"engine":"kokoro","language":"English","managed":true}]});
+        app.select(Form::Filter, "language", json!("Turkish"));
+        assert_eq!(app.library.rows().count(), 1);
+        assert!(!app.prefs.dirty());
+        app.select(Form::Filter, "language", Value::Null);
+        assert_eq!(app.library.rows().count(), 2);
+    }
+    #[test]
+    fn local_engines_follow_the_language_of_each_form() {
+        let mut app = Desktop {
+            info: json!({"backend_options":[{"id":"system","available":true},{"id":"piper","available":true,"ready":true},{"id":"kokoro","requires_install":true}]}),
+            ..Default::default()
+        };
+        app.prefs
+            .refresh(&json!({"tts":"system","line_language":"Turkish"}));
+        app.setup = json!({"tts":"system","line_language":"English"});
+        assert_eq!(app.choices(Form::Settings, "tts"), [json!("system")]);
+        assert_eq!(app.choices(Form::Setup, "tts").len(), 3);
+        app.select(Form::Settings, "line_language", json!("English"));
+        assert_eq!(
+            app.choices(Form::Settings, "tts"),
+            [json!("system"), json!("piper")]
+        );
+        app.select(Form::Settings, "tts", json!("piper"));
+        app.select(Form::Settings, "line_language", json!("French"));
+        assert_ne!(app.prefs.values["line_language"], "French");
+        assert!(app.error);
     }
     #[test]
     fn refresh_reads_the_settings_of_the_open_page() {
