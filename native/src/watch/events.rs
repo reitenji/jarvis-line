@@ -701,6 +701,9 @@ fn publish(
         apply_handoff(&q, s)?;
         return Ok(false);
     }
+    if super::jobs::already_claimed(&q, key, &id, ts) {
+        return Ok(false);
+    }
     let mut job = json!({"message_id":id,"session_key":key,"phase":phase,"jarvis_line":line,
         "enqueued_ts_ms":trace_job["enqueued_ts_ms"]});
     if let Some(id) = &origin.project {

@@ -432,7 +432,16 @@ fn spawn(st: &Store, s: &mut Value, bin: &Path, k: &str) -> io::Result<()> {
     s[k] = json!({"pid":pid,"instance":id,"mode":mode,"started_ts":now()/1000,"heartbeat_ts_ms":now(),"starting":true,"native_lease":true});
     st.save(STATE, s)
 }
-fn owner(st: &Store, k: &str, mut run: impl FnMut(&str) -> io::Result<()>) -> io::Result<()> {
+enum Exit {
+    Done,
+    Recycle,
+}
+fn owner(
+    st: &Store,
+    bin: &Path,
+    k: &str,
+    mut run: impl FnMut(&str) -> io::Result<Exit>,
+) -> io::Result<()> {
     let (id, _lease) = {
         let _l = st.lock()?;
         let mut s = st.state()?;
@@ -467,21 +476,41 @@ fn owner(st: &Store, k: &str, mut run: impl FnMut(&str) -> io::Result<()>) -> io
         let result = run(&id);
         let _l = st.lock()?;
         let mut s = st.state()?;
-        if result.is_ok()
+        let pending = result.is_ok()
             && k == AUDIO
             && active(&s, k, &id)
             && st.load(QUEUE)?["jobs"]
                 .as_array()
-                .is_some_and(|q| !q.is_empty())
-        {
+                .is_some_and(|q| !q.is_empty());
+        let recycle = matches!(result, Ok(Exit::Recycle));
+        if pending && !recycle {
             continue;
         }
         if owned(&s, k, &id) {
             s.as_object_mut().unwrap().remove(k);
-            st.save(STATE, &s)?
+            if !pending {
+                st.save(STATE, &s)?
+            }
         }
+        // Release the lifetime lease before launching, still under the state lock.
         drop(_lease);
-        return result;
+        if pending {
+            if let Err(err) = spawn(st, &mut s, bin, AUDIO) {
+                s.as_object_mut().unwrap().remove(AUDIO);
+                st.save(STATE, &s)?;
+                return Err(err);
+            }
+        }
+        drop(_l);
+        if recycle {
+            trace_event(
+                &st.hooks,
+                "worker_rss_exit",
+                None,
+                json!({"pid":std::process::id()}),
+            );
+        }
+        return result.map(|_| ());
     }
 }
 fn launch(st: &Store, bin: &Path, explicit: bool) -> io::Result<()> {
@@ -986,9 +1015,8 @@ pub fn test_speech(cfg: &Value, text: &str) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())
 }
-fn drain(st: &Store, id: &str) -> io::Result<()> {
+fn drain(st: &Store, id: &str) -> io::Result<Exit> {
     let mut startup = true;
-    let mut recent = jobs::Recent::new();
     let mut last = Instant::now();
     let mut next = last;
     let mut idle = 60.;
@@ -1005,7 +1033,7 @@ fn drain(st: &Store, id: &str) -> io::Result<()> {
             let _l = st.lock()?;
             let mut s = st.state()?;
             if !active(&s, AUDIO, id) {
-                return Ok(());
+                return Ok(Exit::Done);
             }
             if Instant::now() >= next {
                 let cfg = st.config()?;
@@ -1019,7 +1047,10 @@ fn drain(st: &Store, id: &str) -> io::Result<()> {
                 st.save(STATE, &s)?;
                 next = Instant::now() + Duration::from_secs(5);
             }
-            let job = jobs::claim(&queue, &st.hooks, &mut recent, now())?;
+            if over_rss && !startup {
+                return Ok(Exit::Recycle);
+            }
+            let job = jobs::claim(&queue, &st.hooks, now())?;
             let before = job.is_none().then(revisions);
             (job, before)
         };
@@ -1041,8 +1072,10 @@ fn drain(st: &Store, id: &str) -> io::Result<()> {
             trace_event(&st.hooks, name, Some(&j), meta);
             last = Instant::now();
             next = last;
-        } else if over_rss || idle > 0. && last.elapsed().as_secs_f64() >= idle {
-            return Ok(());
+        } else if over_rss {
+            return Ok(Exit::Recycle);
+        } else if idle > 0. && last.elapsed().as_secs_f64() >= idle {
+            return Ok(Exit::Done);
         } else if std::mem::take(&mut startup) {
             let cfg = st.config()?;
             if cfg["tts"] == "kokoro" && cfg["speech_enabled"] != false && cfg["warm_tts"] != false
@@ -1144,7 +1177,7 @@ pub(super) fn dispatch(args: &[OsString], bin: &Path, driver: Driver) -> Option<
             }
             "launch" => launch(&st, bin, false),
             "stop" => stop(&st),
-            "watch" => owner(&st, WATCH, |id| {
+            "watch" => owner(&st, bin, WATCH, |id| {
                 supervise(
                     &st,
                     bin,
@@ -1152,8 +1185,9 @@ pub(super) fn dispatch(args: &[OsString], bin: &Path, driver: Driver) -> Option<
                     (a.get(1) == Some(&"--watch-file")).then(|| Path::new(&args[2])),
                     a.last() == Some(&"--read-existing"),
                 )
+                .map(|_| Exit::Done)
             }),
-            "audio-worker" => owner(&st, AUDIO, |id| drain(&st, id)),
+            "audio-worker" => owner(&st, bin, AUDIO, |id| drain(&st, id)),
             "emit" => events::emit(&st, bin, &a[1..]),
             "queue-status" | "queue-clear" => {
                 let _lock = st.lock()?;

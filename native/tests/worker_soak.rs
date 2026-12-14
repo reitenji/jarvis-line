@@ -192,6 +192,49 @@ fn malformed_entries_do_not_block_other_sessions() {
 }
 
 #[test]
+fn memory_handoff_finishes_each_line_once_without_a_watcher() {
+    let rt = Runtime::new();
+    let config = "jarvis_line_config.json";
+    let mut cfg = rt.read(config);
+    cfg["audio_worker_max_rss_mb"] = json!(0.01);
+    rt.write(config, cfg);
+    let ts = now();
+    let a = job("alpha", "shared", "final", "first", ts);
+    let b = job("beta", "shared", "final", "second", ts);
+    let c = job("alpha", "third", "commentary", "third", ts);
+    rt.write(QUEUE, json!({"jobs":[a, b, c], "keep":42}));
+    // Hold the first playback open while a late publication of its ID arrives.
+    let audio = File::create(rt.hooks.join(".jarvis_line_audio.lock")).unwrap();
+    audio.lock().unwrap();
+    let mut first = rt.spawn(NONCE);
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let wait = |ready: &mut dyn FnMut() -> bool| {
+        while !ready() {
+            assert!(Instant::now() < deadline, "handoff timed out");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+    wait(&mut || rt.read(QUEUE)["jobs"].as_array().unwrap().len() == 2);
+    let mut q = rt.read(QUEUE);
+    q["jobs"].as_array_mut().unwrap().push(a);
+    rt.write(QUEUE, q);
+    drop(audio);
+    wait(&mut || first.try_wait().unwrap().is_some());
+    assert!(first.wait().unwrap().success());
+    wait(&mut || rt.read(STATE)["__audio_worker__"].is_null());
+    assert_eq!(rt.read(STATE), json!({"untouched":17}));
+    assert_eq!(rt.read(QUEUE)["jobs"], json!([]));
+    assert_eq!(rt.read(QUEUE)["keep"], 42);
+    assert_eq!(
+        fs::read_to_string(&rt.sink).unwrap(),
+        "first\nsecond\nthird\n"
+    );
+    let log = fs::read_to_string(rt.hooks.join(TRACE)).unwrap();
+    assert_eq!(log.matches("worker_started").count(), 3);
+    assert_eq!(log.matches("completed").count(), 3);
+}
+
+#[test]
 fn quick_multi_session() {
     exercise(2, 4);
 }

@@ -130,6 +130,52 @@ fn managed_voice_cannot_be_removed_during_render() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires VOICE_TEST_RUNTIME and VOICE_TEST_PIPER_MODEL; run in isolation"]
+fn piper_memory_soak() {
+    let root = std::path::PathBuf::from(std::env::var_os("VOICE_TEST_RUNTIME").unwrap());
+    let cfg = json!({"tts":"piper","warm_tts":true,"piper_length_scale":1.25,
+        "piper_model_path":std::env::var("VOICE_TEST_PIPER_MODEL").unwrap()});
+    let lines = [
+        "Done.",
+        "Both test samples have finished.",
+        "The new release is ready for testing on your computer.",
+        "All tests passed. The release is now available.",
+    ];
+    const MIB: u64 = 1024 * 1024;
+    let mut samples = Vec::with_capacity(500);
+    for i in 0..500 {
+        let wav = synthesize_in(&root, &cfg, lines[i % lines.len()], false).unwrap();
+        assert!(wav.len() > 44);
+        drop(wav);
+        let rss = crate::jarvis_resident_bytes_v1(std::process::id() as i32);
+        assert!(
+            rss > 0 && rss < 512 * MIB,
+            "render {i}: {rss} resident bytes"
+        );
+        samples.push(rss);
+    }
+    // Compare equal windows after the allocator has seen each phrase many times.
+    let median = |window: &mut [u64]| *window.select_nth_unstable(window.len() / 2).1;
+    let warm = median(&mut samples[100..200]);
+    let end = median(&mut samples[400..]);
+    let mut usage = std::mem::MaybeUninit::uninit();
+    // SAFETY: getrusage initializes the structure on success. Darwin reports bytes.
+    let peak = unsafe {
+        assert_eq!(libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()), 0);
+        usage.assume_init().ru_maxrss as u64
+    };
+    eprintln!(
+        "Piper RSS MiB: warm={}, end={}, peak={}",
+        warm / MIB,
+        end / MIB,
+        peak / MIB
+    );
+    assert!(peak > 0 && peak < 512 * MIB, "peak exceeded worker budget");
+    assert!(end <= warm + 64 * MIB, "sustained Piper RSS growth");
+}
+
 #[test]
 #[ignore = "requires staged native libraries, local verified models and a new output directory"]
 fn real_models_render_with_tempo_and_volume() {

@@ -1,9 +1,18 @@
 use super::*;
 use jarvis_line_native::queue::{jarvis_queue_v1, Job};
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 
 const STALE_MS: i64 = 90_000;
-pub(super) type Recent = VecDeque<(i64, String, String)>;
+const MAX_CLAIMS: usize = 4096;
+
+fn identity(job: &Value) -> String {
+    digest(&[field(job, "session_key"), field(job, "message_id")], 32)
+}
+
+pub(crate) fn already_claimed(queue: &Value, session: &str, id: &str, now: i64) -> bool {
+    let hash = digest(&[session, id], 32);
+    recent_claims(queue, now).any(|(_, key)| key == hash)
+}
 
 pub(super) fn field<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
@@ -26,14 +35,25 @@ pub(super) fn timestamp(v: &Value) -> io::Result<i64> {
         .ok_or_else(|| invalid("invalid job time"))
 }
 
-// Admission replaces duplicate ids on enqueue. Also fence repeated adapter publications
-// while this process is draining; no persisted completion ledger or second queue.
-pub(super) fn claim(
-    path: &Path,
-    temp: &Path,
-    recent: &mut Recent,
-    now: i64,
-) -> io::Result<Option<Value>> {
+fn recent_claims(queue: &Value, now: i64) -> impl Iterator<Item = (i64, &str)> {
+    queue["recent_claims"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(move |v| {
+            let ts = v.get(0)?.as_i64()?;
+            let key = v.get(1)?.as_str()?;
+            ((now - STALE_MS..=now).contains(&ts)
+                && key.len() == 32
+                && key.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then_some((ts, key))
+        })
+        .take(MAX_CLAIMS)
+}
+
+// Commit the short-lived ID receipt and dequeue in the same atomic replacement.
+// A replacement worker must also reject a late publication of the same job.
+pub(super) fn claim(path: &Path, temp: &Path, now: i64) -> io::Result<Option<Value>> {
     let Some(mut queue) = read_json(path)? else {
         return Ok(None);
     };
@@ -41,20 +61,16 @@ pub(super) fn claim(
         return Err(invalid("invalid queue"));
     }
     let last = field(&queue, "last_session_key").to_owned();
-    if queue["jobs"].is_null() {
+    if queue["jobs"].is_null() || queue["jobs"].as_array().is_some_and(Vec::is_empty) {
         return Ok(None);
     }
+    let mut recent: Vec<_> = recent_claims(&queue, now)
+        .map(|(ts, key)| (ts, key.to_owned()))
+        .collect();
+    let mut seen: HashSet<_> = recent.iter().map(|(_, id)| id.clone()).collect();
     let jobs = queue["jobs"]
         .as_array_mut()
         .ok_or_else(|| invalid("invalid jobs"))?;
-    if jobs.is_empty() {
-        return Ok(None);
-    }
-    recent.retain(|(ts, _, _)| *ts >= now - STALE_MS);
-    let mut seen: HashSet<(String, String)> = recent
-        .iter()
-        .map(|(_, s, id)| (s.clone(), id.clone()))
-        .collect();
     let mut rows = Vec::new();
     let mut valid = Vec::new();
     for job in std::mem::take(jobs).into_iter().rev() {
@@ -72,7 +88,7 @@ pub(super) fn claim(
         }
         let session = field(&job, "session_key");
         let id = field(&job, "message_id");
-        if !id.is_empty() && !seen.insert((session.into(), id.into())) {
+        if !id.is_empty() && !seen.insert(identity(&job)) {
             continue;
         }
         rows.push(Job {
@@ -128,19 +144,31 @@ pub(super) fn claim(
     queue["jobs"] = Value::Array(valid);
     if let Some(job) = winner.as_ref() {
         queue["last_session_key"] = field(job, "session_key").into();
-    }
-    queue["updated_ts_ms"] = now.into();
-    save(&queue, path, temp)?;
-    if let Some(job) = winner.as_ref() {
-        let id = field(job, "message_id");
-        if !id.is_empty() {
-            if recent.len() >= 4096 {
-                recent.pop_front();
-            }
-            recent.push_back((now, field(job, "session_key").into(), id.into()));
+        if !field(job, "message_id").is_empty() {
+            recent.truncate(MAX_CLAIMS - 1);
+            recent.insert(0, (now, identity(job)));
         }
     }
+    queue["recent_claims"] = serde_json::to_value(recent)?;
+    queue["updated_ts_ms"] = now.into();
+    save(&queue, path, temp)?;
     Ok(winner)
+}
+
+#[test]
+fn claim_receipts_survive_restart_but_expire() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.json");
+    let temp = dir.path().join("queue.tmp");
+    let mut q = serde_json::json!({});
+    for (ts, expected) in [(100_000, true), (101_000, false), (190_001, true)] {
+        q["jobs"] = serde_json::json!([{"session_key":"alpha","message_id":"secret-id",
+            "enqueued_ts_ms":ts,"jarvis_line":"private speech"}]);
+        save(&q, &path, &temp).unwrap();
+        assert_eq!(claim(&path, &temp, ts).unwrap().is_some(), expected);
+        q = read_json(&path).unwrap().unwrap();
+        assert!(!q.to_string().contains("secret-id") && !q.to_string().contains("private speech"));
+    }
 }
 
 #[test]
@@ -149,7 +177,6 @@ fn overlapping_finals_drain_once_per_session_without_replaying_older_turns() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("queue.json");
     let temp = dir.path().join("queue.tmp");
-    let mut recent = Recent::new();
     let mut queue = json!({"jobs":[]});
     let sessions = ["codex:alpha", "claude:alpha", "codex:beta", "claude:beta"];
     for turn in 0..24 {
@@ -173,12 +200,12 @@ fn overlapping_finals_drain_once_per_session_without_replaying_older_turns() {
         }
         save(&queue, &path, &temp).unwrap();
         for _ in sessions {
-            let claimed = claim(&path, &temp, &mut recent, now).unwrap().unwrap();
+            let claimed = claim(&path, &temp, now).unwrap().unwrap();
             assert!(expected.remove(field(&claimed, "session_key")), "{claimed}");
             assert_eq!(claimed["message_id"], format!("final-{turn}"));
             assert_eq!(claimed["jarvis_line"], "current");
         }
-        assert!(claim(&path, &temp, &mut recent, now).unwrap().is_none());
+        assert!(claim(&path, &temp, now).unwrap().is_none());
         queue = read_json(&path).unwrap().unwrap();
         assert_eq!(queue["jobs"], json!([]));
     }

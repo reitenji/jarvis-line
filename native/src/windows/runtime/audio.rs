@@ -511,6 +511,12 @@ fn system(cfg: &Value, text: &str, g: &Guard) -> SpeechResult {
 fn system(_: &Value, _: &str, _: &Guard) -> SpeechResult {
     Err(io::Error::other("Windows voice unavailable").into())
 }
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(super) fn rss() -> u64 {
+    jarvis_line_native::jarvis_resident_bytes_v1(std::process::id() as i32)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub(super) fn rss() -> u64 {
     #[cfg(windows)]
     {

@@ -155,14 +155,16 @@ impl Store {
     }
     pub fn save(&self, name: &str, value: &Value) -> io::Result<()> {
         let tmp = self.hooks.join(format!(".watch-{}.tmp", nonce()?));
-        let mut f = OpenOptions::new()
+        let f = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(&tmp)?;
         let result = (|| {
-            serde_json::to_writer(&mut f, value)?;
-            f.write_all(b"\n")?;
+            let mut writer = io::BufWriter::new(&f);
+            serde_json::to_writer(&mut writer, value)?;
+            writer.write_all(b"\n")?;
+            writer.flush()?;
             fs::rename(&tmp, self.hooks.join(name))
         })();
         if result.is_err() {

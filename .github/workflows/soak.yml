@@ -25,6 +25,17 @@ jobs:
       - name: Extended Unix worker soak
         if: runner.os != 'Windows'
         run: cargo test --locked --manifest-path native/Cargo.toml --test worker_soak extended_multi_session -- --ignored --exact
+      - name: Piper memory regression (500 silent renders)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          profile=$(mktemp -d "$RUNNER_TEMP/piper-soak.XXXXXXXX")
+          export VOICE_TEST_RUNTIME="$profile/runtime"
+          bash apps/macos/JarvisLine/scripts/bundle-voice-libs.sh "$VOICE_TEST_RUNTIME" "$profile/cache"
+          cargo build --locked --release --manifest-path native/Cargo.toml --bin jarvis-line
+          HOME="$profile" native/target/release/jarvis-line piper install --accept-license
+          export VOICE_TEST_PIPER_MODEL="$profile/Library/Application Support/Jarvis Line/Voices/Piper/models/en_GB-jarvis-high.onnx"
+          cargo test --locked --release --manifest-path native/Cargo.toml --lib voices::tests::piper_memory_soak -- --ignored --exact --nocapture
       - name: Repeated Windows delivery and restart soak
         if: runner.os == 'Windows'
         shell: bash

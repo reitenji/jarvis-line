@@ -7,6 +7,7 @@ use std::io::{Seek, SeekFrom};
 mod events;
 mod retention;
 mod store;
+use crate::worker::jobs;
 use crate::worker::trace_event;
 use events::{action, permission, Action};
 use jarvis_line_native::{discovery, tail::Tail};
@@ -60,6 +61,20 @@ fn owned(s: &Value, id: &str) -> bool {
     s[WATCH]["pid"] == std::process::id()
         && s[WATCH]["instance"] == id
         && matches!(s[WATCH]["mode"].as_str(), Some("supervisor" | "file"))
+}
+// The retiring owner holds the runtime lock. Publish its successor directly,
+// without making an empty worker slot visible to status readers.
+pub(crate) fn resume_audio(bin: &Path, state: &mut Value) -> io::Result<bool> {
+    let store = Store::open()?;
+    if !store.load(QUEUE)?["jobs"]
+        .as_array()
+        .is_some_and(|jobs| !jobs.is_empty())
+    {
+        return Ok(false);
+    }
+    state.as_object_mut().ok_or_else(invalid)?.remove(AUDIO);
+    spawn(&store, state, bin, AUDIO)?;
+    Ok(true)
 }
 fn spawn(store: &Store, s: &mut Value, bin: &Path, key: &str) -> io::Result<()> {
     if stopped(s) {
@@ -632,6 +647,20 @@ fn supervise(
             let Some((record, a)) = candidate else {
                 continue;
             };
+            // Most tool results aren't answers. Skip config I/O, but don't consume
+            // a matching prompt until the live policy and freshness checks pass.
+            let cancellation = if let Action::Cancel(token) = &a {
+                if outstanding.is_empty() {
+                    continue;
+                }
+                let key = digest(&[&h.key, "input_required", token], 24);
+                if !outstanding.contains_key(&key) {
+                    continue;
+                }
+                Some(key)
+            } else {
+                None
+            };
             // Config may have changed between directory refreshes. Fence admission
             // against a mute or a delayed write from before reactivation.
             let observed_ms = now();
@@ -647,14 +676,8 @@ fn supervise(
             {
                 continue;
             }
-            // Most tool outputs are not replies to an input prompt. They are no-ops.
-            if let Action::Cancel(token) = &a {
-                if outstanding
-                    .remove(&digest(&[&h.key, "input_required", token], 24))
-                    .is_none()
-                {
-                    continue;
-                }
+            if let Some(key) = cancellation {
+                outstanding.remove(&key);
             }
             let input = match &a {
                 Action::Speak {
@@ -906,7 +929,7 @@ mod tests {
         let path = home.path().join("message.jsonl");
         fs::write(&path, b"").unwrap();
         let mut original = json!({});
-        let cfg = json!({"speak_mode":"both","dedupe_window_seconds":0});
+        let cfg = json!({"speak_mode":"both","dedupe_window_seconds":0,"max_queue_size":1});
         let (mut h, _) = Session::open(&path, &mut original, &cfg, true, true, false).unwrap();
         st.save(STATE, &original).unwrap();
         fs::write(&path,br#"{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","text":"Jarvis line: Once."}}
@@ -964,6 +987,18 @@ mod tests {
             .tail
             .poll(|_| panic!("published action replayed"))
             .unwrap());
+        assert_eq!(st.load(QUEUE).unwrap(), queue);
+        // A different publication has replaced the watcher's single receipt.
+        // A delayed replay must not evict the newer job from a full queue.
+        let id = receipt["message_id"].as_str().unwrap();
+        queue["recent_claims"] = json!([[now(), digest(&[&h.key, id], 32)]]);
+        queue["watch_handoff"] = Value::Null;
+        queue["jobs"] = json!([{"message_id":"newer","session_key":h.key,
+            "phase":"commentary","enqueued_ts_ms":now()}]);
+        st.save(QUEUE, &queue).unwrap();
+        let (mut late, _) =
+            Session::open(&path, &mut original.clone(), &cfg, true, true, false).unwrap();
+        assert!(matches!(retry(&mut late), Ok(false)));
         assert_eq!(st.load(QUEUE).unwrap(), queue);
     }
     #[test]
