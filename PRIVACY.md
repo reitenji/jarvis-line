@@ -37,7 +37,7 @@ Jarvis Line keeps runtime data on your machine:
 | `$XDG_CONFIG_HOME/jarvis-line/config.json` (Linux) | Native settings; defaults to `~/.config/jarvis-line/config.json` |
 | `~/.claude/settings.json` | Claude Code hook registrations if you choose to connect |
 | `~/.claude/settings.json.jarvis-line.bak` | Backup of existing Claude Code settings on the first change |
-| `~/.codex/hooks/jarvis_line_audio_queue.json` | Pending short spoken lines |
+| `~/.codex/hooks/jarvis_line_audio_queue.json` | Pending short lines and up to 4,096 timestamped hashes of session/message ID pairs for restart deduplication. Hashes contain no speech text, are used for 90 seconds and are pruned on the next nonempty claim. |
 | `~/.codex/hooks/jarvis_line_latest_messages.json` | Latest-message cache used to avoid rescanning long sessions |
 | `~/.codex/hooks/.jarvis_line_state.json` | Runtime process state |
 | `~/.codex/hooks/jarvis_line_trace.jsonl` | Bounded lifecycle events and timing metadata |

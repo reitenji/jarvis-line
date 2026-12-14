@@ -1,5 +1,5 @@
 //! One published owner claims under the runtime flock, then plays outside it under the audio flock.
-mod jobs;
+pub(crate) mod jobs;
 mod playback;
 mod trace;
 use crate::watch::digest;
@@ -155,9 +155,9 @@ impl Runtime {
             )
             || !matches!(state[KEY]["retiring"], Value::Null | Value::Bool(false))
     }
-    fn release(&self, mut state: Value) -> io::Result<()> {
+    fn release(&self, state: &mut Value) -> io::Result<()> {
         state.as_object_mut().expect("owned state").remove(KEY);
-        save(&state, &self.state, &self.temp)
+        save(state, &self.state, &self.temp)
     }
     fn beat(&self, state: &mut Value) -> io::Result<()> {
         state[KEY]["heartbeat_ts_ms"] = now_ms().into();
@@ -298,7 +298,6 @@ fn active(bin: &Path, home: &Path, nonce: &str) -> io::Result<()> {
     let mut next_beat = last_job;
     let mut idle_seconds = 60.0;
     let mut over_rss = false;
-    let mut recent = jobs::Recent::new();
     loop {
         let lock = rt.lock()?;
         let Some(mut state) = read_json(&rt.state)? else {
@@ -308,7 +307,7 @@ fn active(bin: &Path, home: &Path, nonce: &str) -> io::Result<()> {
             return Ok(());
         }
         if Runtime::revoked(&state) {
-            return rt.release(state);
+            return rt.release(&mut state);
         }
         let first = !started;
         if first {
@@ -319,7 +318,7 @@ fn active(bin: &Path, home: &Path, nonce: &str) -> io::Result<()> {
             let cfg = match configuration() {
                 Ok(cfg) => cfg,
                 Err(err) => {
-                    rt.release(state)?;
+                    rt.release(&mut state)?;
                     return Err(err);
                 }
             };
@@ -338,10 +337,17 @@ fn active(bin: &Path, home: &Path, nonce: &str) -> io::Result<()> {
                 startup_config = Some(cfg);
             }
         }
-        let job = match jobs::claim(&rt.queue, &rt.temp, &mut recent, now_ms()) {
+        // A fresh owner may always take one job, even below baseline RSS.
+        // Never claim the next job on behalf of a process about to exit.
+        let claim = if over_rss && !first {
+            Ok(None)
+        } else {
+            jobs::claim(&rt.queue, &rt.temp, now_ms())
+        };
+        let job = match claim {
             Ok(job) => job,
             Err(e) => {
-                rt.release(state)?;
+                rt.release(&mut state)?;
                 return Err(e);
             }
         };
@@ -377,7 +383,14 @@ fn active(bin: &Path, home: &Path, nonce: &str) -> io::Result<()> {
             continue;
         }
         if over_rss || (idle_seconds > 0.0 && last_job.elapsed().as_secs_f64() >= idle_seconds) {
-            rt.release(state)?;
+            let resumed = if over_rss && !first {
+                crate::watch::resume_audio(bin, &mut state)
+            } else {
+                Ok(false)
+            };
+            if !matches!(resumed, Ok(true)) {
+                rt.release(&mut state)?;
+            }
             drop(lock);
             trace::event(
                 &rt.hooks,
@@ -387,9 +400,9 @@ fn active(bin: &Path, home: &Path, nonce: &str) -> io::Result<()> {
                     "worker_idle_exit"
                 },
                 None,
-                serde_json::json!({}),
+                serde_json::json!({"pid":std::process::id()}),
             );
-            return Ok(());
+            return resumed.map(|_| ());
         }
         let revisions = || (revision(&rt.state), revision(&rt.queue));
         let previous = revisions();

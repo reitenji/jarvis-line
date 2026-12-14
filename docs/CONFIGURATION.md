@@ -99,7 +99,7 @@ The runtime maintains `snooze_until_ms` and `silence_before_ms` for pauses and s
 | `max_queue_size` | `8` | Maximum queued audio jobs |
 | `dedupe_window_seconds` | `null` | Optional duplicate suppression override |
 | `audio_worker_idle_exit_seconds` | `60` | Seconds the audio worker may stay idle before exiting to release TTS memory |
-| `audio_worker_max_rss_mb` | `512` | Maximum audio worker RSS in MB before it drains the current burst and exits |
+| `audio_worker_max_rss_mb` | `512` | Soft memory threshold in MiB. Finish the current line and hand pending work to a new worker. Set to `0` to disable. |
 | `speech_enabled` | `true` | Global/project switch for speech |
 | `attention_enabled` | `false` | Speak opt-in permission and input-required alerts |
 | `final_chime_enabled` | `true` | Play a short, gentle cue immediately before final speech |
