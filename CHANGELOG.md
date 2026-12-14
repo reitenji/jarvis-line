@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.4.0 - 2026-12-14
 
 - Manage Piper and Kokoro models in Voice Library. Preview voices, link local files, save model-specific settings and remove unused downloads.
 - Keep only the active local model ready while listening. Turn off **Keep model loaded** to release it after synthesis.

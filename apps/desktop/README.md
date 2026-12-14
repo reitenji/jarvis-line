@@ -1,8 +1,8 @@
 # Jarvis Line desktop
 
-Windows x64 and Apple silicon Macs ship the same Rust application built with [GPUI](https://gpui.rs/). The v1.3.2 installer, portable archive and DMG include the speech runtime and an optional local Codex plugin marketplace.
+Windows x64 and Apple silicon Macs ship the same Rust application built with [GPUI](https://gpui.rs/). The v1.4.0 installer, portable archive and DMG include the speech runtime and an optional local Codex plugin marketplace.
 
-[Windows setup](../windows/README.md) · [Mac setup](../macos/JarvisLine/README.md) · [Downloads and checksums](https://github.com/reitenji/jarvis-line/releases/tag/v1.3.2)
+[Windows setup](../windows/README.md) · [Mac setup](../macos/JarvisLine/README.md) · [Downloads and checksums](https://github.com/reitenji/jarvis-line/releases/tag/v1.4.0)
 
 ## First launch
 
@@ -49,7 +49,7 @@ Click the Jarvis Line icon beside the Windows clock or the waveform in the Mac m
 
 ## Speech and playback
 
-Upgrading to v1.3.2 keeps existing profiles. Game mode and repeat filtering start off. Jarvis follows the system audio output and appearance until you choose different settings. After editing a page, choose **Apply** to save your changes.
+Upgrading to v1.4.0 keeps existing profiles. Game mode and repeat filtering start off. Jarvis follows the system audio output and appearance until you choose different settings. After editing a page, choose **Apply** to save your changes.
 
 | Where | What you can do |
 | --- | --- |
@@ -88,7 +88,7 @@ Use Ctrl on Windows and Command on Mac. These shortcuts work inside Settings.
 
 ## Updates
 
-If you installed version 1.2.0 with Windows Setup, choose **Quit manager** from the tray and run the [1.3.2 MSI](https://github.com/reitenji/jarvis-line/releases/download/v1.3.2/JarvisLine-Windows-x64-Setup.msi) directly. Version 1.2.0 can select the portable ZIP for an installed copy. Version 1.3.0 corrects this for future updates.
+If you installed version 1.2.0 with Windows Setup, choose **Quit manager** from the tray and run the [1.4.0 MSI](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/JarvisLine-Windows-x64-Setup.msi) directly. Version 1.2.0 can select the portable ZIP for an installed copy. Version 1.3.0 corrects this for future updates.
 
 Choose **Updates → Check now** to check the stable GitHub release. The screen distinguishes the installed desktop, bundled speech runtime and public release. Automatic checks follow the interval you select. For a newer stable release, choose **Install update…**, review the target version and select **Download and install**.
 
