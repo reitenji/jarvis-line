@@ -43,6 +43,14 @@ fn packaged_runtime_reports_desktop_state() {
         .execute(Action::VoiceOptions)
         .expect("read voice settings");
     assert!(voices["values"].is_object());
+    #[cfg(target_os = "macos")]
+    if voices["config_exists"] == false {
+        assert_eq!(voices["tts"], "system");
+        assert_eq!(
+            cli.json(&["setup", "inspect", "--json"], None).unwrap()["config_exists"],
+            false
+        );
+    }
     if voices["tts"] == "piper" {
         assert!(voices["model_name"].is_string());
         assert!(voices["length_scale"].is_number());

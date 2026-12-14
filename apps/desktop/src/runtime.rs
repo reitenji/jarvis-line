@@ -583,10 +583,12 @@ impl Runtime {
         } else {
             self.mac_voices(&cfg)?
         };
-        if inventory["tts"] != cfg["tts"] {
+        // Before setup, the Mac wizard offers System while config get returns
+        // the CLI preset. Only a saved selection can have changed between reads.
+        if inventory["config_exists"] != false && inventory["tts"] != cfg["tts"] {
             return Err("Voice engine changed. Refresh voice options.".into());
         }
-        if cfg["tts"] == "piper" {
+        if inventory["tts"] == "piper" {
             inventory["model_name"] = cfg["piper_model_path"]
                 .as_str()
                 .and_then(|s| Path::new(s).file_name())

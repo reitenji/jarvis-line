@@ -115,7 +115,7 @@ impl Runtime {
         }
         let error = (system && output.is_none()).then_some("Could not list installed Mac voices.");
         Ok(
-            json!({"tts":tts,"values":current,"options":opts,"models":models,"voice_list_error":error}),
+            json!({"tts":tts,"config_exists":view["config_exists"],"values":current,"options":opts,"models":models,"voice_list_error":error}),
         )
     }
 }
