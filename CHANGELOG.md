@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.2 - 2026-12-14
+
+- Hand off pending speech after the current line when a worker exceeds its memory threshold, even with a continuously busy queue.
+- Keep a bounded, 90-second record of hashed message identifiers across restarts so a late duplicate cannot displace newer speech.
+- Reduce small disk writes and skip unnecessary settings reads while processing tool output on macOS and Linux.
+- Add forced-restart tests and a scheduled macOS memory check with 500 silent Piper renders.
+
 ## 1.3.1 - 2026-12-13
 
 - Restore missing text in Settings and the menu bar panel on macOS. A new Mac test verifies that the system font draws visible pixels.

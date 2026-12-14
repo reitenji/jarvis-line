@@ -575,6 +575,50 @@ fn runtime_process() {
     );
 }
 #[test]
+fn memory_handoff_replaces_windows_owner_with_pending_jobs() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let hooks = root.join(".codex/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let mut cfg = silent_config();
+    cfg["audio_worker_max_rss_mb"] = json!(0.01);
+    cfg["audio_worker_idle_exit_seconds"] = json!(0.05);
+    fs::write(root.join("config"), cfg.to_string()).unwrap();
+    let _stop = StopOnDrop(fixture_command(root, &["stop"]));
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let queue = hooks.join("jarvis_line_audio_queue.json");
+    let jobs: Vec<_> = ["first", "second", "third"]
+        .iter()
+        .map(|line| {
+            json!({"session_key":line,"message_id":"shared","phase":"final",
+            "jarvis_line":line,"enqueued_ts_ms":ts})
+        })
+        .collect();
+    fs::write(&queue, json!({"jobs":jobs}).to_string()).unwrap();
+    captured(root, &["audio-worker"]);
+    wait_until_ready(|| {
+        decisions(root)
+            .iter()
+            .filter(|e| e["event"] == "worker_rss_exit")
+            .count()
+            == 3
+    });
+    assert_eq!(
+        fs::read_to_string(root.join("sink")).unwrap(),
+        "first\nsecond\nthird\n"
+    );
+    let exits: std::collections::HashSet<_> = decisions(root)
+        .into_iter()
+        .filter(|e| e["event"] == "worker_rss_exit")
+        .filter_map(|e| e["pid"].as_u64())
+        .collect();
+    assert_eq!(exits.len(), 3, "the same process drained the queue");
+}
+
+#[test]
 fn fallback_only_before_playback_keeps_one_job_outcome() {
     for (primary, fallback, mode, sink, outcome) in [
         ("piper", " ComMand ", "direct", "sink", "completed"),

@@ -251,7 +251,7 @@ fn build() -> Result<Value> {
             "worker-memory-high",
             "degraded",
             "Worker memory is above its limit",
-            "The worker will exit after draining active work.",
+            "The worker will finish its current line and hand off pending speech.",
             None,
         );
     }

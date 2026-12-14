@@ -19,6 +19,28 @@ one model is kept warm. The normal playback path passes audio in memory to
 AVFoundation on macOS, the Windows audio API, or a supported Linux player.
 Explicit file mode or a playback fallback can still create a temporary file.
 
+### Worker memory and restarts
+
+The worker checks resident memory between jobs. Above the configured threshold
+(512 MiB by default), it finishes the current line and exits without claiming
+the next one. If work remains, it launches a replacement under the runtime
+lock. The watcher also checks for pending work on each heartbeat. A fresh worker
+can take one job even when its starting footprint exceeds the threshold.
+This is a soft limit, not a cap during synthesis.
+
+The queue records a bounded 90-second history of hashed session/message ID
+pairs in the same write that removes each claimed job. A late duplicate cannot
+replay that job during a planned handoff while the receipt is valid. Normal
+expiry, cancellation and queue limits still apply. If a process is forcibly
+killed during playback, the interrupted line is not retried: the runtime cannot
+know how much the listener heard.
+
+The scheduled macOS soak runs 500 silent Piper renders in one process. It
+checks peak RSS against 512 MiB and fails if median RSS in the final 100 renders
+exceeds the median of renders 101–200 by more than 64 MiB.
+
+### Voice settings
+
 - **Piper:** the guided English voice uses a length scale of `1.25` unless
   overridden. The worker uses the sample rate in the voice's model metadata.
 - **Kokoro:** the guided English blend is `bm_george:70,bm_lewis:30`. Compatible

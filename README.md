@@ -6,7 +6,7 @@
 
 > “The build passed. I’m ready to publish when you approve.”
 
-**[Download for Windows x64](https://github.com/reitenji/jarvis-line/releases/download/v1.3.1/JarvisLine-Windows-x64-Setup.msi)** · [Portable ZIP](https://github.com/reitenji/jarvis-line/releases/download/v1.3.1/JarvisLine-windows-x86_64.zip) · **[Download for Mac](https://github.com/reitenji/jarvis-line/releases/download/v1.3.1/JarvisLine-macOS.dmg)** · [Linux CLI](#downloads-and-guides)
+**[Download for Windows x64](https://github.com/reitenji/jarvis-line/releases/download/v1.3.2/JarvisLine-Windows-x64-Setup.msi)** · [Portable ZIP](https://github.com/reitenji/jarvis-line/releases/download/v1.3.2/JarvisLine-windows-x86_64.zip) · **[Download for Mac](https://github.com/reitenji/jarvis-line/releases/download/v1.3.2/JarvisLine-macOS.dmg)** · [Linux CLI](#downloads-and-guides)
 
 <p align="center"><img src="docs/desktop-settings.png" width="824" alt="Jarvis Line 1.3.0 on Windows with English Piper, completion alerts and listening controls"></p>
 
@@ -50,19 +50,19 @@ To hear a delegated task finish, turn on **Include subagents** for that assistan
 
 ## Downloads and guides
 
-**[Jarvis Line v1.3.1](https://github.com/reitenji/jarvis-line/releases/tag/v1.3.1)** uses Rust and [GPUI](https://gpui.rs/) on both Windows and Mac. The interface is in English. Set the spoken language separately in **Speech** and choose a matching voice.
+**[Jarvis Line v1.3.2](https://github.com/reitenji/jarvis-line/releases/tag/v1.3.2)** uses Rust and [GPUI](https://gpui.rs/) on both Windows and Mac. The interface is in English. Set the spoken language separately in **Speech** and choose a matching voice.
 
 | Platform | Download | Guide |
 | --- | --- | --- |
-| Windows x64 | [Installer](https://github.com/reitenji/jarvis-line/releases/download/v1.3.1/JarvisLine-Windows-x64-Setup.msi) · [Portable ZIP](https://github.com/reitenji/jarvis-line/releases/download/v1.3.1/JarvisLine-windows-x86_64.zip) | [Install and use the tray](apps/windows/README.md) |
-| macOS on Apple silicon | [DMG](https://github.com/reitenji/jarvis-line/releases/download/v1.3.1/JarvisLine-macOS.dmg) | [Install, signing and upgrades](apps/macos/JarvisLine/README.md) |
-| Linux CLI preview | [x64](https://github.com/reitenji/jarvis-line/releases/download/v1.3.1/JarvisLine-linux-x86_64.tar.gz) · [ARM64](https://github.com/reitenji/jarvis-line/releases/download/v1.3.1/JarvisLine-linux-aarch64.tar.gz) | [Commands](docs/COMMANDS.md) · [Platform support](docs/SUPPORT-MATRIX.md#platforms) |
+| Windows x64 | [Installer](https://github.com/reitenji/jarvis-line/releases/download/v1.3.2/JarvisLine-Windows-x64-Setup.msi) · [Portable ZIP](https://github.com/reitenji/jarvis-line/releases/download/v1.3.2/JarvisLine-windows-x86_64.zip) | [Install and use the tray](apps/windows/README.md) |
+| macOS on Apple silicon | [DMG](https://github.com/reitenji/jarvis-line/releases/download/v1.3.2/JarvisLine-macOS.dmg) | [Install, signing and upgrades](apps/macos/JarvisLine/README.md) |
+| Linux CLI preview | [x64](https://github.com/reitenji/jarvis-line/releases/download/v1.3.2/JarvisLine-linux-x86_64.tar.gz) · [ARM64](https://github.com/reitenji/jarvis-line/releases/download/v1.3.2/JarvisLine-linux-aarch64.tar.gz) | [Commands](docs/COMMANDS.md) · [Platform support](docs/SUPPORT-MATRIX.md#platforms) |
 
-[SHA-256 checksums](https://github.com/reitenji/jarvis-line/releases/download/v1.3.1/SHA256SUMS) · [Release notes](CHANGELOG.md) · [Shared desktop guide](apps/desktop/README.md)
+[SHA-256 checksums](https://github.com/reitenji/jarvis-line/releases/download/v1.3.2/SHA256SUMS) · [Release notes](CHANGELOG.md) · [Shared desktop guide](apps/desktop/README.md)
 
 ## Upgrading
 
-**Installed 1.2.0 with Windows Setup?** Quit Jarvis Line from the tray and run the [1.3.1 installer](https://github.com/reitenji/jarvis-line/releases/download/v1.3.1/JarvisLine-Windows-x64-Setup.msi). The 1.2.0 updater can mistake that installation for a portable copy. Version 1.3.0 fixes detection for future updates.
+**Installed 1.2.0 with Windows Setup?** Quit Jarvis Line from the tray and run the [1.3.2 installer](https://github.com/reitenji/jarvis-line/releases/download/v1.3.2/JarvisLine-Windows-x64-Setup.msi). The 1.2.0 updater can mistake that installation for a portable copy. Version 1.3.0 fixes detection for future updates.
 
 For Mac and Windows portable starting with 1.2.0, and for installed Windows copies starting with 1.3.0, open **Updates → Check now**. If a newer stable version is available, choose **Install update…** and confirm. Jarvis verifies the package against GitHub’s SHA-256 digest, then opens the Windows installer, launches a new portable copy or replaces and reopens the Mac app. Your settings and downloaded voices stay in place. Resume listening in the new version. [Upgrade steps for each package](apps/desktop/README.md#updates)
 

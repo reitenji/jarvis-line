@@ -286,8 +286,8 @@ jarvis-line update check
 ```
 
 ```text
-Current version: 1.3.1
-Latest version: 1.3.1
+Current version: 1.3.2
+Latest version: 1.3.2
 Jarvis Line is up to date.
 ```
 

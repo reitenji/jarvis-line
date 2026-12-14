@@ -1,15 +1,15 @@
 # Jarvis Line for Windows
 
-Listen to Codex or Claude Code from the Windows notification area. Version 1.3.1 ships the [shared Rust and GPUI desktop](../desktop/README.md) for Windows x64.
+Listen to Codex or Claude Code from the Windows notification area. Version 1.3.2 ships the [shared Rust and GPUI desktop](../desktop/README.md) for Windows x64.
 
-[Download the MSI](https://github.com/reitenji/jarvis-line/releases/download/v1.3.1/JarvisLine-Windows-x64-Setup.msi) · [Download the portable ZIP](https://github.com/reitenji/jarvis-line/releases/download/v1.3.1/JarvisLine-windows-x86_64.zip) · [Release notes and checksums](https://github.com/reitenji/jarvis-line/releases/tag/v1.3.1)
+[Download the MSI](https://github.com/reitenji/jarvis-line/releases/download/v1.3.2/JarvisLine-Windows-x64-Setup.msi) · [Download the portable ZIP](https://github.com/reitenji/jarvis-line/releases/download/v1.3.2/JarvisLine-windows-x86_64.zip) · [Release notes and checksums](https://github.com/reitenji/jarvis-line/releases/tag/v1.3.2)
 
 ## Install or upgrade
 
 - **Installer** — Run the MSI for your Windows account and open Jarvis Line from Start.
 - **Portable ZIP** — Extract the entire archive and open `JarvisLine.exe`. Leave the adjacent folders together.
 - **Updating from 1.1.0** — Stop listening and choose **Quit manager** before running the new MSI or extracting the new ZIP into a separate folder. Both packages keep the same per-user settings and downloaded voices.
-- **Updating an installed 1.2.0 copy** — Stop listening, choose **Quit manager** from the tray, then run the 1.3.1 MSI. The 1.2.0 updater can select the ZIP by mistake. Reopen Jarvis Line from Start and resume listening from **General**.
+- **Updating an installed 1.2.0 copy** — Stop listening, choose **Quit manager** from the tray, then run the 1.3.2 MSI. The 1.2.0 updater can select the ZIP by mistake. Reopen Jarvis Line from Start and resume listening from **General**.
 - **Updating a portable 1.2.0 copy or any 1.3.0 or later copy** — Open **Updates → Check now**. Confirm a newer release to have Jarvis verify its package. Complete the MSI wizard and reopen the app, or let Jarvis launch the new portable copy in a separate folder. [Update details](../desktop/README.md#updates)
 
 The portable ZIP uses the same per-user settings and voices as the MSI. When a portable installation moves, disconnect direct hooks pointing at the old copy and reconnect them from the new one. Check any [plugin runtime override](../../docs/CODEX-PLUGIN.md#connect-the-runtime) as well.

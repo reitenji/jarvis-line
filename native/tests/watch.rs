@@ -193,6 +193,16 @@ fn input_cancellation_and_permission_hooks_share_the_consumer_contract() {
     let job = rt.json(queue)["jobs"][0].clone();
     assert_eq!(job["correlation_token"], "ba7816bf8f01cfea4141");
     assert_eq!(job["jarvis_line"], "Your input is needed: Release.");
+    writeln!(f,"{}",json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"unrelated"}})).unwrap();
+    let end = f.metadata().unwrap().len();
+    wait(|| {
+        rt.json(state)["__watch_offsets__"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|v| v["offset"] == end)
+    });
+    assert_eq!(rt.json(queue)["jobs"], json!([job]));
     writeln!(f,"{}",json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"abc","output":"private_fixture"}})).unwrap();
     wait(|| rt.json(queue)["jobs"] == json!([]));
     use sha2::{Digest, Sha256};
