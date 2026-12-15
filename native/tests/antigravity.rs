@@ -229,3 +229,31 @@ fn install_and_uninstall_manage_one_named_entry() {
     assert!(!rt.run(&["install", "antigravity"], "").status.success());
     assert_eq!(fs::read_to_string(&file).unwrap(), "{ not json");
 }
+
+#[test]
+fn setup_plan_accepts_antigravity_only_as_its_own_target() {
+    let rt = Runtime::new(json!({}));
+    let printed = rt.run(
+        &[
+            "instructions",
+            "print",
+            "antigravity",
+            "--language",
+            "English",
+        ],
+        "",
+    );
+    assert!(printed.status.success(), "{printed:?}");
+    assert!(String::from_utf8_lossy(&printed.stdout).contains("Jarvis line:"));
+    let plan = json!({"version":1,"tts":"system","speak_mode":"off","language":"English",
+        "agent_target":"codex","instruction_scope":"project","start_runtime":false,
+        "install_antigravity_hook":true});
+    let out = rt.run(&["setup", "apply", "--stdin", "--json"], &plan.to_string());
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["ok"], false);
+    assert_eq!(
+        report["error"],
+        "Antigravity hook installation requires the antigravity target"
+    );
+    assert!(!rt.0.join(".gemini").exists());
+}

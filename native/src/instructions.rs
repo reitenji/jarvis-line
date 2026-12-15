@@ -56,7 +56,9 @@ pub fn snippet(args: &[OsString]) -> Option<String> {
                 }
             }
             "--apply-tts" if inline.is_none() => {}
-            "agents" | "codex" | "claude" | "gemini" if !has_target && inline.is_none() => {
+            "agents" | "codex" | "claude" | "gemini" | "antigravity"
+                if !has_target && inline.is_none() =>
+            {
                 has_target = true;
             }
             _ => return None,
@@ -108,7 +110,7 @@ pub fn command(args: &[OsString]) -> Result<(), String> {
                     language = v.trim();
                 }
             }
-            "agents" | "codex" | "claude" | "gemini" if inline.is_none() => {
+            "agents" | "codex" | "claude" | "gemini" | "antigravity" if inline.is_none() => {
                 target = s;
                 values.push(arg.clone());
             }

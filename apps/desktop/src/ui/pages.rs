@@ -96,7 +96,7 @@ impl Desktop {
                 ),
                 setting(
                     "Integrations",
-                    "Codex and Claude Code",
+                    "Codex, Claude Code and Antigravity",
                     self.button(cx, "connection", "Manage", Navigate(Page::Integrations)),
                 ),
             ],
@@ -598,9 +598,12 @@ impl Desktop {
             }
             Assistant::Codex => {
                 "Paste the spoken-line instructions in AGENTS.md. Review any new commands in Codex under /hooks and start a new session."
-            } // Setup Assistant does not offer Antigravity; connect it in Integrations.
+            }
+            Assistant::Antigravity if self.setup[agent.hook_key()] == true => {
+                "Paste the spoken-line instructions in your project’s AGENTS.md, or in ~/.gemini/GEMINI.md for every project. Start a new Antigravity conversation to load the hooks."
+            }
             Assistant::Antigravity => {
-                "Paste the spoken-line instructions in AGENTS.md. Connect Antigravity in Integrations, then start a new conversation."
+                "Paste the spoken-line instructions in your project’s AGENTS.md, or in ~/.gemini/GEMINI.md for every project. Connect Antigravity in Integrations, then start a new conversation."
             }
         };
         let actions = row()
@@ -650,10 +653,10 @@ impl Desktop {
                     format!("{} hooks", agent.label()),
                     "Applies to this account.",
                     hint(if data[agent.hook_key()] == true {
-                        if agent == Assistant::Claude {
-                            "Register and enable speech"
-                        } else {
+                        if agent == Assistant::Codex {
                             "Register"
+                        } else {
+                            "Register and enable speech"
                         }
                     } else {
                         "Keep unchanged"
@@ -728,15 +731,15 @@ impl Desktop {
                 cx,
                 Setup,
                 agent.hook_key(),
-                if agent == Assistant::Claude {
-                    "Connect Claude Code"
-                } else {
-                    "Register direct Codex hooks"
+                match agent {
+                    Assistant::Claude => "Connect Claude Code",
+                    Assistant::Antigravity => "Connect Antigravity",
+                    Assistant::Codex => "Register direct Codex hooks",
                 },
-                if agent == Assistant::Claude {
-                    "Register hooks and enable speech for this account."
-                } else {
+                if agent == Assistant::Codex {
                     "Leave off if using the plugin."
+                } else {
+                    "Register hooks and enable speech for this account."
                 },
             ),
             self.switch(

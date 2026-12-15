@@ -1,6 +1,6 @@
 # Jarvis Line for Antigravity
 
-Jarvis Line can speak when Antigravity finishes a turn. The integration is part of the native runtime on macOS and Linux. The Mac app offers it under **Integrations**. Windows does not include it yet.
+Jarvis Line can speak when Antigravity finishes a turn. The integration is part of the native runtime on macOS and Linux. The Mac app offers it in **Setup Assistant** and under **Integrations**. Windows does not include it yet.
 
 ## Connect Antigravity
 

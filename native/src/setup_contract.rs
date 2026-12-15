@@ -1,7 +1,7 @@
 //! Reviewed setup request shared by the packaged native CLIs.
 use serde_json::{json, Value};
 type R<T> = Result<T, String>;
-const TARGETS: [&str; 4] = ["agents", "codex", "claude", "gemini"];
+const TARGETS: [&str; 5] = ["agents", "codex", "claude", "gemini", "antigravity"];
 pub(crate) const MODES: [&str; 3] = ["final_only", "commentary_and_final", "off"];
 pub(crate) const BACKENDS: [&str; 5] = ["kokoro", "system", "macos", "command", "piper"];
 #[path = "setup_language.rs"]
@@ -30,6 +30,7 @@ pub(crate) fn plan(mut p: Value) -> R<Value> {
         "accept_piper_license",
         "install_codex_hook",
         "install_claude_hook",
+        "install_antigravity_hook",
         "start_runtime",
         "test_voice",
     ];
@@ -170,6 +171,14 @@ pub(crate) fn plan(mut p: Value) -> R<Value> {
     }
     if p["install_claude_hook"] == true && p["agent_target"] != "claude" {
         return Err("Claude Code hook installation requires the claude target".into());
+    }
+    if p["install_antigravity_hook"] == true {
+        if cfg!(windows) {
+            return Err("Antigravity hook installation is not available on Windows yet".into());
+        }
+        if p["agent_target"] != "antigravity" {
+            return Err("Antigravity hook installation requires the antigravity target".into());
+        }
     }
     if !p["project_path"].is_null() {
         if p["project_path"].as_str().is_none_or(|s| s.contains('\0')) {

@@ -78,7 +78,8 @@ impl Assistant {
             None => Ok(Self::Codex),
             Some(target) if target == "codex" => Ok(Self::Codex),
             Some(target) if target == "claude" => Ok(Self::Claude),
-            _ => Err("Choose Codex or Claude Code in Setup Assistant.".into()),
+            Some(target) if target == "antigravity" => Ok(Self::Antigravity),
+            _ => Err("Choose Codex, Claude Code or Antigravity in Setup Assistant.".into()),
         }
     }
     pub fn instruction_file(self) -> &'static str {

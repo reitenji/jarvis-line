@@ -158,6 +158,8 @@ fn guidance(bin: &Path, p: &Value) -> R<Value> {
     let (file, global) = match target {
         "claude" => ("CLAUDE.md", "~/.claude/CLAUDE.md"),
         "gemini" => ("GEMINI.md", "~/.gemini/GEMINI.md"),
+        // Antigravity reads a project's AGENTS.md; its account-wide file is GEMINI.md.
+        "antigravity" => ("AGENTS.md", "~/.gemini/GEMINI.md"),
         _ => ("AGENTS.md", "~/.codex/AGENTS.md"),
     };
     let output = std::process::Command::new(bin.join("jarvis-line"))
@@ -308,6 +310,11 @@ fn perform(h: &Path, bin: &Path, p: &Value, steps: &mut Vec<Value>) -> R<()> {
         steps.push(json!({"name":"codex_hook","ok":r.is_ok(),"code":if r.is_ok(){0}else{1}}));
         r?;
     }
+    if p["install_antigravity_hook"] == true {
+        let r = super::antigravity::edit(h, bin, true);
+        steps.push(json!({"name":"antigravity_hook","ok":r.is_ok(),"code":if r.is_ok(){0}else{1}}));
+        r?;
+    }
     if p["install_claude_hook"] == true {
         let r = super::claude::edit(h, bin, true);
         steps.push(json!({"name":"claude_hook","ok":r.is_ok(),"code":if r.is_ok(){0}else{1}}));
@@ -329,7 +336,9 @@ fn perform(h: &Path, bin: &Path, p: &Value, steps: &mut Vec<Value>) -> R<()> {
     let selected = v[k]["ok"] == true;
     let runtime = v["watcher"]["ok"] == true && v["audio_worker"]["ok"] == true;
     let waiting = start
-        && (v["codex_hook_installed"] == true || v["claude_hook_installed"] == true)
+        && (v["codex_hook_installed"] == true
+            || v["claude_hook_installed"] == true
+            || v["antigravity_hook_installed"] == true)
         && v["watcher"]["ok"] == false
         && v["audio_worker"]["running"] == false
         && v["queue_jobs"] == 0

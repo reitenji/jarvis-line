@@ -269,7 +269,7 @@ impl Desktop {
             Form::Integrations => &mut self.integrations.values,
             Form::Setup => {
                 if key == "agent_target" && self.setup[key] != value {
-                    for assistant in [Assistant::Codex, Assistant::Claude] {
+                    for assistant in [Assistant::Codex, Assistant::Claude, Assistant::Antigravity] {
                         self.setup[assistant.hook_key()] = false.into();
                     }
                 }
@@ -471,6 +471,13 @@ impl Desktop {
                         self.overlay=Some(Overlay::Confirm(
                             "Connect Claude Code?".into(),
                             "Register hooks for this account and allow Jarvis Line to read local sessions in ~/.claude/projects for spoken updates. The instruction scope only determines where to paste CLAUDE.md instructions.".into(),
+                            Action::Setup(data),
+                        ));
+                    }
+                    Ok(data) if data["install_antigravity_hook"] == true => {
+                        self.overlay=Some(Overlay::Confirm(
+                            "Connect Antigravity?".into(),
+                            "Add Jarvis hooks for this account and allow Jarvis Line to read the newest reply from local Antigravity conversation logs in ~/.gemini for spoken updates.".into(),
                             Action::Setup(data),
                         ));
                     }
