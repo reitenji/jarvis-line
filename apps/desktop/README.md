@@ -110,7 +110,7 @@ For the Windows ZIP and macOS DMG, Jarvis keeps the previous copy while it check
 
 ## Development
 
-The shipped UI is in `apps/desktop/src`. The older Win32 and SwiftUI interfaces remain in the platform directories as legacy source. Those directories also contain active installer or app-bundle resources.
+The shipped UI is in `apps/desktop/src`. The older Win32 interface remains in `apps/windows` as legacy source. The platform directories also contain active installer or app-bundle resources.
 
 Use stable Rust and the Windows SDK with MSVC on Windows, or Xcode on Apple silicon. Run from the repository root.
 

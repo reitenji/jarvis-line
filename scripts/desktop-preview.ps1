@@ -1,5 +1,5 @@
 # Build a separate portable preview on a disposable GitHub-hosted machine.
-# Keep both the Swift manager and the Win32 manager out of these archives.
+# Keep the Win32 manager out of these archives.
 #requires -Version 7.4
 param(
     [Parameter(Mandatory)]
