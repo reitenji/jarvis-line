@@ -194,6 +194,7 @@ impl Desktop {
         match self.page {
             Page::Integrations => self.integrations.dirty(),
             Page::Models => self.voice.dirty(),
+            Page::Library => self.library.profile.dirty(),
             Page::Setup | Page::Review | Page::Complete => false,
             _ => self.prefs.dirty(),
         }

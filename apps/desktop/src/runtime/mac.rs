@@ -44,12 +44,11 @@ impl Runtime {
         Ok(report)
     }
 
-    pub(super) fn mac_voices(&self) -> Result<Value> {
-        let cfg = self.json(&["config", "get"], None)?;
+    pub(super) fn mac_voices(&self, cfg: &Value) -> Result<Value> {
         let view = self.json(&["setup", "inspect", "--json"], None)?;
         let mut current = json!({"fallback_tts":null,"voice":"bm_george:70,bm_lewis:30",
             "lang":"en-gb","speed":1.08,"warm_tts":true,"warm_tts_text":"Ready.",
-            "system_rate":200,"system_voice":null});
+            "system_rate":null,"system_voice":null});
         let tts = &view["current"]["tts"];
         for (key, v) in current.as_object_mut().unwrap() {
             let field = match (tts.as_str(), key.as_str()) {
@@ -64,20 +63,42 @@ impl Runtime {
         let catalog = &view["ui_options"];
         let mut opts = json!({"voice":catalog["voice"],"lang":catalog["lang"],"speed":catalog["speed"],
             "warm_tts":[true,false],"warm_tts_text":catalog["warm_tts_text"],"system_rate":catalog["system_rate"]});
+        if *tts == "system"
+            && let Some(rates) = opts["system_rate"].as_array_mut()
+        {
+            rates.insert(0, Value::Null);
+        }
+        if let Some(languages) = opts["lang"].as_array_mut() {
+            languages.retain(|code| {
+                matches!(
+                    (view["current"]["line_language"].as_str(), code.as_str()),
+                    (Some("English"), Some("en-gb" | "en-us"))
+                        | (Some("French"), Some("fr-fr"))
+                        | (Some("Italian"), Some("it"))
+                        | (Some("Japanese"), Some("ja"))
+                        | (Some("Chinese"), Some("cmn"))
+                )
+            });
+        }
         let mut fallback = vec![Value::Null];
         for item in view["backend_options"].as_array().into_iter().flatten() {
-            if item["ready"] == true && &item["id"] != tts {
+            if item["ready"] == true && item["available"] == true && &item["id"] != tts {
                 fallback.push(item["id"].clone());
             }
         }
         opts["fallback_tts"] = fallback.into();
         let mut voices = vec![Value::Null];
-        let output = Command::new("/usr/bin/say")
-            .args(["-v", "?"])
-            .stdin(Stdio::null())
-            .output()
-            .ok()
-            .filter(|out| out.status.success());
+        let system = super::voice_field(tts, "system_voice");
+        let output = system
+            .then(|| {
+                Command::new("/usr/bin/say")
+                    .args(["-v", "?"])
+                    .stdin(Stdio::null())
+                    .output()
+                    .ok()
+                    .filter(|out| out.status.success())
+            })
+            .flatten();
         if let Some(out) = &output {
             let listing = String::from_utf8_lossy(&out.stdout);
             voices.extend(voice_names(&listing).map(Value::from));
@@ -92,11 +113,9 @@ impl Runtime {
                 && model["detail"] == "No app-managed installation.")
                 .into();
         }
-        let error = output
-            .is_none()
-            .then_some("Could not list installed Mac voices.");
+        let error = (system && output.is_none()).then_some("Could not list installed Mac voices.");
         Ok(
-            json!({"tts":tts,"values":current,"options":opts,"models":models,"voice_list_error":error}),
+            json!({"tts":tts,"config_exists":view["config_exists"],"values":current,"options":opts,"models":models,"voice_list_error":error}),
         )
     }
 }

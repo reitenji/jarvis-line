@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.0 - 2026-12-14
+
+- Manage Piper and Kokoro models in Voice Library. Preview voices, link local files, save model-specific settings and remove unused downloads.
+- Keep only the active local model ready while listening. Turn off **Keep model loaded** to release it after synthesis.
+- Preserve the previous listening state across supported in-app updates and apply the saved Dock preference at launch.
+- Show the installed version and available update together, with a direct link to the latest stable release.
+
 ## 1.3.2 - 2026-12-14
 
 - Hand off pending speech after the current line when a worker exceeds its memory threshold, even with a continuously busy queue.

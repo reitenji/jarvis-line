@@ -14,15 +14,15 @@ mod diagnostics;
 #[path = "windows/management/hooks.rs"]
 mod hooks;
 #[path = "windows/management/io.rs"]
-mod io;
+pub(crate) mod io;
 #[path = "windows/management/models.rs"]
-mod models;
+pub(crate) mod models;
 mod plugin;
 pub(crate) mod runtime;
 #[path = "windows/management/setup.rs"]
 mod setup;
 #[path = "windows/management/store.rs"]
-mod store;
+pub(crate) mod store;
 #[path = "windows/management/uninstall_data.rs"]
 mod uninstall_data;
 #[path = "windows/management/voice_preferences.rs"]

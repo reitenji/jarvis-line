@@ -4,7 +4,7 @@ use std::process::ExitCode;
 const COMMANDS: &[(&str, &str)] = &[
     ("setup", "inspect --json [--language NAME] [--with-status] | apply --stdin --json [--managed] | --default"),
     ("init", "[--codex] [--claude] [--language NAME] [--test]"),
-    ("voice", "list --json | uninstall VOICE --yes --json | uninstall-app --yes [--keep-voices] --json"),
+    ("voice", "list --json | library --stdin | download VOICE --accept-license | uninstall VOICE --yes --json | uninstall-app --yes [--keep-voices] --json"),
     ("install", "codex | claude"), ("uninstall", "codex | claude"), ("start", "[--test]"), ("stop", ""), ("restart", "[--test]"),
     ("integrations", "get --json | patch --stdin --json"),
     ("audio", "devices --json"),

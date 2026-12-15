@@ -1,10 +1,10 @@
 # Support matrix
 
-Jarvis Line v1.3.2 ships a shared Rust and GPUI desktop for Windows x64 and Apple silicon Macs. Linux uses the native CLI.
+Jarvis Line v1.4.0 ships a shared Rust and GPUI desktop for Windows x64 and Apple silicon Macs. Linux uses the native CLI.
 
 ## Platforms
 
-[Release downloads and SHA-256 checksums](https://github.com/reitenji/jarvis-line/releases/tag/v1.3.2) · [Build verification](RUST-RUNTIME.md#verify-a-build)
+[Release downloads and SHA-256 checksums](https://github.com/reitenji/jarvis-line/releases/tag/v1.4.0) · [Build verification](RUST-RUNTIME.md#verify-a-build)
 
 | Platform | Packages | Controls and limits |
 | --- | --- | --- |
@@ -21,8 +21,8 @@ Both desktop apps share [the same settings window](../apps/desktop/README.md). L
 | Page | Available controls |
 | --- | --- |
 | General | Voice test, start or stop listening, Setup Assistant and taskbar or Dock preference |
-| Speech | Global speech, mode, language, quiet hours, spoken length, attention alerts, completion chime, game mode, repeat filtering and project rules |
-| Voice | Engine, volume, fallback, system voice, Kokoro options, managed downloads, output device and per-assistant Piper voices |
+| Speech | Global speech, mode, quiet hours, spoken length, attention alerts, completion chime, game mode, repeat filtering and project rules |
+| Voice | Engine, spoken language, volume, fallback, engine-specific options, managed downloads, external package status, output device and per-assistant Piper voices |
 | Updates | Stable release check, automatic check interval and confirmed, digest-verified package update |
 | Reliability | Watcher, worker, pending queue, recovery actions, delivery and skip reasons, log paths and storage review |
 | Advanced | Appearance, portable settings, queue size, speech without a prefix and a custom speech executable |

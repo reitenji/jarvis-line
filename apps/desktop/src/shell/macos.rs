@@ -40,7 +40,16 @@ pub(super) fn activate(window: &Window, cx: &App) {
     window.activate_window();
 }
 
-fn apply(show: bool, cx: &mut App) {
+pub(crate) fn start_policy(app: gpui::Application, show: bool) -> gpui::Application {
+    // Avoid registering as a regular Dock app before the first window opens.
+    if show {
+        app
+    } else {
+        app.with_windowing(gpui::WindowingRequest::Headless)
+    }
+}
+
+pub(super) fn apply(show: bool, cx: &mut App) {
     cx.set_activation_policy(if show {
         ActivationPolicy::Regular
     } else {
@@ -48,12 +57,10 @@ fn apply(show: bool, cx: &mut App) {
     });
 }
 
-pub(super) fn load_taskbar(cx: &mut App) -> bool {
+pub(super) fn load_taskbar() -> bool {
     let defaults = NSUserDefaults::standardUserDefaults();
     let key = ns_string!("showDockIcon");
-    let show = defaults.objectForKey(key).is_none() || defaults.boolForKey(key);
-    apply(show, cx);
-    show
+    defaults.objectForKey(key).is_none() || defaults.boolForKey(key)
 }
 
 pub(super) fn save_taskbar(show: bool, _window: &Window, cx: &mut App) -> Result<(), String> {

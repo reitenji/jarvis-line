@@ -234,6 +234,7 @@ impl Desktop {
     fn footer(&self, cx: &Context<Self>) -> Div {
         let p = self.palette;
         let dirty = self.current_dirty();
+        let progress = format!("Downloading model · {}%", self.library.percent);
         let text = match self.queued.as_ref().or(self.pending.as_ref()) {
             Some(Action::InstallUpdate(_)) => "Downloading and verifying the update…",
             Some(Action::CheckUpdate) => "Checking GitHub for updates…",
@@ -244,7 +245,7 @@ impl Desktop {
                 "Changes are ready to apply."
             }
             Some(Action::Inspect | Action::Maintenance) | None => "",
-            Some(Action::Download(_)) => "Downloading and verifying the model…",
+            Some(Action::Download(_)) => &progress,
             Some(Action::TestVoice) => "Playing the voice sample…",
             Some(_) => "Working…",
         };
@@ -267,6 +268,9 @@ impl Desktop {
                     .opacity(1.)
                     .text_color(rgb(if self.error { p.red } else { p.muted })),
             )
+            .when(self.library.transfer.is_some(), |r| {
+                r.child(self.button(cx, "cancel-download", "Cancel", Intent::CancelDownload))
+            })
             .when(dirty && !self.busy(), |r| {
                 r.child(self.button(cx, "revert", "Revert", Intent::Revert))
                     .child(self.primary(cx, "apply", "Apply", Intent::Save))
@@ -654,12 +658,28 @@ impl Render for Desktop {
                             .text_size(px(25.))
                             .line_height(px(32.)),
                     )
-                    .child(self.button(
-                        cx,
-                        "refresh",
-                        "Refresh",
-                        Intent::Run(self.refresh_action()),
-                    )),
+                    .when(self.page != Page::Updates, |r| {
+                        r.child(self.button(
+                            cx,
+                            "refresh",
+                            "Refresh",
+                            Intent::Run(self.refresh_action()),
+                        ))
+                    })
+                    .when(
+                        self.page == Page::Updates
+                            && self.release["latest"]
+                                .as_str()
+                                .is_some_and(crate::updater::newer),
+                        |r| {
+                            r.child(self.button(
+                                cx,
+                                "check-now",
+                                "Check again",
+                                Intent::Run(Action::CheckUpdate),
+                            ))
+                        },
+                    ),
             )
             .child(
                 col()

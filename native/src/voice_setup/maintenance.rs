@@ -8,6 +8,11 @@ use std::process::Command;
 
 fn restriction(v: &Voice, cfg: &Value) -> io::Result<Option<&'static str>> {
     let root = v.path()?;
+    if crate::library::referenced(cfg, v.id, &root.join("models").join(v.assets[0].name)) {
+        return Ok(Some(
+            "Change the assistant voice before removing this download.",
+        ));
+    }
     let path = root.to_str().ok_or_else(|| bad("Non-UTF8 model path"))?;
     let rel = root
         .strip_prefix(home()?)

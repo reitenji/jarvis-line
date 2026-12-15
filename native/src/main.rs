@@ -8,6 +8,7 @@ mod instruction_file;
 mod instructions;
 #[cfg(unix)]
 mod legacy_voice;
+mod library;
 #[cfg(unix)]
 mod management;
 #[cfg(unix)]
@@ -15,6 +16,7 @@ mod plugin_hook;
 #[cfg(unix)]
 mod queue_cli;
 mod system_speech;
+mod transfer;
 mod update_settings;
 #[cfg(unix)]
 mod voice_setup;
@@ -41,6 +43,14 @@ fn main() -> ExitCode {
         return code;
     }
     match args.as_slice() {
+        [cmd, sub, flag] if cmd == "voice" && sub == "library" && flag == "--stdin" => {
+            return report(library::run())
+        }
+        [cmd, sub, id, flag]
+            if cmd == "voice" && sub == "download" && flag == "--accept-license" =>
+        {
+            return report(transfer::run(id.to_str().unwrap_or_default()))
+        }
         #[cfg(any(windows, target_os = "macos"))]
         [cmd, sub, flag] if cmd == "audio" && sub == "devices" && flag == "--json" => {
             return report(

@@ -324,6 +324,20 @@ pub(super) fn make_plan(request: &Value, windows: bool) -> Result<Value> {
 
 // The Windows voice API validates the original voice snapshot as well as the patch.
 // Do the same for the macOS adapter before passing a restricted config patch.
+pub(crate) fn local_voice(tts: &Value) -> bool {
+    matches!(tts.as_str(), Some("piper" | "kokoro"))
+}
+
+pub(crate) fn voice_field(tts: &Value, key: &str) -> bool {
+    match key {
+        "fallback_tts" => true,
+        "warm_tts" => local_voice(tts),
+        "voice" | "lang" | "speed" | "warm_tts_text" => tts == "kokoro",
+        "system_voice" | "system_rate" => matches!(tts.as_str(), Some("system" | "macos")),
+        _ => false,
+    }
+}
+
 pub(super) fn voice_request(input: &Value, inventory: &Value) -> Result<Value> {
     let current = &inventory["values"];
     if input.get("before").is_some_and(|s| s != current)
@@ -337,7 +351,8 @@ pub(super) fn voice_request(input: &Value, inventory: &Value) -> Result<Value> {
         if current.get(k) == Some(v) {
             continue;
         }
-        if current.get(k).is_none()
+        if !voice_field(&inventory["tts"], k)
+            || current.get(k).is_none()
             || !inventory["options"][k]
                 .as_array()
                 .is_some_and(|opts| opts.contains(v))

@@ -137,7 +137,7 @@ fn preference() -> Option<PathBuf> {
         .map(|base| base.join("Jarvis Line/hide-taskbar"))
 }
 
-pub(super) fn load_taskbar(_cx: &mut App) -> bool {
+pub(super) fn load_taskbar() -> bool {
     preference().is_none_or(|path| !path.exists())
 }
 

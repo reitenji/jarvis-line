@@ -178,14 +178,17 @@ pub(super) fn save(h: &Path, edits: &Value, expected: Option<&Value>, backup: bo
         return Err("Settings changed; retry".into());
     }
     let mut config = if expected.is_none() {
-        overlay(
-            if path.is_none() {
-                catalog(h)?["patch_defaults"].clone()
-            } else {
-                old.clone()
-            },
-            edits,
-        )?
+        let mut base = if path.is_none() {
+            catalog(h)?["patch_defaults"].clone()
+        } else {
+            old.clone()
+        };
+        // The preview's model and tempo are implicit in its command. Resolve
+        // them before a voice switch makes that command inactive.
+        if edits.get("tts").is_some_and(|tts| tts != "command") {
+            crate::legacy_voice::apply(h, &mut base);
+        }
+        overlay(base, edits)?
     } else {
         edits.clone()
     };

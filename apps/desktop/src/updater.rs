@@ -233,15 +233,15 @@ fn validate_executables(root: &Path, required: &[&str]) -> Outcome<()> {
 pub fn instructions() -> &'static str {
     #[cfg(windows)]
     if package() == MSI {
-        return "After verification, listening will pause and Jarvis Line will close. Finish Windows Setup, then reopen Jarvis Line and resume listening. Your settings stay in place.";
+        return "Finish Windows Setup and reopen Jarvis Line within 24 hours to restore the previous listening state. Your settings and voices stay in place.";
     }
     #[cfg(windows)]
     {
-        "Disconnect direct hooks in this copy before updating. After verification, listening pauses and the new copy opens in a separate folder. Reconnect hooks there and resume listening."
+        "Disconnect direct hooks before updating. The new copy opens in a separate folder with the same listening state. Reconnect hooks there."
     }
     #[cfg(target_os = "macos")]
     {
-        "After verification, listening will pause. Jarvis Line will replace this app and reopen. Resume listening in the new version. Your settings stay in place."
+        "Jarvis Line will verify the download, replace this app and reopen with the same listening state. Your settings and voices stay in place."
     }
 }
 

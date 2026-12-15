@@ -12,6 +12,7 @@ if [[ ${1:-} == attempt ]]; then
         [[ ! -f "$fixture/denied" ]] || die "fixture: read denied"
         cat "$fixture/release" ;;
       "POST /releases")
+        jq -e '.name == "v1" and (.body | contains("Latest stable release") and contains("v1/JarvisLine-macOS.dmg") and contains("<details>"))' <<< "$3" >/dev/null || die "Missing release summary"
         jq -e --arg sha "$commit" '.target_commitish == $sha and .tag_name == "v1"' <<< "$3" >/dev/null
         echo create >> "$fixture/writes"
         echo '{"id":7,"tag_name":"v1"}' | tee "$fixture/release" ;;
@@ -47,7 +48,7 @@ source "$here/release.sh"
 )
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
-export fixture GITHUB_REF=refs/tags/v1 GITHUB_REF_NAME=v1 GIT_ALLOW_PROTOCOL=file
+export fixture GITHUB_REF=refs/tags/v1 GITHUB_REF_NAME=v1 GITHUB_REPOSITORY=fixture/example GIT_ALLOW_PROTOCOL=file
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 git init -q --template= "$fixture/repo"

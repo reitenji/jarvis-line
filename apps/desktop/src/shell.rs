@@ -22,6 +22,8 @@ mod platform;
 #[cfg(target_os = "macos")]
 #[path = "shell/macos.rs"]
 mod platform;
+#[cfg(all(feature = "visual-tests", target_os = "macos"))]
+pub(crate) use platform::start_policy;
 
 enum Request {
     Playback(Option<u32>),
@@ -82,6 +84,9 @@ pub fn run() {
     }
 
     let app = gpui_platform::application().with_quit_mode(QuitMode::Explicit);
+    let taskbar = platform::load_taskbar();
+    #[cfg(target_os = "macos")]
+    let app = platform::start_policy(app, taskbar);
     let reopen = tx.clone();
     app.on_reopen(move |cx| {
         if cx.has_global::<Shell>() {
@@ -105,7 +110,6 @@ pub fn run() {
                 None
             }
         };
-        let taskbar = platform::load_taskbar(cx);
         let desktop = cx.new(|cx| Desktop::new(false, cx));
         if let Some(error) = tray_error {
             desktop.update(cx, |app, _| app.message(error, true));
@@ -361,6 +365,11 @@ fn show_settings(source: SettingsSource, cx: &mut App) {
         let result = task.await;
         cx.update(|cx| {
             cx.global_mut::<Shell>().settings_opening = false;
+            #[cfg(target_os = "macos")]
+            if result.is_ok() {
+                // Read live preference: the user can toggle while a window opens.
+                platform::apply(shows_taskbar(cx), cx);
+            }
             if let Err(error) = result {
                 eprintln!("Unable to open Jarvis Line settings: {error}");
                 tray_message("Settings failed · Retry", cx);

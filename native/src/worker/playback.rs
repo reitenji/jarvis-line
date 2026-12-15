@@ -426,19 +426,6 @@ fn custom(cfg: &Value, text: &str, dir: &Path, guard: &Guard) -> Result<()> {
     unreachable!()
 }
 
-pub(super) fn warm(cfg: &Value) -> Result<()> {
-    let text = cfg["warm_tts_text"]
-        .as_str()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("Ready.");
-    // The voice module retains one ORT session when warm_tts is on; never play or persist warm PCM.
-    let mut selected = cfg.clone();
-    selected["tts"] = "kokoro".into();
-    jarvis_line_native::voices::synthesize_wav(&selected, text)
-        .map(drop)
-        .map_err(|_| Error::Before("warm_failed"))
-}
-
 fn live_mode(backend: &str, cfg: &Value) -> bool {
     let mode = field(cfg, "playback_mode").trim();
     if backend == "piper" {

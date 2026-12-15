@@ -126,12 +126,18 @@ fn inspection(
         let ready = result.is_ok();
         let detail = result.err().unwrap_or("Ready".into());
         let asset = matches!(id, "kokoro" | "piper");
-        let available = if asset { en } else { ready };
+        let linked = asset && !en && ready && crate::library::profile_matches(&cfg, id, &lang);
+        let available = if asset { en || linked } else { ready };
+        let label = if linked && id == "piper" {
+            "Piper local"
+        } else {
+            label
+        };
         let recommend = !recommended && available && ready && id != "piper";
         recommended |= recommend;
         env[format!("{key}_ready")] = ready.into();
         env[format!("{key}_detail")] = detail.clone().into();
-        choices.push(json!({"id":id,"label":label,"available":available,"ready":ready,"recommended":recommend,"requires_install":asset&&en&&!ready,"detail":if asset&&!en{"Verified local models support English only."}else{&detail}}));
+        choices.push(json!({"id":id,"label":label,"available":available,"ready":ready,"recommended":recommend,"requires_install":asset&&en&&!ready,"detail":if asset&&!available{"Verified local models support English only."}else{&detail}}));
     }
     report["environment"] = env;
     report["backend_options"] = choices.into();

@@ -2,6 +2,28 @@ use super::{append, chunks, lock_directory, synthesize, synthesize_in, write_wav
 use serde_json::json;
 
 #[test]
+fn warm_only_the_selected_model_once_per_change() {
+    let mut last = super::WarmVoice::default();
+    let mut cfg = json!({"tts":"piper","piper_model_path":"one","warm_tts":true});
+    assert!(last.changed(&cfg));
+    cfg["volume"] = 0.5.into();
+    assert!(!last.changed(&cfg));
+    cfg["piper_model_path"] = "two".into();
+    assert!(last.changed(&cfg));
+    cfg["tts"] = "kokoro".into();
+    assert!(last.changed(&cfg));
+    cfg["speech_enabled"] = false.into();
+    assert!(!last.changed(&cfg));
+    assert!(!last.enabled());
+    cfg["speech_enabled"] = true.into();
+    cfg["tts"] = "system".into();
+    assert!(!last.changed(&cfg));
+    cfg["tts"] = "piper".into();
+    cfg["warm_tts"] = false.into();
+    assert!(!last.changed(&cfg));
+}
+
+#[test]
 fn failed_synthesis_preserves_existing_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("output.wav");
@@ -232,6 +254,14 @@ fn real_models_render_with_tempo_and_volume() {
                 keep.then(|| expected.canonicalize().unwrap())
             );
             drop(cached);
+            let mut selection = super::WarmVoice::default();
+            selection.changed(&cfg);
+            assert_eq!(selection.after_job(), keep);
+            if keep {
+                selection.changed(&json!({"tts":"piper","piper_model_path":"other.onnx"}));
+                assert!(!selection.after_job());
+                assert!(selection.changed(&cfg));
+            }
             write_wav(&wav, &bytes).unwrap();
             assert_eq!(std::fs::read(&wav).unwrap(), bytes);
             let mut audio = hound::WavReader::new(std::io::Cursor::new(bytes)).unwrap();

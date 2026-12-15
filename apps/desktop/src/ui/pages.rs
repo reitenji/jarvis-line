@@ -47,6 +47,7 @@ impl Desktop {
             Page::Review => self.review_page(cx),
             Page::Complete => self.complete_page(cx),
             Page::Models => self.models(cx),
+            Page::Library => self.library_page(cx),
             Page::Storage => self.storage_page(cx),
         }
     }
@@ -162,7 +163,6 @@ impl Desktop {
         let updates = self.block(
             "Spoken updates",
             vec![
-                self.picker(cx, Settings, "line_language", "Language"),
                 self.picker(cx, Settings, "max_spoken_chars", "Spoken length"),
                 self.picker(cx, Settings, "quiet_hours", "Quiet hours"),
             ],
@@ -180,6 +180,17 @@ impl Desktop {
             "Playback",
             vec![
                 self.picker(cx, Settings, "tts", "Voice engine"),
+                self.picker(cx, Settings, "line_language", "Spoken language"),
+                setting(
+                    "Voice options",
+                    "Settings for the saved engine",
+                    self.button(cx, "manage-models", "Settings…", Navigate(Page::Models)),
+                ),
+                setting(
+                    "Voice Library",
+                    "Installed models, downloads and imports",
+                    self.button(cx, "open-library", "Browse…", Navigate(Page::Library)),
+                ),
                 self.volume(cx, "volume_percent", "Voice volume"),
                 setting(
                     "Voice test",
@@ -188,74 +199,71 @@ impl Desktop {
                 ),
             ],
         );
-        let mut models = Vec::new();
-        for item in rows(&self.info["backend_options"]) {
-            if !matches!(item["id"].as_str(), Some("piper" | "kokoro")) {
-                continue;
-            }
-            let status = if item["ready"] == true {
-                "Ready to use"
-            } else {
-                "Setup required"
-            };
-            models.push(setting(value_label("tts", &item["id"]), "", hint(status)));
-        }
-        models.push(setting(
-            "Voices and downloads",
-            "Fallback, playback and installed models",
-            self.button(cx, "manage-models", "Voice options", Navigate(Page::Models)),
-        ));
         col()
             .gap_5()
             .child(playback)
             .child(self.output_settings(cx))
-            .child(self.block("Local models", models))
     }
 
     fn updates_page(&self, cx: &Context<Self>) -> Div {
         let runtime = self.info["runtime_version"]
             .as_str()
             .unwrap_or("Bundled runtime");
-        let installed = self.block(
-            "Installed software",
-            vec![
-                setting("Desktop app", "", hint(env!("CARGO_PKG_VERSION"))),
-                setting("Speech runtime", "", hint(runtime)),
-            ],
-        );
-        let releases = self.block(
-            "Public releases",
-            vec![
-                setting(
-                    "GitHub",
-                    release_text(&self.release),
-                    self.primary(cx, "check-now", "Check now", Run(A::CheckUpdate)),
+        let current = env!("CARGO_PKG_VERSION");
+        let update = self.release["latest"]
+            .as_str()
+            .filter(|s| crate::updater::newer(s));
+        let detail = match update {
+            Some(tag) => format!("Installed {current} → {tag}"),
+            None if self.release["latest"] == current => format!("Installed version {current}"),
+            None => format!(
+                "Installed {current} · Latest: {}",
+                self.release["latest"].as_str().unwrap_or("not checked")
+            ),
+        };
+        let action = if let Some(tag) = update {
+            self.primary(
+                cx,
+                "install",
+                "Install update…",
+                Confirm(
+                    format!("Install Jarvis Line {tag}?"),
+                    crate::updater::instructions().into(),
+                    A::InstallUpdate(tag.into()),
                 ),
-                if let Some(tag) = self.release["latest"]
-                    .as_str()
-                    .filter(|s| crate::updater::newer(s))
-                {
-                    setting(
-                        "Update available",
-                        "Verify the download before installation.",
-                        self.primary(
-                            cx,
-                            "install",
-                            "Install update…",
-                            Confirm(
-                                format!("Install Jarvis Line {tag}?"),
-                                crate::updater::instructions().into(),
-                                A::InstallUpdate(tag.into()),
-                            ),
-                        ),
-                    )
-                } else {
-                    setting(
-                        "Downloads",
-                        "Browse all releases and checksums on GitHub.",
-                        self.button(cx, "downloads", "View releases", Releases),
-                    )
-                },
+            )
+        } else {
+            self.primary(cx, "check-now", "Check now", Run(A::CheckUpdate))
+        };
+        let summary = row()
+            .flex_shrink_0()
+            .rounded_lg()
+            .p_4()
+            .bg(self.palette.summary())
+            .gap_3()
+            .child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(heading(release_text(&self.release)))
+                    .child(hint(detail)),
+            )
+            .child(action);
+        let releases = self.block(
+            "Software",
+            vec![
+                setting("Speech runtime", "", hint(runtime)),
+                setting(
+                    "Latest stable release",
+                    "Release notes and downloads on GitHub",
+                    self.button(
+                        cx,
+                        "downloads",
+                        "View release",
+                        Link("https://github.com/reitenji/jarvis-line/releases/latest"),
+                    ),
+                ),
             ],
         );
         let schedule = self.block(
@@ -276,11 +284,7 @@ impl Desktop {
                 ),
             ],
         );
-        col()
-            .gap_5()
-            .child(installed)
-            .child(releases)
-            .child(schedule)
+        col().gap_5().child(summary).child(releases).child(schedule)
     }
 
     fn advanced_page(&self, cx: &Context<Self>) -> Div {
@@ -744,74 +748,69 @@ impl Desktop {
     }
 
     fn models(&self, cx: &Context<Self>) -> Div {
-        let mut base = col().gap_4().child(
-            row()
-                .child(self.button(cx, "voice-back", "Back to Voice", Navigate(Page::Voice)))
-                .child(self.button(cx, "reload", "Refresh", Run(A::VoiceOptions))),
-        );
-        let mut models = vec![];
-        for item in rows(&self.voices["models"]) {
-            let Some(id @ ("piper" | "kokoro")) = item["id"].as_str() else {
-                continue;
-            };
-            let (name, url) = license(id);
-            let mut controls = row();
-            if item["removable"] == true {
-                let confirm = Confirm(
-                    "Remove this download?".into(),
-                    format!(
-                        "Remove the managed {id} model for this account. You can download it again."
-                    ),
-                    A::RemoveVoice(id.into()),
-                );
-                controls =
-                    controls.child(self.button(cx, format!("remove-{id}"), "Remove…", confirm));
-            } else if item["installable"] == true && item["installed"] != true {
-                controls = controls
-                    .child(self.button(cx, format!("license-{id}"), "License", Link(url)))
-                    .child(self.button(
-                        cx,
-                        format!("download-{id}"),
-                        "Download…",
-                        Confirm(
-                            "Review license".into(),
-                            format!(
-                                "{name}. Continue to accept this license and download the model."
-                            ),
-                            A::Download(id.into()),
-                        ),
-                    ))
-            }
-            models.push(setting(
-                name,
-                item["detail"].as_str().unwrap_or_default(),
-                controls,
-            ));
-        }
-        if !models.is_empty() {
-            base = base.child(self.block("Local downloads", models));
+        let tts = &self.voices["tts"];
+        let mut base = col().gap_4().child(row().child(self.button(
+            cx,
+            "voice-back",
+            "Back to Voice",
+            Navigate(Page::Voice),
+        )));
+        if tts.is_null() || *tts != self.info["current"]["tts"] {
+            return base.child(hint(if self.busy() {
+                "Loading voice options…"
+            } else {
+                "Refresh to load the current voice."
+            }));
         }
         let mut options = vec![];
+        if *tts == "piper" {
+            if let Some(name) = self.voices["model_name"].as_str() {
+                options.push(setting(
+                    "Model",
+                    "",
+                    hint(super::preferences::shorten(name, 34)),
+                ));
+            }
+            if let Some(scale) = self.voices["length_scale"].as_f64() {
+                options.push(setting(
+                    "Length scale",
+                    "Higher values slow speech.",
+                    hint(scale.to_string()),
+                ));
+            }
+        }
         for (key, title) in [
-            ("fallback_tts", "Playback fallback"),
-            ("system_voice", "System voice"),
-            ("system_rate", "System rate"),
-            ("voice", "Kokoro voice"),
-            ("lang", "Kokoro language"),
+            ("voice", "Voice"),
+            ("lang", "Pronunciation"),
             ("speed", "Speed"),
             ("warm_tts_text", "Warm-up text"),
+            ("system_voice", "System voice"),
+            ("system_rate", "System rate"),
+            ("fallback_tts", "Playback fallback"),
         ] {
-            if self.voices["options"][key].is_array() {
+            if crate::runtime::voice_field(tts, key) && self.voices["options"][key].is_array() {
                 options.push(self.picker(cx, Voice, key, title))
             }
         }
-        if self.voice.values["warm_tts"].is_boolean() {
-            options.push(self.switch(cx, Voice, "warm_tts", "Keep Kokoro warm", ""))
+        if crate::runtime::voice_field(tts, "warm_tts")
+            && self.voice.values["warm_tts"].is_boolean()
+        {
+            options.push(self.switch(cx, Voice, "warm_tts", "Keep model loaded", ""))
         }
         if !options.is_empty() {
-            base = base.child(self.block("Playback options", options));
+            base = base.child(self.block(
+                match tts.as_str() {
+                    Some("piper") => "Piper",
+                    Some("kokoro") => "Kokoro",
+                    Some("macos" | "system") => "System voice",
+                    _ => "Playback",
+                },
+                options,
+            ));
         }
-        if let Some(error) = self.voices["voice_list_error"].as_str() {
+        if crate::runtime::voice_field(tts, "system_voice")
+            && let Some(error) = self.voices["voice_list_error"].as_str()
+        {
             base = base.child(hint(error.to_owned()))
         }
         base
