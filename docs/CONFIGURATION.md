@@ -98,7 +98,8 @@ The runtime maintains `snooze_until_ms` and `silence_before_ms` for pauses and s
 | `fallback_tts` | `null` | Fallback backend if the selected TTS fails |
 | `max_queue_size` | `8` | Maximum queued audio jobs |
 | `dedupe_window_seconds` | `null` | Optional duplicate suppression override |
-| `audio_worker_idle_exit_seconds` | `60` | Seconds the audio worker may stay idle before exiting to release TTS memory |
+| `warm_tts` | `true` | Prepare the selected Piper or Kokoro voice while listening. Disable to release the model after synthesis. |
+| `audio_worker_idle_exit_seconds` | `60` | Idle worker timeout in seconds. Suspended while keeping a working local model ready for a live watcher. |
 | `audio_worker_max_rss_mb` | `512` | Soft memory threshold in MiB. Finish the current line and hand pending work to a new worker. Set to `0` to disable. |
 | `speech_enabled` | `true` | Global/project switch for speech |
 | `attention_enabled` | `false` | Speak opt-in permission and input-required alerts |

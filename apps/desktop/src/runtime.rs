@@ -13,8 +13,11 @@ use std::{
 };
 
 pub(crate) mod backup;
+mod download;
 mod mac;
+pub(crate) use download::Transfer;
 mod settings;
+pub(crate) use settings::{local_voice, voice_field};
 #[cfg(test)]
 mod tests;
 
@@ -108,6 +111,7 @@ pub enum Action {
     Devices,
     Interrupt(Option<u32>),
     Inspect,
+    ResumeUpdate,
     Listen(bool),
     TestVoice,
     CheckUpdate,
@@ -117,6 +121,7 @@ pub enum Action {
     Recover(String),
     Storage(bool),
     VoiceOptions,
+    Library(Value),
     SaveVoice(Value),
     /// Dispatch only after a user explicitly accepts the selected model license.
     Download(String),
@@ -311,12 +316,14 @@ impl Runtime {
             && matches!(
                 &action,
                 Listen(true)
+                    | ResumeUpdate
                     | InstallUpdate(_)
                     | Recover(_)
                     | Setup(_)
                     | Interrupt(_)
                     | Save(_)
                     | SaveVoice(_)
+                    | Library(_)
                     | RemoveVoice(_)
                     | Download(_)
                     | Connect(..)
@@ -328,6 +335,7 @@ impl Runtime {
         }
         match action {
             Inspect => self.inspect(),
+            ResumeUpdate => self.simple(&["watcher", "--resume-after-update"]),
             Devices => self.json(&["audio", "devices", "--json"], None),
             Interrupt(minutes) => {
                 let changes = interruption(minutes, millis())?;
@@ -343,16 +351,25 @@ impl Runtime {
             ]),
             CheckUpdate => crate::updater::check(),
             InstallUpdate(tag) => {
+                if std::env::args_os().any(|a| a == "--runtime") {
+                    return Err(
+                        "Open the packaged app without a runtime override to update.".into(),
+                    );
+                }
                 let mut paused = false;
                 let result = crate::updater::install(&tag, || {
-                    if self.inspect()?["status"]["watcher"]["ok"] == true {
-                        self.simple(&["stop"])?;
-                        paused = true;
-                    }
+                    // The runtime snapshots the watcher under lock after verification.
+                    paused = true;
+                    self.simple(&["watcher", "--pause-for-update", &tag])?;
                     Ok(())
                 });
-                if result.is_err() && paused && self.simple(&["start"]).is_err() {
-                    return Err("The update failed. Please resume listening manually.".into());
+                if let Err(error) = &result
+                    && paused
+                    && self
+                        .simple(&["watcher", "--rollback-update", &tag])
+                        .is_err()
+                {
+                    return Err(format!("{error} Check listening in General."));
                 }
                 result
             }
@@ -377,22 +394,14 @@ impl Runtime {
                 None,
             ),
             VoiceOptions => self.voices(),
+            Library(request) => self.json(&["voice", "library", "--stdin"], Some(&request)),
             SaveVoice(input) => self.save_voice(&input),
-            Download(id) => {
-                let verb = match id.as_str() {
-                    "piper" => "install",
-                    "kokoro" => "download",
-                    _ => return Err("Unsupported managed voice.".into()),
-                };
-                self.simple(&[&id, verb, "--accept-license"])?;
-                self.voices()
-            }
+            Download(_) => Err("A confirmed transfer is required.".into()),
             RemoveVoice(id) => {
                 if !matches!(id.as_str(), "piper" | "kokoro") {
                     return Err("Unsupported managed voice.".into());
                 }
-                self.json(&["voice", "uninstall", &id, "--yes", "--json"], None)?;
-                self.voices()
+                self.json(&["voice", "uninstall", &id, "--yes", "--json"], None)
             }
             Save(edit) => self.save(&edit),
             Setup(review) => {
@@ -540,8 +549,11 @@ impl Runtime {
         let edit = settings::changes(request, &live["current"])?;
         let patch = settings::patch(&edit)?;
         let draft = settings::merge(&live["current"], &edit);
-        if draft["tts"] == "piper" && draft["line_language"] != "English" {
-            return Err("The bundled Piper voice supports English only.".into());
+        if (edit.get("tts").is_some() || edit.get("line_language").is_some())
+            && local_voice(&draft["tts"])
+            && draft["line_language"] != "English"
+        {
+            return Err("Choose a system or custom voice for languages other than English.".into());
         }
         if draft["tts"] == "command"
             && draft["command_editor"]
@@ -565,11 +577,27 @@ impl Runtime {
     }
 
     fn voices(&self) -> Result<Value> {
-        if cfg!(windows) {
-            self.json(&["voice", "preferences", "--json"], None)
+        let cfg = self.json(&["config", "get"], None)?;
+        let mut inventory = if cfg!(windows) {
+            self.json(&["voice", "preferences", "--json"], None)?
         } else {
-            self.mac_voices()
+            self.mac_voices(&cfg)?
+        };
+        // Before setup, the Mac wizard offers System while config get returns
+        // the CLI preset. Only a saved selection can have changed between reads.
+        if inventory["config_exists"] != false && inventory["tts"] != cfg["tts"] {
+            return Err("Voice engine changed. Refresh voice options.".into());
         }
+        if inventory["tts"] == "piper" {
+            inventory["model_name"] = cfg["piper_model_path"]
+                .as_str()
+                .and_then(|s| Path::new(s).file_name())
+                .and_then(|s| s.to_str())
+                .unwrap_or("en_GB-jarvis-high.onnx")
+                .into();
+            inventory["length_scale"] = cfg["piper_length_scale"].as_f64().unwrap_or(1.25).into();
+        }
+        Ok(inventory)
     }
 
     fn save_voice(&self, edit: &Value) -> Result<Value> {

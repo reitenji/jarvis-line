@@ -4,6 +4,74 @@ mod runtime;
 mod tests;
 #[cfg(windows)]
 mod windows;
+// Supervisors only launch on a new selection. A memory-limit exit must not
+// trigger an endless cycle of preloading the same model.
+#[derive(Default, PartialEq)]
+pub struct WarmVoice(Option<(&'static str, Value)>);
+impl WarmVoice {
+    pub fn enabled(&self) -> bool {
+        self.0.is_some()
+    }
+    // An assistant override or a fallback may have evicted the main voice.
+    // Re-arm once, after queued work, never on a failed idle warm-up.
+    pub fn after_job(&mut self) -> bool {
+        if !self.enabled() {
+            release_session();
+            return false;
+        }
+        let matches = MODEL
+            .lock()
+            .is_ok_and(|slot| slot.as_ref().is_some_and(|(key, _)| key.2 == *self));
+        if !matches {
+            self.0 = None;
+        }
+        matches
+    }
+    pub fn changed(&mut self, cfg: &Value) -> bool {
+        let next = match cfg["tts"].as_str() {
+            Some(id @ ("piper" | "kokoro"))
+                if cfg["speech_enabled"] != false
+                    && cfg["warm_tts"] != false
+                    && cfg["speak_mode"] != "off" =>
+            {
+                Some(if id == "piper" {
+                    (
+                        "piper",
+                        serde_json::json!([cfg["piper_model_path"], cfg["piper_managed"]]),
+                    )
+                } else {
+                    ("kokoro", cfg["model_path"].clone())
+                })
+            }
+            _ => None,
+        };
+        if self.0 == next {
+            return false;
+        }
+        self.0 = next;
+        self.enabled()
+    }
+}
+pub fn release_session() {
+    if let Ok(mut slot) = MODEL.lock() {
+        *slot = None;
+    }
+}
+pub fn warm(cfg: &Value) -> bool {
+    let phrase = if cfg["tts"] == "kokoro" {
+        cfg["warm_tts_text"]
+            .as_str()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or("Ready.")
+    } else {
+        "Ready."
+    };
+    let ok = synthesize_wav(cfg, phrase).is_ok();
+    if !ok {
+        release_session();
+    }
+    ok
+}
 
 use ndarray::{Array3, ArrayView3};
 use ndarray_npy::ViewNpyExt;
@@ -179,8 +247,8 @@ fn number(cfg: &Value, key: &str, default: f64, min: f64, max: f64) -> Result<f3
 }
 
 #[derive(PartialEq)]
-struct ModelKey(PathBuf, [u64; 4]);
-fn model_key(path: PathBuf) -> Result<ModelKey> {
+struct ModelKey(PathBuf, [u64; 4], WarmVoice);
+fn model_key(path: PathBuf, cfg: &Value) -> Result<ModelKey> {
     let f = File::open(&path)?;
     let meta = f.metadata()?;
     if !meta.is_file() {
@@ -214,7 +282,9 @@ fn model_key(path: PathBuf) -> Result<ModelKey> {
             meta.file_size(),
         ]
     };
-    Ok(ModelKey(path, id))
+    let mut voice = WarmVoice::default();
+    voice.changed(cfg);
+    Ok(ModelKey(path, id, voice))
 }
 static MODEL: Mutex<Option<(ModelKey, Session)>> = Mutex::new(None);
 
@@ -227,7 +297,7 @@ fn with_session<T>(
     let path = model
         .canonicalize()
         .map_err(|e| format!("model {}: {e}", model.display()))?;
-    let key = model_key(path)?;
+    let key = model_key(path, cfg)?;
     let mut slot = MODEL.lock().map_err(|_| "voice session lock poisoned")?;
     if slot.as_ref().is_none_or(|(old, _)| old != &key) {
         // Evict before constructing its successor: even concurrent callers share one model.

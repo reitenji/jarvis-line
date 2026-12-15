@@ -80,6 +80,19 @@ asset_state() {
     else error("Conflicting or unverifiable release asset: " + $name) end'
 }
 
+release_notes() {
+  local tag=$GITHUB_REF_NAME repo="https://github.com/$GITHUB_REPOSITORY"
+  local url="$repo/releases/download/$tag"
+  printf '%s\n' \
+    "[**Mac · Apple silicon (DMG)**]($url/JarvisLine-macOS.dmg) | [**Windows · x64 (MSI)**]($url/JarvisLine-Windows-x64-Setup.msi)" \
+    "" \
+    "[Latest stable release]($repo/releases/latest) · [Changes in $tag]($repo/blob/$tag/CHANGELOG.md)" \
+    "" "<details>" "<summary>Other downloads and verification for $tag</summary>" "" \
+    "[Windows portable ZIP]($url/JarvisLine-windows-x86_64.zip) · [Linux x64]($url/JarvisLine-linux-x86_64.tar.gz) · [Linux ARM64]($url/JarvisLine-linux-aarch64.tar.gz)" \
+    "" "[Checksums]($url/SHA256SUMS) · [Software bill of materials]($url/jarvis-line.spdx.json) · [Setup and updates]($repo/blob/$tag/apps/desktop/README.md#updates)" \
+    "" "</details>"
+}
+
 publish() {
   local expected=$1 dir=$2 lookup release id file name sum snapshot state i
   local -a files sums missing
@@ -98,8 +111,8 @@ publish() {
   release=$(api GET "$lookup")
   if [[ "$release" == null ]]; then
     local body
-    body=$(jq -nc --arg t "$GITHUB_REF_NAME" --arg sha "$expected" \
-      '{tag_name:$t,name:$t,target_commitish:$sha,generate_release_notes:true}')
+    body=$(jq -nc --arg t "$GITHUB_REF_NAME" --arg sha "$expected" --arg notes "$(release_notes)" \
+      '{tag_name:$t,name:$t,target_commitish:$sha,body:$notes}')
     check_remote_tag "$expected"
     release=$(api POST /releases "$body")
   fi

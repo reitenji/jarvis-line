@@ -1092,6 +1092,37 @@ fn decisions(root: &Path) -> Vec<Value> {
 }
 
 #[test]
+fn update_handoff_only_resumes_a_previously_running_watcher() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let _stop = StopOnDrop(fixture_command(root, &["stop"]));
+    fs::create_dir_all(root.join(".codex/sessions")).unwrap();
+    fs::write(root.join("config"), silent_config().to_string()).unwrap();
+    let state = || -> Value {
+        serde_json::from_slice(
+            &fs::read(root.join(".codex/hooks/.jarvis_line_state.json")).unwrap(),
+        )
+        .unwrap()
+    };
+    let pause = ["watcher", "--pause-for-update", env!("CARGO_PKG_VERSION")];
+    let resume = ["watcher", "--resume-after-update"];
+    captured(root, &["start"]);
+    captured(root, &pause);
+    captured(root, &resume);
+    assert_eq!(state()["__runtime__"]["stopped"], false);
+    assert!(state()["__watcher__"]["pid"].is_number());
+    captured(root, &pause);
+    captured(root, &pause);
+    captured(root, &resume);
+    assert_eq!(state()["__runtime__"]["stopped"], true);
+    captured(root, &["start"]);
+    captured(root, &pause);
+    captured(root, &["stop"]);
+    captured(root, &resume);
+    assert_eq!(state()["__runtime__"]["stopped"], true);
+}
+
+#[test]
 fn delivery_rules_follow_each_transcript_record_and_redact_project_paths() {
     let home = tempfile::tempdir().unwrap();
     let root = home.path();

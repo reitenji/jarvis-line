@@ -19,16 +19,18 @@ pub(super) fn inspect(h: &Path, bin: &Path, lang: Option<&str>, with_status: boo
     let (k, ref kd) = view.kokoro;
     let (s, ref sd) = view.system;
     let (p, ref pd) = view.piper;
+    let linked_piper = !en && p && crate::library::profile_matches(c, "piper", &l);
+    let linked_kokoro = !en && k && crate::library::profile_matches(c, "kokoro", &l);
     let custom = health::truth(&c["command"]);
     for (id, label, available, ready, recommended, install, detail) in [
         (
             "kokoro",
             "Kokoro local",
-            en,
+            en || linked_kokoro,
             k,
             en && k,
             en && !k,
-            if en {
+            if en || linked_kokoro {
                 kd.as_str()
             } else {
                 "Use a matching custom model for non-English speech."
@@ -67,12 +69,16 @@ pub(super) fn inspect(h: &Path, bin: &Path, lang: Option<&str>, with_status: boo
         ),
         (
             "piper",
-            "Piper local (English)",
-            en,
+            if linked_piper {
+                "Piper local"
+            } else {
+                "Piper local (English)"
+            },
+            en || linked_piper,
             p,
             false,
             en && !p,
-            if en {
+            if en || linked_piper {
                 pd.as_str()
             } else {
                 "The verified Piper voice supports English only."
@@ -243,7 +249,9 @@ fn perform(h: &Path, bin: &Path, p: &Value, steps: &mut Vec<Value>) -> R<()> {
         });
     }
     let data = storage::catalog(h)?;
-    let mut cfg = voice_profile(&data, &raw, p);
+    // Preserve the resolved preview model when switching engines. Keep raw
+    // unchanged for the compare-and-save check below.
+    let mut cfg = voice_profile(&data, &current, p);
     if asset {
         if install {
             let res = crate::voice_setup::install(id, p[format!("accept_{id}_license")] == true);
@@ -411,6 +419,22 @@ pub(super) fn apply_request(h: &Path, bin: &Path, request: R<Value>) -> R<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_engines_keeps_the_resolved_piper_profile() {
+        let catalog = crate::management::config_catalog().unwrap();
+        let resolved =
+            json!({"tts":"piper","piper_model_path":"preview.onnx","piper_length_scale":1.25});
+        let plan = json!({"tts":"kokoro","language":"English","speak_mode":"final_only","attention_enabled":false});
+        let other = voice_profile(&catalog, &resolved, &plan);
+        let back = voice_profile(
+            &catalog,
+            &other,
+            &json!({"tts":"piper","language":"English"}),
+        );
+        assert_eq!(back["piper_model_path"], "preview.onnx");
+        assert_eq!(back["piper_length_scale"], 1.25);
+    }
 
     #[test]
     fn selecting_piper_preserves_fallback_voices_and_mute() {

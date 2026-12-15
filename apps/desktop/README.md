@@ -1,8 +1,8 @@
 # Jarvis Line desktop
 
-Windows x64 and Apple silicon Macs ship the same Rust application built with [GPUI](https://gpui.rs/). The v1.3.2 installer, portable archive and DMG include the speech runtime and an optional local Codex plugin marketplace.
+Windows x64 and Apple silicon Macs ship the same Rust application built with [GPUI](https://gpui.rs/). The v1.4.0 installer, portable archive and DMG include the speech runtime and an optional local Codex plugin marketplace.
 
-[Windows setup](../windows/README.md) · [Mac setup](../macos/JarvisLine/README.md) · [Downloads and checksums](https://github.com/reitenji/jarvis-line/releases/tag/v1.3.2)
+[Windows setup](../windows/README.md) · [Mac setup](../macos/JarvisLine/README.md) · [Downloads and checksums](https://github.com/reitenji/jarvis-line/releases/tag/v1.4.0)
 
 ## First launch
 
@@ -38,14 +38,18 @@ Use **Apply** to save edited controls. Jarvis asks for confirmation before enabl
 Click the Jarvis Line icon beside the Windows clock or the waveform in the Mac menu bar to check the queue, test speech or control listening. Right-click for the native shortcut menu. Closing Settings leaves Jarvis available in the tray or menu bar. **Quit manager** closes the interface. Use **Stop listening** separately to stop the runtime.
 
 - **General** shows the current voice and watcher. Control the taskbar or Dock icon here.
-- **Speech** sets global speech, language, maximum length, quiet hours, attention alerts, and the completion chime and its volume.
-- **Voice → Voice options** manages local downloads, fallback playback, system voices and Kokoro settings. **Test voice** uses saved settings.
+- **Speech** sets global speech, maximum length, quiet hours, attention alerts, and the completion chime and its volume.
+- **Voice** pairs the engine with the spoken language. The downloadable Piper and Kokoro packages are for English. For another language, select a matching system or custom voice first, then update your assistant instructions. **Test voice** uses saved settings.
+- **Voice → Voice options → Settings** shows the saved engine. Keep model loaded prepares only the active local voice while listening. Turn it off to trade startup speed for lower idle memory.
+- **Voice → Voice Library → Browse** lists installed models and disk usage. Choose **Preview** to listen without switching. **Manage** opens verification, file location and per-model settings. Higher Piper length scale means slower speech. Kokoro has separate voice, pronunciation and speed controls. Apply edits, then choose **Use model** to switch. Match your assistant instructions to the new spoken language.
+- **Catalog** offers verified downloads. Review the source and license first. Cancel during transfer or retry a failed download. Downloading does not change the active selection. Repair checks or replaces managed files. Switch away from a primary, fallback or assistant voice before removing it.
+- **Link files** references trusted local files in place. For single-speaker eSpeak Piper, select the ONNX next to its matching `.onnx.json`. For Kokoro, select the ONNX and compatible `.bin` voice bank together. Linking runs a silent synthesis check. **Unlink** leaves your files on disk.
 - **Reliability** shows the watcher, worker, queue, recent deliveries, recovery actions and storage review.
 - **Advanced** controls queue size, prefix handling and a custom speech executable. [Custom command guide](../../docs/recipes/tts-command.md)
 
 ## Speech and playback
 
-Upgrading to v1.3.2 keeps existing profiles. Game mode and repeat filtering start off. Jarvis follows the system audio output and appearance until you choose different settings. After editing a page, choose **Apply** to save your changes.
+Upgrading to v1.4.0 keeps existing profiles. Game mode and repeat filtering start off. Jarvis follows the system audio output and appearance until you choose different settings. After editing a page, choose **Apply** to save your changes.
 
 | Where | What you can do |
 | --- | --- |
@@ -84,7 +88,7 @@ Use Ctrl on Windows and Command on Mac. These shortcuts work inside Settings.
 
 ## Updates
 
-If you installed version 1.2.0 with Windows Setup, choose **Quit manager** from the tray and run the [1.3.2 MSI](https://github.com/reitenji/jarvis-line/releases/download/v1.3.2/JarvisLine-Windows-x64-Setup.msi) directly. Version 1.2.0 can select the portable ZIP for an installed copy. Version 1.3.0 corrects this for future updates.
+If you installed version 1.2.0 with Windows Setup, choose **Quit manager** from the tray and run the [1.4.0 MSI](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/JarvisLine-Windows-x64-Setup.msi) directly. Version 1.2.0 can select the portable ZIP for an installed copy. Version 1.3.0 corrects this for future updates.
 
 Choose **Updates → Check now** to check the stable GitHub release. The screen distinguishes the installed desktop, bundled speech runtime and public release. Automatic checks follow the interval you select. For a newer stable release, choose **Install update…**, review the target version and select **Download and install**.
 
@@ -96,7 +100,11 @@ Jarvis checks the selected release, package name, size and SHA-256 digest from G
 | Windows portable ZIP | Jarvis opens the new copy from a separate folder beside the old one. Keep the old folder until you check the new copy. Disconnect direct hooks from the old copy before reconnecting them in the new one. Update any plugin path pointing to the old folder. |
 | macOS DMG | Jarvis stages and checks the replacement, swaps the application bundle and reopens it. The Applications folder must be writable. |
 
-Check **General** and select **Start listening** if stopped. Settings and downloaded models live outside the application package. Keep only one desktop manager running for the same user account.
+**Upgrading from 1.3.2 or earlier?** Check **General** and select **Start listening** if you were listening before. These versions cannot pass the previous state to their replacement.
+
+**With the new updater on both sides**, an in-app update resumes a running listener only when the matching new version opens within 24 hours. A stopped listener stays stopped. A manual stop cancels the pending restart. Snooze keeps its original end time. On Windows, finish the MSI and reopen the app from Start. A cancelled installer does not count as an upgrade: start listening manually in the old version if needed.
+
+Settings and downloaded models live outside the application package. Keep only one desktop manager running for the same user account.
 
 For the Windows ZIP and macOS DMG, Jarvis keeps the previous copy while it checks that the replacement starts. If the new copy exits during that check, Jarvis attempts to restore the previous one. Windows Installer handles recovery for the MSI. For a later failure, reinstall a known working package from [GitHub Releases](https://github.com/reitenji/jarvis-line/releases).
 

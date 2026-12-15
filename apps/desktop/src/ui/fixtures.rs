@@ -160,6 +160,20 @@ fn fixture(page: Page, quick: bool) -> Desktop {
         ]}),
         ..Default::default()
     };
+    app.voices = json!({
+        "tts":"piper","model_name":"en_GB-jarvis-high.onnx","length_scale":1.25,
+        "values":{"voice":"bm_george:70,bm_lewis:30","speed":1.08,"lang":"en-gb","warm_tts":true,"warm_tts_text":"Ready.","system_rate":200,"fallback_tts":null},
+        "options":{"voice":["bm_george","bm_lewis"],"speed":[1.0,1.08],"lang":["en-gb","en-us"],"warm_tts_text":["Ready.","Speech ready."],"system_rate":[180,200],"fallback_tts":[null,"system"]},
+        "models":[{"id":"kokoro","installed":false,"installable":true},{"id":"piper","installed":false,"installable":true}]
+    });
+    app.voice.refresh(&app.voices["values"]);
+    app.library.data = json!({"bytes":64000000,"items":[
+        {"id":"one","name":"Vishal · High","engine":"piper","managed":true,"installed":true,"active":true,"ready":true,"size":64000000,"language":"English"},
+        {"id":"two","name":"Kokoro v1.0","engine":"kokoro","managed":true,"installable":true,"language":"English"}
+    ]});
+    app.library.data["items"][0]["download_bytes"] = json!(64700000);
+    app.library.data["items"][1]["download_bytes"] = json!(353746785);
+    app.library.catalog = std::env::args_os().any(|a| a == "--catalog");
     app.prefs.refresh(&app.info["current"]);
     app.integrations.refresh(&json!({
         "codex":{"registered":true,"enabled":true,"speak_mode":"inherit","subagents":false},
@@ -169,14 +183,35 @@ fn fixture(page: Page, quick: bool) -> Desktop {
     app
 }
 
+#[test]
+fn piper_never_offers_kokoro_or_system_fields_even_when_the_catalog_contains_them() {
+    use super::Form;
+    let mut view = fixture(Page::Models, false);
+    for key in ["lang", "speed", "voice", "warm_tts_text", "system_rate"] {
+        assert!(view.choices(Form::Voice, key).is_empty());
+    }
+    assert_eq!(view.choices(Form::Voice, "fallback_tts").len(), 2);
+    view.select(Form::Voice, "warm_tts", false.into());
+    view.select(Form::Settings, "tts", "kokoro".into());
+    assert!(view.error);
+    assert_eq!(view.prefs.values["tts"], "piper");
+    view.voice.revert();
+    view.voices["tts"] = "kokoro".into();
+    assert_eq!(view.choices(Form::Voice, "lang").len(), 2);
+    assert!(view.choices(Form::Voice, "system_rate").is_empty());
+}
+
 pub fn render() {
     let flag = |name: &str| std::env::args_os().skip(3).any(|arg| arg == name);
     let compact = flag("--compact");
     let end = flag("--end");
     let claude = flag("--claude");
+    let kokoro = flag("--kokoro");
+    let external = flag("--external");
     let theme = if flag("--light") { "light" } else { "dark" };
     let speaking = flag("--speaking");
     let snoozed = flag("--snoozed");
+    let update = flag("--update");
     let error = flag("--error");
     let output = std::path::PathBuf::from(
         std::env::args_os()
@@ -195,13 +230,18 @@ pub fn render() {
             let _ = writeln!(file, "{info}");
         }
     }));
-    gpui_platform::application()
+    let app = gpui_platform::application();
+    #[cfg(target_os = "macos")]
+    let hide = flag("--hide-dock");
+    #[cfg(target_os = "macos")]
+    let app = crate::shell::start_policy(app, !hide);
+    app
         .with_quit_mode(gpui::QuitMode::Explicit)
         .run(move |cx| {
             cx.spawn(async move |cx| {
                 for (page, quick) in Page::NAV
                     .into_iter()
-                    .chain([Page::Setup, Page::Review])
+                    .chain([Page::Setup, Page::Review, Page::Models,Page::Library])
                     .map(|page| (page, false))
                     .chain([(Page::General, true)])
                 {
@@ -228,6 +268,18 @@ pub fn render() {
                             move |_, cx| {
                                 cx.new(|_| {
                                     let mut view = fixture(page, quick);
+                                    if external {
+                                        view.info["backend_options"][2] = json!({"id":"kokoro","available":true,"ready":true});
+                                    }
+                                    if kokoro {
+                                        view.info["current"]["tts"] = "kokoro".into();
+                                        view.voices["tts"] = "kokoro".into();
+                                        view.info["backend_options"][2] = json!({"id":"kokoro","available":true,"ready":true});
+                                        view.voices["models"][0] = json!({"id":"kokoro","installed":true,"removable":false});
+                                    }
+                                    if update {
+                                        view.release = json!({"latest":"1.4.0","available":true});
+                                    }
                                     view.info["current"]["desktop_theme"] = theme.into();
                                     view.info["status"]["speaking"] = speaking.into();
                                     if snoozed {
@@ -253,6 +305,8 @@ pub fn render() {
                         )
                         .await
                         .expect("Create offscreen window");
+                    #[cfg(target_os = "macos")]
+                    cx.update(|cx| assert_eq!(cx.graphical_environment().is_none(), hide));
                     // Windows defers its initial placement for a hidden HWND.
                     #[cfg(windows)]
                     {

@@ -14,6 +14,7 @@ pub enum Page {
     Review,
     Complete,
     Models,
+    Library,
     Storage,
 }
 
@@ -40,13 +41,14 @@ impl Page {
             Self::Review => "Review setup",
             Self::Complete => "Connect your session",
             Self::Models => "Voice options",
+            Self::Library => "Voice Library",
             Self::Storage => "Storage review",
         }
     }
     pub fn parent(self) -> Self {
         match self {
             Self::Setup | Self::Review | Self::Complete => Self::General,
-            Self::Models => Self::Voice,
+            Self::Models | Self::Library => Self::Voice,
             Self::Storage => Self::Reliability,
             _ => self,
         }
@@ -132,12 +134,18 @@ pub fn value_label(key: &str, value: &Value) -> String {
         return format!("{value}×");
     }
     if value.is_null() {
-        return if key == "system_voice" {
+        if matches!(key, "language" | "engine" | "name") {
+            return "All".into();
+        }
+        return if matches!(key, "system_voice" | "system_rate") {
             "System default"
         } else {
             "None"
         }
         .into();
+    }
+    if key == "piper_length_scale" {
+        return format!("{value}×");
     }
     match value.as_str().unwrap_or_default() {
         "" if key == "quiet_hours" => "Off",
@@ -151,6 +159,8 @@ pub fn value_label(key: &str, value: &Value) -> String {
         "macos" => "macOS say",
         "piper" => "Piper",
         "kokoro" => "Kokoro",
+        "en-gb" if key == "lang" => "English (UK)",
+        "en-us" if key == "lang" => "English (US)",
         "command" => "Custom command",
         "inherit" => "Use global mode",
         "codex" if key == "agent_target" => "Codex",
@@ -207,12 +217,14 @@ pub fn setup_request(form: &Value, missing: Option<&str>, accepted: bool) -> Res
 
 pub fn release_text(result: &Value) -> String {
     let Some(tag) = result["latest"].as_str() else {
-        return "Not checked yet".into();
+        return "Check for updates".into();
     };
-    if result["available"] == true {
-        format!("Version {tag} is available")
+    if crate::updater::newer(tag) {
+        format!("Version {tag} available")
+    } else if tag == env!("CARGO_PKG_VERSION") {
+        "Up to date".into()
     } else {
-        format!("Latest public release · {tag}")
+        "Ahead of the public release".into()
     }
 }
 
@@ -290,9 +302,17 @@ mod tests {
     #[test]
     fn update_status_labels_public_version_separately_from_local_build() {
         assert_eq!(
-            release_text(&json!({"latest":"1.1.0","available":false})),
-            "Latest public release · 1.1.0"
+            release_text(&json!({"latest":env!("CARGO_PKG_VERSION"),"available":false})),
+            "Up to date"
         );
-        assert!(release_text(&json!({"latest":"1.2.0","available":true})).contains("available"));
+        assert_eq!(
+            release_text(&json!({"latest":"99.0.0","available":true})),
+            "Version 99.0.0 available"
+        );
+        assert_eq!(
+            release_text(&json!({"latest":"1.0.0"})),
+            "Ahead of the public release"
+        );
+        assert_eq!(release_text(&Value::Null), "Check for updates");
     }
 }

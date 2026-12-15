@@ -16,6 +16,8 @@ mod jobs;
 mod resident;
 #[path = "../watch/retention.rs"]
 mod retention;
+#[path = "../watch/update.rs"]
+mod update;
 use integration::Source;
 use integrations::rules;
 use jarvis_line_native::integrations;
@@ -514,8 +516,21 @@ fn owner(
     }
 }
 fn launch(st: &Store, bin: &Path, explicit: bool) -> io::Result<()> {
+    launch_checked(st, bin, explicit, None)
+}
+fn launch_checked(
+    st: &Store,
+    bin: &Path,
+    explicit: bool,
+    restore: Option<&[&str]>,
+) -> io::Result<()> {
     let _l = st.lock()?;
     let mut s = st.state()?;
+    if let Some(args) = restore {
+        if !update::pending(&s, args.first().copied(), now()) {
+            return Ok(());
+        }
+    }
     if stopped(&s) {
         if !explicit {
             return Ok(());
@@ -523,17 +538,24 @@ fn launch(st: &Store, bin: &Path, explicit: bool) -> io::Result<()> {
         if reserved(st, &s, WATCH)? || reserved(st, &s, AUDIO)? {
             return Err(io::Error::other("previous runtime is retiring"));
         }
-        s["__runtime__"]["stopped"] = false.into();
+        update::enable(&mut s);
         st.save(STATE, &s)?;
     }
     spawn(st, &mut s, bin, WATCH)
 }
-fn stop(st: &Store) -> io::Result<()> {
+fn stop(st: &Store, target: Option<&str>) -> io::Result<()> {
     {
         let _l = st.lock()?;
         let mut s = st.state()?;
-        s["__runtime__"]["stopped"] = true.into();
-        s["__runtime__"]["updated_ts_ms"] = now().into();
+        if target.is_some()
+            && (stopped(&s) || !reserved(st, &s, WATCH)? || s[WATCH]["retiring"] == true)
+        {
+            if update::clear(&mut s) {
+                st.save(STATE, &s)?;
+            }
+            return Ok(());
+        }
+        update::pause(&mut s, target, now());
         for k in [WATCH, AUDIO] {
             if s[k].is_object() {
                 s[k]["retiring"] = true.into()
@@ -809,6 +831,7 @@ fn supervise(
     let mut sessions = BTreeMap::<PathBuf, Session>::new();
     let mut scan = None;
     let mut beat = None;
+    let mut warm = jarvis_line_native::voices::WarmVoice::default();
     loop {
         let mut busy = false;
         if scan.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(2)) {
@@ -857,11 +880,14 @@ fn supervise(
                 o.retain(|_, v| v["updated_ts_ms"].as_i64().unwrap_or(0) >= now() - WINDOW)
             }
             st.save(STATE, &s)?;
+            let preheat = st.config().is_ok_and(|cfg| warm.changed(&cfg));
             if st.load(QUEUE)?["jobs"]
                 .as_array()
                 .is_some_and(|a| !a.is_empty())
             {
                 spawn(st, &mut s, bin, AUDIO)?
+            } else if preheat {
+                let _ = spawn(st, &mut s, bin, AUDIO);
             }
             beat = Some(Instant::now());
         }
@@ -1021,6 +1047,8 @@ fn drain(st: &Store, id: &str) -> io::Result<Exit> {
     let mut next = last;
     let mut idle = 60.;
     let mut over_rss = false;
+    let mut warm = jarvis_line_native::voices::WarmVoice::default();
+    let mut resident = false;
     let queue = st.hooks.join(QUEUE);
     let state = st.hooks.join(STATE);
     let revision = |p: &Path| {
@@ -1029,6 +1057,7 @@ fn drain(st: &Store, id: &str) -> io::Result<Exit> {
     };
     let revisions = || (revision(&queue), revision(&state));
     loop {
+        let mut preheat = None;
         let (job, before) = {
             let _l = st.lock()?;
             let mut s = st.state()?;
@@ -1041,6 +1070,21 @@ fn drain(st: &Store, id: &str) -> io::Result<Exit> {
                     .as_f64()
                     .unwrap_or(60.)
                     .max(0.);
+                let watching = s[WATCH]["heartbeat_ts_ms"]
+                    .as_i64()
+                    .is_some_and(|t| (0..30_000).contains(&now().saturating_sub(t)));
+                if !watching {
+                    warm = Default::default();
+                }
+                if watching && warm.changed(&cfg) {
+                    preheat = Some(cfg.clone());
+                } else if !warm.enabled() || !watching {
+                    jarvis_line_native::voices::release_session();
+                    resident = false;
+                }
+                if resident && watching {
+                    idle = 0.;
+                }
                 let limit = cfg["audio_worker_max_rss_mb"].as_f64().unwrap_or(512.);
                 over_rss |= limit > 0. && audio::rss() as f64 > limit * 1048576.;
                 s[AUDIO]["heartbeat_ts_ms"] = now().into();
@@ -1057,6 +1101,7 @@ fn drain(st: &Store, id: &str) -> io::Result<Exit> {
         if let Some(j) = job {
             startup = false;
             let res = play(st, Some(id), &j, None);
+            resident = warm.after_job();
             let error = res.err().map(|e| e.to_string());
             let (name, meta) = match error.as_deref() {
                 None => ("completed", json!({})),
@@ -1076,19 +1121,12 @@ fn drain(st: &Store, id: &str) -> io::Result<Exit> {
             return Ok(Exit::Recycle);
         } else if idle > 0. && last.elapsed().as_secs_f64() >= idle {
             return Ok(Exit::Done);
-        } else if std::mem::take(&mut startup) {
-            let cfg = st.config()?;
-            if cfg["tts"] == "kokoro" && cfg["speech_enabled"] != false && cfg["warm_tts"] != false
-            {
-                // The synthesizer caches its session in this worker. Warm PCM stays in memory.
-                let phrase = cfg["warm_tts_text"]
-                    .as_str()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or("Ready.");
-                let _ = jarvis_line_native::voices::synthesize_wav(&cfg, phrase);
-                next = Instant::now();
-            }
+        } else if let Some(cfg) = preheat {
+            startup = false;
+            resident = jarvis_line_native::voices::warm(&cfg);
+            next = Instant::now();
         } else {
+            startup = false;
             loop {
                 thread::sleep(POLL);
                 if Instant::now() >= next
@@ -1144,6 +1182,10 @@ pub(super) fn dispatch(args: &[OsString], bin: &Path, driver: Driver) -> Option<
         | ["stop"]
         | ["audio-worker"]
         | ["emit", ..] => a[0],
+        ["watcher", "--pause-for-update", _] => "pause-update",
+        ["watcher", "--resume-after-update"] | ["watcher", "--rollback-update", _] => {
+            "restore-update"
+        }
         ["watcher", "--launch"] | ["session-start"] => "launch",
         ["watch-sessions"]
         | ["watch-sessions", "--read-existing"]
@@ -1166,7 +1208,7 @@ pub(super) fn dispatch(args: &[OsString], bin: &Path, driver: Driver) -> Option<
         match mode {
             "start" | "restart" => {
                 if mode == "restart" {
-                    stop(&st)?
+                    stop(&st, None)?
                 }
                 launch(&st, bin, true)?;
                 if a.last() == Some(&"--test") {
@@ -1176,7 +1218,9 @@ pub(super) fn dispatch(args: &[OsString], bin: &Path, driver: Driver) -> Option<
                 Ok(())
             }
             "launch" => launch(&st, bin, false),
-            "stop" => stop(&st),
+            "stop" => stop(&st, None),
+            "pause-update" => stop(&st, Some(a[2])),
+            "restore-update" => launch_checked(&st, bin, true, Some(&a[2..])),
             "watch" => owner(&st, bin, WATCH, |id| {
                 supervise(
                     &st,

@@ -7,6 +7,7 @@ use std::io::{Seek, SeekFrom};
 mod events;
 mod retention;
 mod store;
+mod update;
 use crate::worker::jobs;
 use crate::worker::trace_event;
 use events::{action, permission, Action};
@@ -525,6 +526,7 @@ fn supervise(
     let mut refresh = None;
     let mut catalog = Catalog::default();
     let mut heartbeat = None;
+    let mut warm = jarvis_line_native::voices::WarmVoice::default();
     let mut cfg = store.config()?;
     loop {
         let mut busy = false;
@@ -534,6 +536,7 @@ fn supervise(
                 break;
             }
             cfg = store.config()?;
+            crate::legacy_voice::apply(&store.home, &mut cfg);
             let paths = match file {
                 Some(p) => vec![p.canonicalize()?],
                 None => catalog.current(store, &snap, &cfg).to_vec(),
@@ -605,10 +608,11 @@ fn supervise(
                 });
             }
             store.save(STATE, &s)?;
-            if cfg["speech_enabled"] != false
-                && store.load(QUEUE)?["jobs"]
-                    .as_array()
-                    .is_some_and(|j| !j.is_empty())
+            if warm.changed(&cfg)
+                || (cfg["speech_enabled"] != false
+                    && store.load(QUEUE)?["jobs"]
+                        .as_array()
+                        .is_some_and(|j| !j.is_empty()))
             {
                 let _ = spawn(store, &mut s, bin, AUDIO);
             }
@@ -709,11 +713,16 @@ fn supervise(
     }
     Ok(())
 }
-fn stop(store: &Store) -> io::Result<()> {
+fn stop(store: &Store, target: Option<&str>) -> io::Result<()> {
     let _lock = store.lock()?;
     let mut s = store.state()?;
-    s["__runtime__"]["stopped"] = true.into();
-    s["__runtime__"]["updated_ts_ms"] = now().into();
+    if target.is_some() && (stopped(&s) || !live(&s[WATCH]) || s[WATCH]["retiring"] == true) {
+        if update::clear(&mut s) {
+            store.save(STATE, &s)?;
+        }
+        return Ok(());
+    }
+    update::pause(&mut s, target, now());
     for k in [WATCH, AUDIO] {
         if !live(&s[k]) {
             s.as_object_mut().unwrap().remove(k);
@@ -728,10 +737,25 @@ fn launch(store: &Store, bin: &Path, explicit: bool) -> io::Result<()> {
 }
 // A Claude Code hook names its session before the transcript file exists.
 fn launch_for(store: &Store, bin: &Path, explicit: bool, session: Option<&str>) -> io::Result<()> {
+    launch_checked(store, bin, explicit, session, None)
+}
+
+fn launch_checked(
+    store: &Store,
+    bin: &Path,
+    explicit: bool,
+    session: Option<&str>,
+    restore: Option<&[&str]>,
+) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(6);
     loop {
         let lock = store.lock()?;
         let mut s = store.state()?;
+        if let Some(args) = restore {
+            if !update::pending(&s, args.first().copied(), now()) {
+                return Ok(());
+            }
+        }
         if stopped(&s) {
             if !explicit {
                 return Ok(());
@@ -747,7 +771,7 @@ fn launch_for(store: &Store, bin: &Path, explicit: bool, session: Option<&str>) 
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             }
-            s["__runtime__"]["stopped"] = false.into();
+            update::enable(&mut s);
         }
         let thread = std::env::var("CODEX_THREAD_ID").ok();
         if let Some(t) = session.or(thread.as_deref()) {
@@ -778,6 +802,10 @@ pub fn run(args: &[OsString], bin_dir: &Path) -> Option<ExitCode> {
     let mode = match words.as_slice() {
         ["start"] | ["start", "--test"] => "start",
         ["stop"] => "stop",
+        ["watcher", "--pause-for-update", _] => "pause-update",
+        ["watcher", "--resume-after-update"] | ["watcher", "--rollback-update", _] => {
+            "restore-update"
+        }
         ["restart"] | ["restart", "--test"] => "restart",
         ["watcher", "--launch"] | ["session-start"] => "launch",
         ["watch-sessions"]
@@ -816,7 +844,7 @@ pub fn run(args: &[OsString], bin_dir: &Path) -> Option<ExitCode> {
             "emit" => events::emit(&store, bin_dir, &words[1..]),
             "start" | "restart" => {
                 if mode == "restart" {
-                    stop(&store)?;
+                    stop(&store, None)?;
                 }
                 launch(&store, bin_dir, true)?;
                 if words.get(1) == Some(&"--test")
@@ -829,7 +857,9 @@ pub fn run(args: &[OsString], bin_dir: &Path) -> Option<ExitCode> {
                 }
                 Ok(())
             }
-            "stop" => stop(&store),
+            "stop" => stop(&store, None),
+            "pause-update" => stop(&store, Some(words[2])),
+            "restore-update" => launch_checked(&store, bin_dir, true, None, Some(&words[2..])),
             "launch" => launch(&store, bin_dir, false),
             "supervise" => {
                 let file = if words.get(1) == Some(&"--watch-file") {

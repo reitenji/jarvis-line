@@ -96,7 +96,8 @@ pub(super) fn runtime_status(p: &Paths, bin: &Path, cfg: &Value) -> R<Value> {
     let installed = hooks::registered(p, bin, "SessionStart")?
         && hooks::registered(p, bin, "PermissionRequest")?;
     Ok(
-        json!({"config":p.raw()?.1.is_some(),"hooks_json":io::source(&p.codex().join("hooks.json"))?.is_some(),"codex_hook_installed":installed,"watcher_script":exe,"audio_worker_script":exe,"watcher":{"ok":watcher.as_u64().is_some_and(|n|n>0),"pid":watcher},"audio_worker":{"ok":running||idle,"running":running,"idle_ok":idle,"pid":audio},"queue":queue.is_some(),"queue_jobs":jobs,"latest_cache":io::source(&d.join("jarvis_line_latest_messages.json"))?.is_some(),"selected_tts":cfg["tts"],"warnings":[]}),
+        json!({"resume_update":state["__runtime__"]["resume_update"]["version"] == env!("CARGO_PKG_VERSION"),
+        "config":p.raw()?.1.is_some(),"hooks_json":io::source(&p.codex().join("hooks.json"))?.is_some(),"codex_hook_installed":installed,"watcher_script":exe,"audio_worker_script":exe,"watcher":{"ok":watcher.as_u64().is_some_and(|n|n>0),"pid":watcher},"audio_worker":{"ok":running||idle,"running":running,"idle_ok":idle,"pid":audio},"queue":queue.is_some(),"queue_jobs":jobs,"latest_cache":io::source(&d.join("jarvis_line_latest_messages.json"))?.is_some(),"selected_tts":cfg["tts"],"warnings":[]}),
     )
 }
 fn input() -> R<Value> {

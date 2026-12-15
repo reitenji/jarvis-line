@@ -1,14 +1,14 @@
 # Jarvis Line for macOS
 
-The waveform in the Mac menu bar gives you spoken updates from Codex and opt-in Claude Code. Version 1.3.2 uses the same [Rust and GPUI desktop](../../desktop/README.md) as Windows.
+The waveform in the Mac menu bar gives you spoken updates from Codex and opt-in Claude Code. Version 1.4.0 uses the same [Rust and GPUI desktop](../../desktop/README.md) as Windows.
 
 ## Install or upgrade
 
-[Download the Apple silicon DMG](https://github.com/reitenji/jarvis-line/releases/download/v1.3.2/JarvisLine-macOS.dmg) from the [v1.3.2 release](https://github.com/reitenji/jarvis-line/releases/tag/v1.3.2). Drag **Jarvis Line** into **Applications**, eject the disk, then open the installed copy. The app uses an ad-hoc signature and ships without Apple notarization.
+[Download the Apple silicon DMG](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/JarvisLine-macOS.dmg) from the [v1.4.0 release](https://github.com/reitenji/jarvis-line/releases/tag/v1.4.0). Drag **Jarvis Line** into **Applications**, eject the disk, then open the installed copy. The app uses an ad-hoc signature and ships without Apple notarization.
 
-To upgrade from an earlier interface, stop listening and quit the old app before replacing it in Applications. From v1.2.0, use **Updates → Check now** and confirm the newer release. Jarvis verifies the download, stages the replacement in a writable Applications folder, replaces the app and reopens it. Resume listening from **General**. Settings and downloaded voices stay in Application Support. [Update details](../../desktop/README.md#updates)
+To upgrade from an earlier interface, stop listening and quit the old app before replacing it in Applications. From v1.2.0, use **Updates → Check now** and confirm the newer release. Jarvis verifies the download, stages the replacement in a writable Applications folder, replaces the app and reopens it. When upgrading from 1.3.2 or earlier, resume listening from **General** if it was on. Settings and downloaded voices stay in Application Support. [Update details](../../desktop/README.md#updates)
 
-**Blank labels in 1.3.0?** Quit the manager from the menu bar and replace the app in Applications using the 1.3.2 DMG above. Your settings and models are stored separately.
+**Blank labels in 1.3.0?** Quit the manager from the menu bar and replace the app in Applications using the 1.4.0 DMG above. Your settings and models are stored separately.
 
 ## Setup Assistant
 

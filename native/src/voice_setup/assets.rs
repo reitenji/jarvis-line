@@ -77,7 +77,7 @@ fn download(s: &Asset, out: &mut File) -> io::Result<()> {
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
         .spawn()?;
-    let n = io::copy(&mut child.stdout.take().unwrap().take(s.bytes + 1), out);
+    let n = crate::transfer::copy(&mut child, out, s.bytes);
     if !matches!(n,Ok(bytes) if bytes==s.bytes) {
         let _ = child.kill();
     }
@@ -197,6 +197,7 @@ pub(super) fn install_with(
         };
         mark(&files, &format!("{}/models", v.id))?;
         for (i, (s, existing)) in v.assets.iter().zip(old).enumerate() {
+            crate::transfer::check()?;
             let mut out = new_file(&files, s.name)?;
             let reusable = existing.or_else(|| {
                 reuse
@@ -205,6 +206,7 @@ pub(super) fn install_with(
             });
             if let Some(input) = reusable {
                 io::copy(&mut input.take(s.bytes + 1), &mut out)?;
+                crate::transfer::progress(s.bytes);
             } else {
                 fetch(s, &mut out)?;
             }
@@ -223,6 +225,7 @@ pub(super) fn install_with(
                 return Err(bad("Model files changed during installation; retry"));
             }
         }
+        crate::transfer::check()?;
         publish(parent, &tmp, target, models.is_some())?;
         Ok(())
     })();
