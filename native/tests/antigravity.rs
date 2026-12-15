@@ -257,3 +257,28 @@ fn setup_plan_accepts_antigravity_only_as_its_own_target() {
     );
     assert!(!rt.0.join(".gemini").exists());
 }
+
+#[test]
+fn message_template_can_name_the_assistant_and_project() {
+    let rt = Runtime::new(json!({"integration_antigravity_enabled":true,
+        "message_template":"{assistant} in {project}: {line}"}));
+    rt.write(
+        ID,
+        &[
+            user(),
+            planner("Jarvis line: The build is green.", json!([])),
+        ],
+    );
+    let mut stop = finished();
+    stop["cwd"] = "/Users/me/dev/my-app".into();
+    rt.hook("Stop", &rt.event("Stop", ID, stop));
+    let jobs = rt.jobs();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(
+        jobs[0]["jarvis_line"],
+        "Antigravity in my app: The build is green."
+    );
+    assert!(!fs::read_to_string(rt.0.join(".codex/hooks").join(QUEUE))
+        .unwrap()
+        .contains("/Users/me"));
+}

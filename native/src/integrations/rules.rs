@@ -98,6 +98,73 @@ fn hash(bytes: &[u8]) -> String {
     hex::encode(&Sha256::digest(bytes)[..16])
 }
 
+/// A speakable name for the session's working folder: its last component only,
+/// never the path. Separators that a voice would spell out become spaces.
+pub fn folder(cwd: Option<&Path>) -> Option<String> {
+    let name = cwd?.file_name()?.to_str()?;
+    let spoken: String = name
+        .chars()
+        .map(|c| {
+            if c.is_control() || "-_.".contains(c) {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let spoken = spoken.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!spoken.is_empty()).then(|| spoken.chars().take(48).collect())
+}
+
+/// Fill `{assistant}`, `{project}` and `{line}` in the user's message template.
+/// An unknown value leaves no stray separator, and text inside the line is never expanded.
+pub fn render(template: &str, line: &str, key: &str, folder: Option<&str>) -> String {
+    let assistant = match source_of_key(key) {
+        Some("codex") => "Codex",
+        Some("claude") => "Claude",
+        Some("antigravity") => "Antigravity",
+        _ => "",
+    };
+    let mut out = String::new();
+    let mut dropped = false;
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        let (before, tail) = rest.split_at(start);
+        let (name, value) = [
+            ("{assistant}", assistant),
+            ("{project}", folder.unwrap_or("")),
+            ("{line}", line),
+        ]
+        .into_iter()
+        .find(|(name, _)| tail.starts_with(name))
+        .unwrap_or(("{", "{"));
+        // Drop the separator that followed a value we could not fill.
+        out.push_str(if dropped {
+            before.trim_start_matches(|c: char| c.is_whitespace() || ":,;-–—|/·)]".contains(c))
+        } else {
+            before
+        });
+        dropped = value.is_empty();
+        if dropped {
+            let kept = out
+                .trim_end_matches(|c: char| c.is_whitespace() || "([".contains(c))
+                .len();
+            out.truncate(kept);
+            if !out.is_empty() {
+                out.push(' ');
+            }
+        }
+        out.push_str(value);
+        rest = &tail[name.len()..];
+    }
+    out.push_str(if dropped {
+        rest.trim_start_matches(|c: char| c.is_whitespace() || ":,;-–—|/·)]".contains(c))
+    } else {
+        rest
+    });
+    out.trim().to_owned()
+}
+
 /// Only the fingerprint of an explicitly configured directory goes to disk.
 pub fn project(cfg: &Value, cwd: Option<&Path>) -> Option<String> {
     let rules = cfg["project_rules"].as_array().filter(|a| !a.is_empty())?;

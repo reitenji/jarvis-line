@@ -195,3 +195,58 @@ fn windows_projects_accept_verbatim_paths_and_component_case_variants() {
     assert_eq!(project(&cfg, Some(Path::new("c:/MyRepo/"))), Some(id));
     assert_eq!(project(&cfg, Some(Path::new("c:/MyRepo/../other"))), None);
 }
+
+#[test]
+fn template_names_the_assistant_and_the_working_folder() {
+    let key = "claude:0a1b2c3d-1111-4222-8333-444455556666";
+    let t = "{assistant} in {project}: {line}";
+    assert_eq!(
+        render(t, "Tests pass.", key, Some("jarvis line")),
+        "Claude in jarvis line: Tests pass."
+    );
+    assert_eq!(render("{line}", "Tests pass.", key, None), "Tests pass.");
+    assert_eq!(
+        render("Jarvis says: {line}", "Done.", "codex:x", None),
+        "Jarvis says: Done."
+    );
+    // A value that is unknown takes its separator with it.
+    assert_eq!(render("{project}: {line}", "Done.", key, None), "Done.");
+    assert_eq!(
+        render("{assistant} ({project}) - {line}", "Done.", key, None),
+        "Claude Done."
+    );
+    assert_eq!(
+        render("{assistant}, {line}", "Done.", "custom:session", None),
+        "Done."
+    );
+    assert_eq!(
+        render("{line} from {assistant}", "Done.", "antigravity:x", None),
+        "Done. from Antigravity"
+    );
+    // Placeholders written by the agent are spoken as they are, and other braces survive.
+    assert_eq!(
+        render("{project}: {line}", "Use {project} here.", key, Some("app")),
+        "app: Use {project} here."
+    );
+    assert_eq!(
+        render("{unknown} {line}", "Done.", key, None),
+        "{unknown} Done."
+    );
+}
+
+#[test]
+fn folder_is_a_spoken_name_and_never_a_path() {
+    use std::path::Path;
+    assert_eq!(
+        folder(Some(Path::new("/Users/me/dev/jarvis-line"))).as_deref(),
+        Some("jarvis line")
+    );
+    assert_eq!(
+        folder(Some(Path::new("/srv/my_app.web/"))).as_deref(),
+        Some("my app web")
+    );
+    assert_eq!(folder(Some(Path::new("/"))), None);
+    assert_eq!(folder(None), None);
+    let long = format!("/work/{}", "a".repeat(90));
+    assert_eq!(folder(Some(Path::new(&long))).unwrap().len(), 48);
+}

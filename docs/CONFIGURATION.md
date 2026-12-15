@@ -94,7 +94,7 @@ The runtime maintains `snooze_until_ms` and `silence_before_ms` for pauses and s
 | `max_spoken_chars` | `240` | Maximum spoken summary length |
 | `quiet_hours` | `null` | Optional time range where speech is skipped |
 | `quiet_days` | `[]` | Optional days where speech is skipped |
-| `message_template` | `{line}` | Template for spoken output |
+| `message_template` | `{line}` | Template for spoken output. See [message template](#message-template). |
 | `fallback_tts` | `null` | Fallback backend if the selected TTS fails |
 | `max_queue_size` | `8` | Maximum queued audio jobs |
 | `dedupe_window_seconds` | `null` | Optional duplicate suppression override |
@@ -110,6 +110,25 @@ The runtime maintains `snooze_until_ms` and `silence_before_ms` for pauses and s
 | `debug_content_logging` | `false` | Include spoken text in local legacy logs; the structured trace remains metadata-only |
 | `volume` | `0.7` | Playback volume where supported |
 | `final_trigger_mode` | `notify` | Trigger strategy for final responses |
+
+
+## Message template
+
+On macOS and Linux, `message_template` shapes every spoken line. It accepts three placeholders.
+
+| Placeholder | Spoken as |
+|---|---|
+| `{line}` | The sentence from the assistant |
+| `{assistant}` | `Codex`, `Claude` or `Antigravity` |
+| `{project}` | The name of the session's working folder, for example `jarvis line` for `~/dev/jarvis-line` |
+
+```bash
+jarvis-line config set message_template "{assistant} in {project}: {line}"
+```
+
+With that template you hear “Claude in jarvis line: The tests pass.”
+
+Only the folder's own name is spoken, never its path. Hyphens, underscores and dots become spaces. When a value is unknown, Jarvis leaves it out together with the separator beside it, so `{project}: {line}` becomes just the sentence. Events sent with `emit` have no assistant or project.
 
 ## Storage Cleanup
 
