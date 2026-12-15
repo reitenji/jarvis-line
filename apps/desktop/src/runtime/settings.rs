@@ -33,7 +33,10 @@ fn diff(before: &Value, draft: &Value, live: &Value) -> Result<Value> {
         if value == &before[key] || value == &live[key] {
             continue;
         }
-        if matches!(key.as_str(), "maintenance" | "codex" | "claude") {
+        if matches!(
+            key.as_str(),
+            "maintenance" | "codex" | "claude" | "antigravity"
+        ) {
             let inner = diff(&before[key], value, &live[key])?;
             if inner != json!({}) {
                 result[key] = inner;
@@ -205,7 +208,7 @@ pub(super) fn preferences_only(draft: &Value) -> Value {
 pub(super) fn integration_edits(request: &Value, current: &Value) -> Result<Value> {
     let edit = changes(request, current)?;
     for (assistant, fields) in edit.as_object().ok_or("Missing integration choices.")? {
-        if !matches!(assistant.as_str(), "codex" | "claude") {
+        if !matches!(assistant.as_str(), "codex" | "claude" | "antigravity") {
             return Err("Unknown integration.".into());
         }
         for (key, value) in fields.as_object().ok_or("Invalid integration settings.")? {

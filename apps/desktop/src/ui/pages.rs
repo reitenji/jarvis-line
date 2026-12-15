@@ -333,6 +333,11 @@ impl Desktop {
         let (enabled, mode, subagents) = match agent {
             Assistant::Codex => ("codex/enabled", "codex/speak_mode", "codex/subagents"),
             Assistant::Claude => ("claude/enabled", "claude/speak_mode", "claude/subagents"),
+            Assistant::Antigravity => (
+                "antigravity/enabled",
+                "antigravity/speak_mode",
+                "antigravity/subagents",
+            ),
         };
         let (state, label) = if registered {
             ("Registered", "Disconnect")
@@ -351,6 +356,12 @@ impl Desktop {
             }
             (Assistant::Claude, true) => {
                 "Remove the Jarvis hooks from Claude Code and turn off its spoken updates. Your other hooks and instructions stay in place."
+            }
+            (Assistant::Antigravity, false) => {
+                "Add the Jarvis Stop and PostInvocation hooks for this account and enable spoken updates from Antigravity conversations."
+            }
+            (Assistant::Antigravity, true) => {
+                "Remove the Jarvis hooks from Antigravity and turn off its spoken updates. Your other hooks and instructions stay in place."
             }
         };
         let confirm = Confirm(
@@ -417,6 +428,11 @@ impl Desktop {
             .gap_5()
             .child(self.integration_panel(cx, Assistant::Codex))
             .child(self.integration_panel(cx, Assistant::Claude))
+            // Runtimes without the Antigravity integration do not report it.
+            .when(
+                self.integrations.values["antigravity"]["registered"].is_boolean(),
+                |v| v.child(self.integration_panel(cx, Assistant::Antigravity)),
+            )
             .child(plugin)
             .child(hint(
                 "Start a new local session after changing hooks or instructions.",
@@ -582,6 +598,9 @@ impl Desktop {
             }
             Assistant::Codex => {
                 "Paste the spoken-line instructions in AGENTS.md. Review any new commands in Codex under /hooks and start a new session."
+            } // Setup Assistant does not offer Antigravity; connect it in Integrations.
+            Assistant::Antigravity => {
+                "Paste the spoken-line instructions in AGENTS.md. Connect Antigravity in Integrations, then start a new conversation."
             }
         };
         let actions = row()

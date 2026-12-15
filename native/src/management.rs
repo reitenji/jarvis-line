@@ -1,3 +1,5 @@
+#[path = "management/antigravity.rs"]
+mod antigravity;
 #[path = "management/claude.rs"]
 mod claude;
 #[path = "management/extra.rs"]
@@ -304,11 +306,18 @@ pub fn run(args: &[OsString], bin_dir: &Path) -> Option<ExitCode> {
                         serde_json::from_slice(&input(65536)?).map_err(|e| e.to_string())?;
                     patch_config(&jarvis_line_native::integrations::patch(&data)?)?;
                 }
-                show(&jarvis_line_native::integrations::snapshot(
-                    &load_config()?,
+                let cfg = load_config()?;
+                let mut report = jarvis_line_native::integrations::snapshot(
+                    &cfg,
                     hooks::installed(&h, bin_dir).unwrap_or(false),
                     claude::installed(&h, bin_dir).unwrap_or(false),
-                ));
+                );
+                report["antigravity"] = jarvis_line_native::integrations::entry(
+                    &cfg,
+                    "antigravity",
+                    antigravity::installed(&h, bin_dir).unwrap_or(false),
+                );
+                show(&report);
                 Ok(0)
             })()
         }
@@ -380,6 +389,15 @@ pub fn run(args: &[OsString], bin_dir: &Path) -> Option<ExitCode> {
                 println!("Installed or refreshed Codex SessionStart and PermissionRequest hooks.")
             } else {
                 println!("Removed {count} Codex hook(s).")
+            }
+            Ok(0)
+        })(),
+        [op @ ("install" | "uninstall"), "antigravity"] => (|| {
+            let count = antigravity::edit(&storage::home()?, bin_dir, *op == "install")?;
+            if *op == "install" {
+                println!("Installed or refreshed Antigravity Stop and PostInvocation hooks.")
+            } else {
+                println!("Removed {count} Antigravity hook(s).")
             }
             Ok(0)
         })(),

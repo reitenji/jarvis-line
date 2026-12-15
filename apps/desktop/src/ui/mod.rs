@@ -610,6 +610,9 @@ impl Desktop {
                         && !std::env::args_os().any(|arg| arg == "--runtime")
                     {
                         self.dispatch(ResumeUpdate, cx);
+                    } else {
+                        // The sidebar lists every assistant's hooks, not only Codex.
+                        self.dispatch(Integrations, cx);
                     }
                 }
             }
@@ -712,6 +715,10 @@ impl Desktop {
                     }
                     Connect(Assistant::Claude, true) => self.message(
                         "Claude Code connected. Start a new session to load the hooks.",
+                        false,
+                    ),
+                    Connect(Assistant::Antigravity, true) => self.message(
+                        "Antigravity connected. Start a new conversation to load the hooks.",
                         false,
                     ),
                     Connect(agent, false) => self.message(

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- On macOS and Linux, connect Antigravity with `jarvis-line install antigravity`. Jarvis speaks final replies and, in the commentary mode, progress updates. The Mac app adds an Antigravity section under Integrations. Windows does not include this integration yet.
+
 ## 1.4.0 - 2026-12-14
 
 - Manage Piper and Kokoro models in Voice Library. Preview voices, link local files, save model-specific settings and remove unused downloads.

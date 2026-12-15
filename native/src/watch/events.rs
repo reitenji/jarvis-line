@@ -484,6 +484,12 @@ impl<'a> Origin<'a> {
             ..Self::default()
         }
     }
+    pub(super) fn hook_from(cfg: &Value, payload: &Value, child: bool) -> Self {
+        Self {
+            child,
+            ..Self::hook(cfg, payload)
+        }
+    }
     pub(super) fn claude_hook(store: &Store, key: &str, cfg: &Value, payload: &Value) -> Self {
         let mut origin = Self::hook(cfg, payload);
         if rules::cwd(payload).is_none()

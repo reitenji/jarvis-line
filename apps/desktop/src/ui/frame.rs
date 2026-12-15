@@ -228,6 +228,16 @@ impl Desktop {
                                 self.integrations.values["claude"]["registered"] == true,
                             ))
                         },
+                    )
+                    .when(
+                        self.online
+                            && self.integrations.values["antigravity"]["registered"].is_boolean(),
+                        |v| {
+                            v.child(hook(
+                                "Antigravity",
+                                self.integrations.values["antigravity"]["registered"] == true,
+                            ))
+                        },
                     ),
             )
     }
