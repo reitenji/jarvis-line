@@ -69,6 +69,7 @@ fn stop_does_not_cancel_a_snooze_and_resume_discards_stale_work() {
 pub enum Assistant {
     Codex,
     Claude,
+    Antigravity,
 }
 
 impl Assistant {
@@ -77,31 +78,43 @@ impl Assistant {
             None => Ok(Self::Codex),
             Some(target) if target == "codex" => Ok(Self::Codex),
             Some(target) if target == "claude" => Ok(Self::Claude),
-            _ => Err("Choose Codex or Claude Code in Setup Assistant.".into()),
+            Some(target) if target == "antigravity" => Ok(Self::Antigravity),
+            _ => Err("Choose Codex, Claude Code or Antigravity in Setup Assistant.".into()),
         }
     }
     pub fn instruction_file(self) -> &'static str {
         match self {
             Self::Codex => "AGENTS.md",
             Self::Claude => "CLAUDE.md",
+            Self::Antigravity => "AGENTS.md",
         }
     }
     pub fn hook_key(self) -> &'static str {
         match self {
             Self::Codex => "install_codex_hook",
             Self::Claude => "install_claude_hook",
+            Self::Antigravity => "install_antigravity_hook",
         }
     }
     pub fn id(self) -> &'static str {
         match self {
             Self::Codex => "codex",
             Self::Claude => "claude",
+            Self::Antigravity => "antigravity",
+        }
+    }
+    /// Antigravity reads the shared AGENTS.md, like Codex.
+    pub fn instructions_target(self) -> &'static str {
+        match self {
+            Self::Antigravity => "agents",
+            other => other.id(),
         }
     }
     pub fn label(self) -> &'static str {
         match self {
             Self::Codex => "Codex",
             Self::Claude => "Claude Code",
+            Self::Antigravity => "Antigravity",
         }
     }
 }
@@ -427,7 +440,13 @@ impl Runtime {
             }
             Instructions(agent, language) => self
                 .invoke(
-                    &["instructions", "print", agent.id(), "--language", &language],
+                    &[
+                        "instructions",
+                        "print",
+                        agent.instructions_target(),
+                        "--language",
+                        &language,
+                    ],
                     None,
                 )
                 .map(|(s, _)| s.into()),

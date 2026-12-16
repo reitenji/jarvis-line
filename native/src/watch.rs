@@ -1,4 +1,5 @@
 //! Native Codex and Claude Code supervisor. A live PID alone never authorizes a state mutation.
+mod antigravity;
 mod attention;
 mod claude;
 mod claude_events;
@@ -466,7 +467,7 @@ impl Session {
         let cwd = self.claude_cwd.as_deref().or(self.origin.cwd());
         let project = integrations::rules::project(cfg, cwd);
         let child = self.origin.is_child() || self.key.contains("/agent:");
-        let origin = events::Origin::record(&self.mark, child, project, observed_ms);
+        let origin = events::Origin::record(&self.mark, child, project, observed_ms).in_folder(cwd);
         events::finish(store, bin, state, &self.key, action, cfg, origin)
     }
     fn checkpoint(&self, s: &mut Value) {
@@ -816,6 +817,7 @@ pub fn run(args: &[OsString], bin_dir: &Path) -> Option<ExitCode> {
         | ["watcher", "--watch-file", _, "--read-existing"] => "supervise",
         ["permission-request"] => "permission",
         ["claude-hook", "SessionStart" | "Stop" | "PermissionRequest"] => "claude-hook",
+        ["antigravity-hook", "Stop" | "PostInvocation"] => "antigravity-hook",
         ["emit", ..] => "emit",
         ["watcher", "--notify"] | ["notify"] | ["notify", _] | ["watcher", "--notify", _] => {
             "notify"
@@ -823,6 +825,18 @@ pub fn run(args: &[OsString], bin_dir: &Path) -> Option<ExitCode> {
         _ => return None,
     };
     let res = (|| -> io::Result<()> {
+        if mode == "antigravity-hook" {
+            match Store::open() {
+                Ok(store) => {
+                    if antigravity::hook(&store, bin_dir, words[1]).is_err() {
+                        store.log("antigravity-hook-error", words[1]);
+                    }
+                }
+                Err(_) => antigravity::discard_input(),
+            }
+            antigravity::respond();
+            return Ok(());
+        }
         if mode == "claude-hook" {
             if !crate::management::stored_config()
                 .is_ok_and(|cfg| integrations::enabled(&cfg, "claude"))

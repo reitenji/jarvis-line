@@ -34,6 +34,10 @@ Windows uses the MSI wizard or a new portable folder for upgrades. On Mac, Jarvi
 
 Windows, macOS and Linux support local Codex sessions. The watcher reads eligible spoken lines and can recognize Plan-mode `request_user_input` events. Direct hooks cover `SessionStart` and `PermissionRequest`. The [optional Codex plugin](CODEX-PLUGIN.md) is bundled with all desktop packages. [Codex instructions](INSTRUCTIONS.md)
 
+## Antigravity integration
+
+Unreleased. On macOS and Linux, opt-in `Stop` and `PostInvocation` hooks speak final replies and progress updates from Antigravity conversations. Automated tests cover the hooks and the installer. The Antigravity CLI was exercised by hand; the Antigravity app and IDE were not. [Antigravity setup](ANTIGRAVITY.md)
+
 ## Claude Code integration
 
 Windows, macOS and Linux support opt-in Claude Code sessions. Direct hooks cover `SessionStart`, `Stop` and `PermissionRequest`. The local transcript adapter can recognize `AskUserQuestion` prompts. Installing the Claude Code hooks enables its speech. Removing them also disables it. [Claude Code setup](CLAUDE-CODE.md)

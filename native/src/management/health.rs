@@ -193,7 +193,7 @@ pub(super) fn snapshot_for(h: &Path, bin: &Path, view: &Inspection) -> R<Value> 
     let cli = bin.join("jarvis-line");
     Ok(
         json!({"resume_update": state["__runtime__"]["resume_update"]["version"] == env!("CARGO_PKG_VERSION"),
-        "config":view.exists,"hooks_json":h.join(".codex/hooks.json").exists(),"codex_hook_installed":hooks::installed(h,bin)?,"claude_hook_installed":super::claude::installed(h,bin).unwrap_or(false),
+        "config":view.exists,"hooks_json":h.join(".codex/hooks.json").exists(),"codex_hook_installed":hooks::installed(h,bin)?,"antigravity_hook_installed":super::antigravity::installed(h,bin).unwrap_or(false),"claude_hook_installed":super::claude::installed(h,bin).unwrap_or(false),
         "watcher_script":cli.is_file(),"audio_worker_script":cli.is_file(),"kokoro":{"ok":kokoro,"detail":k},"piper":{"ok":piper,"detail":p},
         "system_tts":{"ok":system,"detail":s},"macos_say":{"ok":system && !cfg!(target_os="linux")},"command_tts":{"ok":truth(&cfg["command"]) && warnings.is_empty()},
         "watcher":{"ok":live(watcher),"pid":watcher},"audio_worker":{"ok":running||idle,"running":running,"idle_ok":idle,"pid":audio},
@@ -319,6 +319,11 @@ pub(super) fn doctor(h: &Path, bin: &Path, as_json: bool, fix: bool) -> R<i32> {
     check(
         v["claude_hook_installed"] == true,
         "Jarvis Line Claude Code hook",
+        "",
+    );
+    check(
+        v["antigravity_hook_installed"] == true,
+        "Jarvis Line Antigravity hook",
         "",
     );
     for (field, label) in [

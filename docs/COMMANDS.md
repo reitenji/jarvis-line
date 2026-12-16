@@ -599,6 +599,8 @@ jarvis-line install codex
 Installed or refreshed Codex SessionStart and PermissionRequest hooks.
 ```
 
+For [Antigravity](ANTIGRAVITY.md) on macOS and Linux, run `jarvis-line install antigravity` and paste the `agents` instruction block into `AGENTS.md`.
+
 For [Claude Code](CLAUDE-CODE.md), register its hooks and opt in to spoken updates. Review the printed block and paste it into `CLAUDE.md`.
 
 ```sh

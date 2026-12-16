@@ -45,6 +45,7 @@ The shortcut stops the current line and pending speech. Jarvis keeps listening f
 | --- | --- | --- |
 | [Codex](docs/INSTRUCTIONS.md) | Select **Connect** and review both Jarvis commands in Codex under `/hooks`. If you use the [optional Codex plugin](docs/CODEX-PLUGIN.md), keep a single handler for each event. | Your project’s `AGENTS.md` or `~/.codex/AGENTS.md` |
 | [Claude Code](docs/CLAUDE-CODE.md) | Select **Connect** and confirm that you want to register the Claude hooks and enable speech. | Your project’s `CLAUDE.md` or `~/.claude/CLAUDE.md` |
+| [Antigravity](docs/ANTIGRAVITY.md) | On a Mac, select **Connect**. On Linux, run `jarvis-line install antigravity`. Windows does not include this connection yet. | Your project’s `AGENTS.md` |
 
 To hear a delegated task finish, turn on **Include subagents** for that assistant and select **Apply**. Global mute and quiet hours still apply to both assistants.
 
