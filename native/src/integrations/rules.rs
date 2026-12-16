@@ -144,6 +144,7 @@ fn source(job: &Value) -> &'static str {
     match source_of_key(field(job, "session_key")) {
         Some("codex") => "codex",
         Some("claude") => "claude",
+        Some("antigravity") => "antigravity",
         _ => "manual",
     }
 }

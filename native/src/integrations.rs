@@ -6,7 +6,7 @@ use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 pub mod rules;
 
-pub const SOURCES: [&str; 2] = ["codex", "claude"];
+pub const SOURCES: [&str; 3] = ["codex", "claude", "antigravity"];
 
 fn setting<'a>(cfg: &'a Value, source: &str, name: &str) -> &'a Value {
     &cfg[format!("integration_{source}_{name}")]
@@ -88,6 +88,12 @@ pub fn snapshot(cfg: &Value, codex_registered: bool, claude_registered: bool) ->
             "speak_mode":local_mode(cfg,name), "registered":registered});
     }
     result
+}
+
+/// One assistant's settings as reported by `integrations get`.
+pub fn entry(cfg: &Value, name: &str, registered: bool) -> Value {
+    json!({"enabled": enabled(cfg,name), "subagents":subagents(cfg,name),
+        "speak_mode":local_mode(cfg,name), "registered":registered})
 }
 
 pub fn patch(input: &Value) -> Result<Value, String> {
@@ -280,6 +286,14 @@ pub fn claude_key(root: &std::path::Path, path: &std::path::Path) -> Option<(Str
         _ => None,
     }
 }
+/// Antigravity names a delegated conversation by its own ID and its root's.
+pub fn antigravity_hook_key(p: &Value) -> Option<(String, bool)> {
+    let id = p["conversationId"].as_str().filter(|id| safe_id(id))?;
+    let child = p["rootConversationId"]
+        .as_str()
+        .is_some_and(|root| !root.eq_ignore_ascii_case(id));
+    Some((format!("antigravity:{}", id.to_ascii_lowercase()), child))
+}
 pub fn claude_hook_key(p: &Value) -> Option<String> {
     let agent = match p.get("agent_id") {
         None | Some(Value::Null) => None,
@@ -361,6 +375,7 @@ mod routing_tests {
     #[test]
     fn speech_unmute_marks_only_affected_providers_and_keeps_child_cutoffs() {
         let mut cfg = json!({"integration_claude_enabled":true, "integration_claude_subagents":true,
+            "integration_antigravity_enabled":true,
             "integration_claude_subagents_since_ms":500, "integration_codex_speak_mode":"off"});
         let old = cfg.clone();
         cfg["integration_codex_speak_mode"] = "inherit".into();
