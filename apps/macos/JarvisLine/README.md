@@ -46,7 +46,7 @@ To remove a downloaded voice, choose another active voice first and open **Voice
 
 ## Build a DMG
 
-The shipped interface and audio helper are Rust binaries built from [`apps/desktop`](../../desktop/README.md#development). The older SwiftUI source in this directory remains for reference. The packaging scripts still use the app resources here.
+The shipped interface and audio helper are Rust binaries built from [`apps/desktop`](../../desktop/README.md#development). This directory holds the app-bundle resources and packaging scripts.
 
 With Xcode, stable Rust and PowerShell available, run these commands from the repository root on Apple silicon.
 

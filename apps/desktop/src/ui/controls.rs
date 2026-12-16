@@ -211,7 +211,9 @@ impl Desktop {
             }
             "speak_mode" => json!(["final_only", "commentary_and_final", "off"]),
             "instruction_scope" => json!(["global", "project"]),
-            "agent_target" if form == Form::Setup => json!(["codex", "claude"]),
+            // The Windows runtime has no Antigravity integration yet.
+            "agent_target" if form == Form::Setup && cfg!(windows) => json!(["codex", "claude"]),
+            "agent_target" if form == Form::Setup => json!(["codex", "claude", "antigravity"]),
             "tts" => Value::Array(
                 self.info["backend_options"]
                     .as_array()

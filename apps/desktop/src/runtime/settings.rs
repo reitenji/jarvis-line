@@ -33,7 +33,10 @@ fn diff(before: &Value, draft: &Value, live: &Value) -> Result<Value> {
         if value == &before[key] || value == &live[key] {
             continue;
         }
-        if matches!(key.as_str(), "maintenance" | "codex" | "claude") {
+        if matches!(
+            key.as_str(),
+            "maintenance" | "codex" | "claude" | "antigravity"
+        ) {
             let inner = diff(&before[key], value, &live[key])?;
             if inner != json!({}) {
                 result[key] = inner;
@@ -205,7 +208,7 @@ pub(super) fn preferences_only(draft: &Value) -> Value {
 pub(super) fn integration_edits(request: &Value, current: &Value) -> Result<Value> {
     let edit = changes(request, current)?;
     for (assistant, fields) in edit.as_object().ok_or("Missing integration choices.")? {
-        if !matches!(assistant.as_str(), "codex" | "claude") {
+        if !matches!(assistant.as_str(), "codex" | "claude" | "antigravity") {
             return Err("Unknown integration.".into());
         }
         for (key, value) in fields.as_object().ok_or("Invalid integration settings.")? {
@@ -246,6 +249,7 @@ pub(super) fn reviewed(request: &Value, current: &Value) -> Result<Value> {
         "test_voice",
         "install_codex_hook",
         "install_claude_hook",
+        "install_antigravity_hook",
         "install_kokoro",
         "install_piper",
         "accept_kokoro_license",
@@ -282,6 +286,7 @@ pub(super) fn make_plan(request: &Value, windows: bool) -> Result<Value> {
         "test_voice",
         "install_codex_hook",
         "install_claude_hook",
+        "install_antigravity_hook",
         "install_kokoro",
         "install_piper",
         "accept_kokoro_license",
@@ -293,7 +298,7 @@ pub(super) fn make_plan(request: &Value, windows: bool) -> Result<Value> {
             .ok_or("Invalid setup choice")?;
         plan[name] = flag.into();
     }
-    for assistant in [Assistant::Codex, Assistant::Claude] {
+    for assistant in [Assistant::Codex, Assistant::Claude, Assistant::Antigravity] {
         if assistant != target && plan[assistant.hook_key()] == true {
             return Err(
                 "The selected hooks do not match the assistant. Review setup again.".into(),

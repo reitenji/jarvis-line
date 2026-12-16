@@ -269,7 +269,7 @@ impl Desktop {
             Form::Integrations => &mut self.integrations.values,
             Form::Setup => {
                 if key == "agent_target" && self.setup[key] != value {
-                    for assistant in [Assistant::Codex, Assistant::Claude] {
+                    for assistant in [Assistant::Codex, Assistant::Claude, Assistant::Antigravity] {
                         self.setup[assistant.hook_key()] = false.into();
                     }
                 }
@@ -474,6 +474,13 @@ impl Desktop {
                             Action::Setup(data),
                         ));
                     }
+                    Ok(data) if data["install_antigravity_hook"] == true => {
+                        self.overlay=Some(Overlay::Confirm(
+                            "Connect Antigravity?".into(),
+                            "Add Jarvis hooks for this account and allow Jarvis Line to read the newest reply from local Antigravity conversation logs in ~/.gemini for spoken updates.".into(),
+                            Action::Setup(data),
+                        ));
+                    }
                     Ok(data) => self.dispatch(Action::Setup(data), cx),
                     Err(e) => self.message(e, true),
                 }
@@ -610,6 +617,9 @@ impl Desktop {
                         && !std::env::args_os().any(|arg| arg == "--runtime")
                     {
                         self.dispatch(ResumeUpdate, cx);
+                    } else {
+                        // The sidebar lists every assistant's hooks, not only Codex.
+                        self.dispatch(Integrations, cx);
                     }
                 }
             }
@@ -712,6 +722,10 @@ impl Desktop {
                     }
                     Connect(Assistant::Claude, true) => self.message(
                         "Claude Code connected. Start a new session to load the hooks.",
+                        false,
+                    ),
+                    Connect(Assistant::Antigravity, true) => self.message(
+                        "Antigravity connected. Start a new conversation to load the hooks.",
                         false,
                     ),
                     Connect(agent, false) => self.message(

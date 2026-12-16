@@ -11,7 +11,7 @@ pub(super) fn conversational(v: &Value) -> bool {
 }
 
 // Models sometimes wrap the marker line in Markdown emphasis, code or a quote.
-fn speak(phase: &str, body: &str, cfg: &Value) -> Option<Action> {
+pub(super) fn speak(phase: &str, body: &str, cfg: &Value) -> Option<Action> {
     let decoration = |c: char| c.is_whitespace() || "*_`>".contains(c);
     let plain: Vec<&str> = body
         .lines()

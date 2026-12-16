@@ -336,6 +336,14 @@ fn notify_uses_cached_final_only_for_an_unambiguous_session() {
 fn native_emit_and_notify_deduplicate_through_the_same_state() {
     let rt = Runtime::new();
     let hooks = rt.0.join(".codex/hooks");
+    fs::write(
+        hooks.join("jarvis_line_config.json"),
+        json!({
+            "message_template":"{assistant} in {project}: {line}"
+        })
+        .to_string(),
+    )
+    .unwrap();
     let state = ".jarvis_line_state.json";
     let ts = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -374,7 +382,7 @@ fn native_emit_and_notify_deduplicate_through_the_same_state() {
     ]);
     assert!(res.status.success() && String::from_utf8_lossy(&res.stdout).contains("Queued"));
     let queue = rt.json("jarvis_line_audio_queue.json");
-    assert_eq!(queue["jobs"][0]["jarvis_line"], "Done.");
+    assert_eq!(queue["jobs"][0]["jarvis_line"], "Codex: Done.");
     let notify = json!({"type":"agent-turn-complete","thread-id":id,"last-assistant-message":"Jarvis line: Done."});
     assert!(rt.cli(&["notify", &notify.to_string()]).status.success());
     assert_eq!(rt.json("jarvis_line_audio_queue.json"), queue);

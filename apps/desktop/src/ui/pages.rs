@@ -96,7 +96,7 @@ impl Desktop {
                 ),
                 setting(
                     "Integrations",
-                    "Codex and Claude Code",
+                    "Codex, Claude Code and Antigravity",
                     self.button(cx, "connection", "Manage", Navigate(Page::Integrations)),
                 ),
             ],
@@ -333,6 +333,11 @@ impl Desktop {
         let (enabled, mode, subagents) = match agent {
             Assistant::Codex => ("codex/enabled", "codex/speak_mode", "codex/subagents"),
             Assistant::Claude => ("claude/enabled", "claude/speak_mode", "claude/subagents"),
+            Assistant::Antigravity => (
+                "antigravity/enabled",
+                "antigravity/speak_mode",
+                "antigravity/subagents",
+            ),
         };
         let (state, label) = if registered {
             ("Registered", "Disconnect")
@@ -351,6 +356,12 @@ impl Desktop {
             }
             (Assistant::Claude, true) => {
                 "Remove the Jarvis hooks from Claude Code and turn off its spoken updates. Your other hooks and instructions stay in place."
+            }
+            (Assistant::Antigravity, false) => {
+                "Add the Jarvis Stop and PostInvocation hooks for this account and enable spoken updates from Antigravity conversations."
+            }
+            (Assistant::Antigravity, true) => {
+                "Remove the Jarvis hooks from Antigravity and turn off its spoken updates. Your other hooks and instructions stay in place."
             }
         };
         let confirm = Confirm(
@@ -417,6 +428,11 @@ impl Desktop {
             .gap_5()
             .child(self.integration_panel(cx, Assistant::Codex))
             .child(self.integration_panel(cx, Assistant::Claude))
+            // Runtimes without the Antigravity integration do not report it.
+            .when(
+                self.integrations.values["antigravity"]["registered"].is_boolean(),
+                |v| v.child(self.integration_panel(cx, Assistant::Antigravity)),
+            )
             .child(plugin)
             .child(hint(
                 "Start a new local session after changing hooks or instructions.",
@@ -583,6 +599,12 @@ impl Desktop {
             Assistant::Codex => {
                 "Paste the spoken-line instructions in AGENTS.md. Review any new commands in Codex under /hooks and start a new session."
             }
+            Assistant::Antigravity if self.setup[agent.hook_key()] == true => {
+                "Paste the spoken-line instructions in your project’s AGENTS.md, or in ~/.gemini/GEMINI.md for every project. Start a new Antigravity conversation to load the hooks."
+            }
+            Assistant::Antigravity => {
+                "Paste the spoken-line instructions in your project’s AGENTS.md, or in ~/.gemini/GEMINI.md for every project. Connect Antigravity in Integrations, then start a new conversation."
+            }
         };
         let actions = row()
             .when(!self.instructions.is_empty(), |r| {
@@ -631,10 +653,10 @@ impl Desktop {
                     format!("{} hooks", agent.label()),
                     "Applies to this account.",
                     hint(if data[agent.hook_key()] == true {
-                        if agent == Assistant::Claude {
-                            "Register and enable speech"
-                        } else {
+                        if agent == Assistant::Codex {
                             "Register"
+                        } else {
+                            "Register and enable speech"
                         }
                     } else {
                         "Keep unchanged"
@@ -709,15 +731,15 @@ impl Desktop {
                 cx,
                 Setup,
                 agent.hook_key(),
-                if agent == Assistant::Claude {
-                    "Connect Claude Code"
-                } else {
-                    "Register direct Codex hooks"
+                match agent {
+                    Assistant::Claude => "Connect Claude Code",
+                    Assistant::Antigravity => "Connect Antigravity",
+                    Assistant::Codex => "Register direct Codex hooks",
                 },
-                if agent == Assistant::Claude {
-                    "Register hooks and enable speech for this account."
-                } else {
+                if agent == Assistant::Codex {
                     "Leave off if using the plugin."
+                } else {
+                    "Register hooks and enable speech for this account."
                 },
             ),
             self.switch(

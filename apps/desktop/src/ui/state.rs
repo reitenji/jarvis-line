@@ -165,6 +165,7 @@ pub fn value_label(key: &str, value: &Value) -> String {
         "inherit" => "Use global mode",
         "codex" if key == "agent_target" => "Codex",
         "claude" if key == "agent_target" => "Claude Code",
+        "antigravity" if key == "agent_target" => "Antigravity",
         "final_only" => "Completions only",
         "commentary_and_final" => "Progress and completions",
         "off" => "Off",
@@ -191,6 +192,7 @@ pub fn setup_defaults(current: &Value) -> Value {
         "test_voice",
         "install_codex_hook",
         "install_claude_hook",
+        "install_antigravity_hook",
     ] {
         form[key] = json!(false);
     }
