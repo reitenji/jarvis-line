@@ -460,6 +460,7 @@ pub(super) struct Origin<'a> {
     mark: Option<&'a str>,
     child: bool,
     project: Option<String>,
+    folder: Option<String>,
     observed_ms: Option<i64>,
 }
 
@@ -474,12 +475,19 @@ impl<'a> Origin<'a> {
             mark: Some(mark),
             child,
             project,
+            folder: None,
             observed_ms: Some(observed_ms),
         }
+    }
+    /// Only an explicit {project} placeholder includes the folder name in queued text.
+    pub(super) fn in_folder(mut self, cwd: Option<&Path>) -> Self {
+        self.folder = rules::folder(cwd);
+        self
     }
     pub(super) fn hook(cfg: &Value, payload: &Value) -> Self {
         Self {
             project: rules::project(cfg, rules::cwd(payload)),
+            folder: rules::folder(rules::cwd(payload)),
             observed_ms: Some(now()),
             ..Self::default()
         }
@@ -660,7 +668,10 @@ fn publish(
         .as_str()
         .filter(|v| !v.is_empty())
         .unwrap_or("{line}");
-    let line = trim(&template.replace("{line}", &line), cfg);
+    let line = trim(
+        &rules::render(template, &line, key, origin.folder.as_deref()),
+        cfg,
+    );
     if cfg["repeat_window_seconds"].as_i64().unwrap_or(0) > 0
         && rules::repeated(s, cfg, &json!({"session_key":key,"jarvis_line":line}), ts)
     {
@@ -796,6 +807,9 @@ fn codex_hook_origin(
                 continue;
             };
             origin.child |= header.is_child();
+            if origin.folder.is_none() {
+                origin.folder = rules::folder(header.cwd());
+            }
             if origin.project.is_none()
                 && rules::cwd(payload).is_none()
                 && cfg["project_rules"]

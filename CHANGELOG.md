@@ -3,6 +3,7 @@
 ## Unreleased
 
 - On macOS and Linux, connect Antigravity with `jarvis-line install antigravity`. Jarvis speaks final replies and, in the commentary mode, progress updates. The Mac app adds an Antigravity section under Integrations. Windows does not include this integration yet.
+- On macOS and Linux, `message_template` accepts `{assistant}` and `{project}` so that a spoken line can name the assistant and the working folder.
 
 ## 1.4.0 - 2026-12-14
 

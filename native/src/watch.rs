@@ -467,7 +467,7 @@ impl Session {
         let cwd = self.claude_cwd.as_deref().or(self.origin.cwd());
         let project = integrations::rules::project(cfg, cwd);
         let child = self.origin.is_child() || self.key.contains("/agent:");
-        let origin = events::Origin::record(&self.mark, child, project, observed_ms);
+        let origin = events::Origin::record(&self.mark, child, project, observed_ms).in_folder(cwd);
         events::finish(store, bin, state, &self.key, action, cfg, origin)
     }
     fn checkpoint(&self, s: &mut Value) {
