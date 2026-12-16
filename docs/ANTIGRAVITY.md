@@ -27,7 +27,7 @@ Jarvis Line can speak when Antigravity finishes a turn. The integration is part 
 | Event | Source | Spoken when |
 |---|---|---|
 | Final reply | `Stop` hook | The turn ends normally, unless speech is off |
-| Progress update | `PostInvocation` hook | The Antigravity speech mode is `commentary_and_final` |
+| Progress update | `PostInvocation` hook | The assistant and [project rules](CONFIGURATION.md) allow progress updates |
 
 Antigravity's hook events do not carry the reply text. The hook reads the newest reply of the current turn from the conversation log that the event names. It accepts only `transcript.jsonl` or `transcript_full.jsonl` inside your `~/.gemini` folder, and it never looks past your latest message.
 
@@ -43,7 +43,7 @@ echo '{"antigravity":{"enabled":true,"speak_mode":"commentary_and_final","subage
 
 `install antigravity` adds one entry named `jarvis-line` to `~/.gemini/config/hooks.json` and leaves every other entry in place. The first change saves the original file as `hooks.json.jarvis-line.bak` beside it. The installer stops without writing if the file is not valid JSON, changes during the edit, or already holds an unrelated entry with that name.
 
-The hooks run `jarvis-line antigravity-hook <Event>`. They always print an empty JSON object and exit with code `0`, so they cannot continue, stop or change a turn. Antigravity runs hooks before it moves on, so the progress hook adds a short delay after each model call.
+Refreshing or removing the hooks preserves other commands in the same event list. The hooks run `jarvis-line antigravity-hook <Event>`. They always print an empty JSON object and exit with code `0`, so they cannot continue, stop or change a turn. Antigravity runs hooks before it moves on, so the progress hook adds a short delay after each model call.
 
 To disconnect:
 
