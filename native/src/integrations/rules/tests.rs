@@ -197,6 +197,27 @@ fn windows_projects_accept_verbatim_paths_and_component_case_variants() {
 }
 
 #[test]
+fn a_connector_between_labels_needs_both_values() {
+    let template = "{assistant} in {project}: {line}";
+    for (key, folder, expected) in [
+        ("claude:x", None, "Claude: Done."),
+        ("custom:x", Some("app"), "app: Done."),
+        ("custom:x", None, "Done."),
+    ] {
+        assert_eq!(render(template, "Done.", key, folder), expected);
+    }
+    assert_eq!(
+        render(
+            "{project} avec {assistant}: {line}",
+            "Fini.",
+            "codex:x",
+            None
+        ),
+        "Codex: Fini."
+    );
+}
+
+#[test]
 fn template_names_the_assistant_and_the_working_folder() {
     let key = "claude:0a1b2c3d-1111-4222-8333-444455556666";
     let t = "{assistant} in {project}: {line}";

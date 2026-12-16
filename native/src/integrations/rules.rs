@@ -127,6 +127,7 @@ pub fn render(template: &str, line: &str, key: &str, folder: Option<&str>) -> St
     };
     let mut out = String::new();
     let mut dropped = false;
+    let mut previous_label = false;
     let mut rest = template;
     while let Some(start) = rest.find('{') {
         let (before, tail) = rest.split_at(start);
@@ -138,8 +139,18 @@ pub fn render(template: &str, line: &str, key: &str, folder: Option<&str>) -> St
         .into_iter()
         .find(|(name, _)| tail.starts_with(name))
         .unwrap_or(("{", "{"));
+        rest = &tail[name.len()..];
+        // Words linking two labels (e.g. "in") belong to the pair, in any language.
+        let label = matches!(name, "{assistant}" | "{project}");
+        let linked = previous_label && label && before.contains(char::is_alphabetic);
+        previous_label = label;
+        if linked && value.is_empty() {
+            continue;
+        }
         // Drop the separator that followed a value we could not fill.
-        out.push_str(if dropped {
+        out.push_str(if dropped && linked {
+            ""
+        } else if dropped {
             before.trim_start_matches(|c: char| c.is_whitespace() || ":,;-–—|/·)]".contains(c))
         } else {
             before
@@ -155,7 +166,6 @@ pub fn render(template: &str, line: &str, key: &str, folder: Option<&str>) -> St
             }
         }
         out.push_str(value);
-        rest = &tail[name.len()..];
     }
     out.push_str(if dropped {
         rest.trim_start_matches(|c: char| c.is_whitespace() || ":,;-–—|/·)]".contains(c))

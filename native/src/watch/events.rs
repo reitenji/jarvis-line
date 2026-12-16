@@ -479,7 +479,7 @@ impl<'a> Origin<'a> {
             observed_ms: Some(observed_ms),
         }
     }
-    /// The working folder is spoken only through the message template; it is never stored.
+    /// Only an explicit {project} placeholder includes the folder name in queued text.
     pub(super) fn in_folder(mut self, cwd: Option<&Path>) -> Self {
         self.folder = rules::folder(cwd);
         self

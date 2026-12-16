@@ -68,6 +68,8 @@ shutdown can leave temporary files behind under `~/.jarvis-line/tts/generated`.
 
 Project rules store your selected folder paths in local settings. Queued rules use a folder fingerprint. The optional repeat filter remembers digests of completed lines. Delivery diagnostics use fixed labels for the assistant, speech mode, rule and outcome. A short-lived `.jarvis-speaking` marker in the hooks folder drives the waveform.
 
+On macOS and Linux, adding `{project}` to the [message template](docs/CONFIGURATION.md#message-template) includes the working folder's name in the spoken text, even for folders without project rules. The pending audio queue stores that text on disk. A custom TTS command receives the same text and may send it to its provider. The default `{line}` template adds no folder name.
+
 Full-screen detection compares window bounds with display bounds. It takes no screenshots and saves no titles. The desktop registers a single stop shortcut. Device names and identifiers come from the local operating system. A chosen output identifier and custom Piper paths stay in the local profile.
 
 When macOS system speech needs a specific device or a volume adjustment, Jarvis can render a temporary WAV in a private directory before playback. Normal cleanup removes it. A crash may leave audio files behind.

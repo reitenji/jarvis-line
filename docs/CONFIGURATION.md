@@ -128,7 +128,9 @@ jarvis-line config set message_template "{assistant} in {project}: {line}"
 
 With that template you hear “Claude in jarvis line: The tests pass.”
 
-Only the folder's own name is spoken, never its path. Hyphens, underscores and dots become spaces. When a value is unknown, Jarvis leaves it out together with the separator beside it, so `{project}: {line}` becomes just the sentence. Events sent with `emit` have no assistant or project.
+The default `{line}` leaves out both labels. If you include `{project}`, the spoken line contains up to 48 characters of the working folder's name. Hyphens, underscores and dots become spaces. The full path is excluded. The [local queue and any custom TTS provider](../PRIVACY.md#playback-controls-and-portable-settings) receive the rendered line, including any labels.
+
+With the example above, a missing project gives “Claude: The tests pass.” If neither label is known, only the sentence remains. Events sent with `emit` have no working folder. A recognized `--source` such as `codex` supplies the assistant label. Other sources leave it blank.
 
 ## Storage Cleanup
 
