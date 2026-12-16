@@ -6,7 +6,7 @@ The [shared desktop](../apps/desktop/README.md) uses Rust and GPUI on Windows an
 "/Applications/Jarvis Line.app/Contents/Resources/runtime/bin/jarvis-line" --help
 ```
 
-Windows and Linux archives include the runtime and shared libraries. The older SwiftUI and Win32 interface sources are retained for reference. The release packages build the shared UI from `apps/desktop`.
+Windows and Linux archives include the runtime and shared libraries. The older Win32 interface source is retained for reference. The release packages build the shared UI from `apps/desktop`.
 
 ## Speech and settings
 

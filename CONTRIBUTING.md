@@ -49,7 +49,7 @@ cargo fmt --manifest-path apps/desktop/Cargo.toml --check
 cargo test --locked --manifest-path apps/desktop/Cargo.toml
 ```
 
-On Apple silicon, add `--features gpui_platform/runtime_shaders` to the test command. Use Xcode and PowerShell to verify the bundle with `bash scripts/verify-macos-artifacts.sh`. The old SwiftUI and Win32 interfaces are legacy source. Changes to current desktop controls belong in `apps/desktop`.
+On Apple silicon, add `--features gpui_platform/runtime_shaders` to the test command. Use Xcode and PowerShell to verify the bundle with `bash scripts/verify-macos-artifacts.sh`. The old Win32 interface is legacy source. Changes to current desktop controls belong in `apps/desktop`.
 
 See the [runtime notes](docs/RUST-RUNTIME.md) for native CLI integration and optional real-model checks.
 
