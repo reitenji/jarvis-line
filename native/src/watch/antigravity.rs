@@ -46,11 +46,11 @@ fn transcript(home: &Path, p: &Value, id: &str) -> Option<PathBuf> {
 /// The newest model reply of the current turn. A final reply has no tool calls;
 /// a progress reply has some. Never look past the user's latest message.
 pub(super) fn reply(tail: &[u8], complete: bool) -> Option<(bool, String)> {
-    for line in tail
-        .split(|b| *b == b'\n')
-        .rev()
-        .skip(usize::from(!complete))
-    {
+    let mut lines = tail.split(|b| *b == b'\n');
+    if !complete {
+        lines.next();
+    }
+    for line in lines.rev() {
         let Ok(v) = serde_json::from_slice::<Value>(line) else {
             continue;
         };
@@ -93,9 +93,18 @@ pub(super) fn hook(store: &Store, bin: &Path, event: &str) -> io::Result<()> {
     let phase = match event {
         // Errors, cancellations and limits are not a completed reply.
         "Stop" if p["terminationReason"] == "NO_TOOL_CALL" => "final",
-        "PostInvocation"
-            if integrations::speech_mode(&cfg, "antigravity") == "commentary_and_final" =>
-        {
+        // A project may enable progress when the assistant inherits a final-only default.
+        // Leave the final decision to the common admission rules in events::finish.
+        "PostInvocation" => {
+            let mode = integrations::speech_mode(&cfg, "antigravity");
+            if mode == "off"
+                || (mode == "final_only"
+                    && !cfg["project_rules"]
+                        .as_array()
+                        .is_some_and(|r| !r.is_empty()))
+            {
+                return Ok(());
+            }
             "commentary"
         }
         _ => return Ok(()),
@@ -175,6 +184,8 @@ mod tests {
         assert_eq!(reply(&log(&[running]), true), None);
         // A tail that starts mid-file may begin with a cut record.
         assert_eq!(reply(b"{\"type\":\"PLANNER_RESPONSE\"", false), None);
+        let tail = format!("cut record\n{}", planner("Done.", json!([])));
+        assert_eq!(reply(tail.as_bytes(), false), Some((true, "Done.".into())));
     }
 
     #[test]

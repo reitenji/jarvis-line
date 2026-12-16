@@ -179,6 +179,26 @@ fn progress_needs_commentary_mode_and_a_reply_that_called_tools() {
 }
 
 #[test]
+fn project_can_enable_progress_when_the_assistant_inherits() {
+    let rt = Runtime::new(json!({"integration_antigravity_enabled":true,
+        "speak_mode":"final_only","project_rules":[{"path":"/work","mode":"commentary_and_final"}]}));
+    rt.write(
+        ID,
+        &[
+            user(),
+            planner("Jarvis line: Testing.", json!([{"name":"run_command"}])),
+        ],
+    );
+    rt.hook(
+        "PostInvocation",
+        &rt.event("PostInvocation", ID, json!({"cwd":"/elsewhere"})),
+    );
+    assert!(rt.jobs().is_empty());
+    rt.hook("PostInvocation", &rt.event("PostInvocation", ID, json!({})));
+    assert_eq!(rt.jobs().len(), 1);
+}
+
+#[test]
 fn a_disabled_integration_stays_silent_but_still_answers() {
     let rt = Runtime::new(json!({}));
     rt.write(ID, &[user(), planner("Jarvis line: Done.", json!([]))]);

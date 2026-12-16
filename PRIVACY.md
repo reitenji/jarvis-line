@@ -1,8 +1,8 @@
 # Privacy
 
-Last updated December 12, 2026
+Last updated December 16, 2026
 
-Jarvis Line provides local voice notifications for Codex and opt-in Claude Code. It does not require an account and the
+Jarvis Line provides local voice notifications for Codex, opt-in Claude Code and opt-in Antigravity on supported platforms. It does not require an account and the
 core project does not include analytics, advertising, crash-reporting, or
 telemetry SDKs.
 
@@ -21,6 +21,8 @@ question options, user answers, and call IDs are not retained.
 
 When you enable Claude Code, Jarvis can read local session records under `~/.claude/projects` and process `SessionStart`, `Stop` and `PermissionRequest` events through its hooks. Permission alerts describe the kind of action and omit raw commands, paths and URLs. The watcher can detect `AskUserQuestion` requests. The [Claude Code guide](docs/CLAUDE-CODE.md) explains the hook settings and backup.
 
+On macOS and Linux, the optional [Antigravity hooks](docs/ANTIGRAVITY.md) use the conversation ID and transcript path from `Stop` and `PostInvocation` events. They read up to the last 1 MiB of a local conversation log under `~/.gemini` to find the latest model reply. The working directory can select a project rule.
+
 Each assistant has its own speech and subagent controls. Delegated sessions are silent by default. Changing a speech preference leaves hook registrations alone.
 
 Scripts can also submit a short event with `jarvis-line emit`. Each script controls which text it passes to the speech runtime.
@@ -37,6 +39,8 @@ Jarvis Line keeps runtime data on your machine:
 | `$XDG_CONFIG_HOME/jarvis-line/config.json` (Linux) | Native settings; defaults to `~/.config/jarvis-line/config.json` |
 | `~/.claude/settings.json` | Claude Code hook registrations if you choose to connect |
 | `~/.claude/settings.json.jarvis-line.bak` | Backup of existing Claude Code settings on the first change |
+| `~/.gemini/config/hooks.json` | Optional Antigravity hook registrations |
+| `~/.gemini/config/hooks.json.jarvis-line.bak` | Backup of existing hooks on the first installation that changes the file |
 | `~/.codex/hooks/jarvis_line_audio_queue.json` | Pending short lines and up to 4,096 timestamped hashes of session/message ID pairs for restart deduplication. Hashes contain no speech text, are used for 90 seconds and are pruned on the next nonempty claim. |
 | `~/.codex/hooks/jarvis_line_latest_messages.json` | Latest-message cache used to avoid rescanning long sessions |
 | `~/.codex/hooks/.jarvis_line_state.json` | Runtime process state |
@@ -124,6 +128,7 @@ runtime processes, and the voice test uses a fixed local sample.
 - Clear lifecycle diagnostics with `jarvis-line trace --clear`.
 - Remove direct Codex hooks with `jarvis-line uninstall codex`.
 - Remove Claude Code hooks and disable its transcript speech with `jarvis-line uninstall claude`.
+- Disconnect Antigravity and disable its speech with `jarvis-line uninstall antigravity`.
 - Review each assistant’s speech and hook settings with `jarvis-line integrations get --json`.
 - Delete local Jarvis Line runtime files manually after stopping the service if
   you want to remove retained configuration, logs, models, and queues.
