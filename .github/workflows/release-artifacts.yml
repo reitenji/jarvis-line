@@ -35,6 +35,7 @@ jobs:
     with:
       checkout_commit: ${{ needs.verify.outputs.commit }}
       verify_models: true
+      upload_archives: true
 
   native-sbom:
     needs: verify
