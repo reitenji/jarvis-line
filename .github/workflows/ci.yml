@@ -4,6 +4,12 @@ on:
   push:
     branches: [develop, main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      save_macos_smoke:
+        description: Keep the macOS smoke-test DMG for troubleshooting
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -62,10 +68,11 @@ jobs:
       - name: Verify both official voice models with the packaged runtime
         run: cargo run --locked --manifest-path tools/verify/Cargo.toml -- macos-voice-install "apps/macos/JarvisLine/dist/Jarvis Line.app" --accept-licenses
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'workflow_dispatch' && inputs.save_macos_smoke
         with:
           name: jarvis-line-macos-smoke
           path: |
             apps/macos/JarvisLine/dist/JarvisLine-macOS.dmg
             apps/macos/JarvisLine/dist/JarvisLine-macOS.dmg.sha256
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 3
