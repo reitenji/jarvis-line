@@ -32,7 +32,7 @@ In a full-screen game or presentation, **Game mode** lets only enabled attention
 
 The shortcut stops the current line and pending speech. Jarvis keeps listening for new updates.
 
-<p align="center"><img src="docs/desktop-voice-light.png" width="65%" alt="Mac preview of the Codex voice and the events it can read aloud"> <img src="docs/mac-quick-panel.png" width="31%" alt="Mac menu bar preview with the active assistant, queue and Stop speaking control"></p>
+<p align="center"><img src="docs/desktop-voice-light.png" width="65%" alt="Mac Codex voice, volume and announcement controls"> <img src="docs/mac-quick-panel.png" width="31%" alt="Mac menu bar with the active assistant, output and Stop control"></p>
 
 **Choose a voice for each language.** On Mac v1.5.0, open **Assistants** and select an assistant tab. Keep a different voice, tone and short instruction for each assistant and language. [Set up a profile](apps/desktop/README.md#assistant-profiles).
 
