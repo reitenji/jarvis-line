@@ -55,6 +55,15 @@ source "$here/release.sh"
   for status_fixture in 302 403 429 500; do
     if (api GET /releases/tags/macos-v1.5.0); then exit 1; fi
   done
+  # Exercise the HTTP adapter as well as the higher-level draft fixture.
+  (
+    payload='{"draft":false,"prerelease":false,"make_latest":"false"}'
+    curl() {
+      [[ " $* " == *" -X PATCH "*" --data-binary $payload "* ]] || return 1
+      printf '{}\n200'
+    }
+    api PATCH /releases/7 "$payload" >/dev/null
+  )
   status_fixture=200 body_fixture=null
   if (api GET /releases/tags/macos-v1.5.0); then exit 1; fi
 )

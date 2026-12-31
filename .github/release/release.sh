@@ -34,7 +34,7 @@ api() {
     url="https://uploads.github.com/repos/$GITHUB_REPOSITORY"
     method=POST
     args+=(-H 'Content-Type: application/octet-stream' --upload-file "$3")
-  elif [[ "$method" == POST ]]; then
+  elif [[ "$method" == POST || "$method" == PATCH ]]; then
     args+=(-H 'Content-Type: application/json' --data-binary "$3")
   fi
   result=$(curl --disable -sS -X "$method" "${args[@]}" -w '\n%{http_code}' "$url$path") || die "Release request failed: $method $path"
