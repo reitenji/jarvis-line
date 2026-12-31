@@ -171,12 +171,14 @@ pub fn require_private(path: &Path, dir: bool) -> R<()> {
     Ok(())
 }
 
-// Set the inheritable, user-only DACL at creation. Never rewrite a parent ACL.
-pub fn create_private(p: &Path) -> io::Result<()> {
-    use windows_sys::Win32::{
-        Security::*,
-        Storage::FileSystem::{CreateDirectoryW, FILE_ALL_ACCESS},
-    };
+// Elevated processes can default to group ownership. Supply the user SID at
+// creation, without taking ownership of any existing file or directory.
+fn create_with_private_acl<T>(
+    p: &Path,
+    directory: bool,
+    create: impl FnOnce(*const u16, &windows_sys::Win32::Security::SECURITY_ATTRIBUTES) -> io::Result<T>,
+) -> io::Result<T> {
+    use windows_sys::Win32::{Security::*, Storage::FileSystem::FILE_ALL_ACCESS};
     let mut info = [0usize; 64];
     let user = current_user(&mut info)?;
     let mut acl_storage = [0u32; 64];
@@ -202,19 +204,61 @@ pub fn create_private(p: &Path) -> io::Result<()> {
             || AddAccessAllowedAceEx(
                 acl,
                 ACL_REVISION,
-                OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+                if directory {
+                    OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+                } else {
+                    0
+                },
                 FILE_ALL_ACCESS,
                 user,
             ) == 0
             || InitializeSecurityDescriptor(ptr, 1) == 0
+            || SetSecurityDescriptorOwner(ptr, user, 0) == 0
             || SetSecurityDescriptorDacl(ptr, 1, acl, 0) == 0
             || SetSecurityDescriptorControl(ptr, SE_DACL_PROTECTED, SE_DACL_PROTECTED) == 0
-            || CreateDirectoryW(wide.as_ptr(), &attrs) == 0
         {
             return Err(io::Error::last_os_error());
         }
     }
-    Ok(())
+    create(wide.as_ptr(), &attrs)
+}
+
+pub fn create_private(p: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+    create_with_private_acl(p, true, |path, attrs| {
+        if unsafe { CreateDirectoryW(path, attrs) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    })
+}
+
+pub fn create_private_file(p: &Path) -> io::Result<File> {
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::{
+        Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE},
+        Storage::FileSystem::{
+            CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE,
+        },
+    };
+    create_with_private_acl(p, false, |path, attrs| {
+        let handle = unsafe {
+            CreateFileW(
+                path,
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                attrs,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { File::from_raw_handle(handle) })
+    })
 }
 pub fn guard(p: &Path, create: bool) -> R<Option<Guard>> {
     guard_below(p, create, None)

@@ -802,8 +802,14 @@ fn managed_storage_creates_a_private_tree_without_changing_an_existing_parent() 
     assert_eq!(acl(&custom.path), (true, 1));
     io::require_private(&custom.path, true).unwrap();
     let output = custom.path.join("member");
-    fs::write(&output, b"fixture").unwrap();
+    let file = crate::location::managed::create(&custom, "member").unwrap();
+    drop(file);
+    assert_eq!(acl(&output), (true, 1));
     io::require_private(&output, false).unwrap();
+    assert!(crate::location::managed::create(&custom, "member").is_err());
+    let inherited = custom.path.join("inherited");
+    fs::write(&inherited, b"fixture").unwrap();
+    assert_eq!(acl(&inherited).1, 1);
     assert!(io::require_private(&output, true).is_err());
     if previous.1 > 1 {
         assert!(io::require_private(&p.local, true).is_err());

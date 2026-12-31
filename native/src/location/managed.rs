@@ -35,7 +35,7 @@ pub fn create(d: &Folder, name: &str) -> R<File> {
     #[cfg(unix)]
     return disk::new_file(&d.dir.0, name).map_err(err);
     #[cfg(windows)]
-    return File::create_new(d.path.join(name)).map_err(err);
+    return win::create_private_file(&d.path.join(name)).map_err(err);
 }
 
 pub fn file_id(d: &Folder, name: &str) -> R<String> {
