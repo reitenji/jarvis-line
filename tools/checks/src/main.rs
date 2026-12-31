@@ -1,3 +1,4 @@
+include!("../../../native/version.rs");
 use serde_json::Value;
 use std::{env, error::Error, fs, path::Path};
 
@@ -44,22 +45,34 @@ fn run(args: &[String]) -> Result<()> {
                 fs::read_to_string(root.join("apps/windows/Cargo.toml"))?.parse()?;
             let desktop: toml::Table =
                 fs::read_to_string(root.join("apps/desktop/Cargo.toml"))?.parse()?;
-            if string("CFBundleShortVersionString") != Some(version)
+            if string("CFBundleShortVersionString") != platform_version("macos")
                 || desktop["package"]["version"].as_str() != Some(version)
-                || windows["package"]["version"].as_str() != Some(version)
+                || windows["package"]["version"].as_str() != platform_version("windows")
                 || plugin["version"] != version
                 || build.is_empty()
                 || !build.bytes().all(|b| b.is_ascii_digit())
-                || args
-                    .get(1)
-                    .is_some_and(|tag| tag.strip_prefix('v') != Some(version))
+                || ["macos", "windows", "linux"].iter().any(|os| {
+                    let parts = platform_version(os)
+                        .unwrap_or("")
+                        .split('.')
+                        .collect::<Vec<_>>();
+                    parts.len() != 3
+                        || parts
+                            .iter()
+                            .any(|p| !p.parse::<u32>().is_ok_and(|n| n.to_string() == *p))
+                })
+                || args.get(1).is_some_and(|tag| {
+                    !["macos", "windows", "linux"]
+                        .iter()
+                        .any(|os| tag == &format!("{os}-v{}", platform_version(os).unwrap()))
+                })
             {
                 return Err(
                     "runtime, plugin, desktop version, bundle build or release tag mismatch".into(),
                 );
             }
         }
-        _ => return Err("expected: version [vX.Y.Z] | sbom FILE".into()),
+        _ => return Err("expected: version [platform-vX.Y.Z] | sbom FILE".into()),
     }
     println!("Verified {name} {version}");
     Ok(())
@@ -88,10 +101,19 @@ mod tests {
         run(&["version".into()]).unwrap();
         assert!(run(&["version".into(), "v0.0.0-wrong".into()]).is_err());
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let info = plist::Value::from_file(root.join("apps/macos/JarvisLine/Resources/Info.plist")).unwrap();
-        let version = info.as_dictionary().unwrap()["CFBundleShortVersionString"].as_string().unwrap();
+        let info = plist::Value::from_file(root.join("apps/macos/JarvisLine/Resources/Info.plist"))
+            .unwrap();
+        let version = info.as_dictionary().unwrap()["CFBundleShortVersionString"]
+            .as_string()
+            .unwrap();
         run(&["version".into(), format!("macos-v{version}")]).unwrap();
-        for tag in ["v1.4.0", "linux-v0.0.0", "windows-v0.0.0", "other-v1.5.0", "macos-v1.5.0-rc.1"] {
+        for tag in [
+            "v1.4.0",
+            "linux-v0.0.0",
+            "windows-v0.0.0",
+            "other-v1.5.0",
+            "macos-v1.5.0-rc.1",
+        ] {
             assert!(run(&["version".into(), tag.into()]).is_err());
         }
     }

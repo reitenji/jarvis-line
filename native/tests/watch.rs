@@ -90,7 +90,7 @@ fn update_handoff_respects_a_later_stop_and_never_changes_preferences() {
         let out = rt.cli(args);
         assert!(out.status.success(), "{args:?}: {out:?}");
     };
-    let pause = ["watcher", "--pause-for-update", env!("CARGO_PKG_VERSION")];
+    let pause = ["watcher", "--pause-for-update", env!("JARVIS_VERSION")];
     let resume = ["watcher", "--resume-after-update"];
     run(&["start"]);
     wait(|| rt.json(state)["__watcher__"]["pid"].is_number());
@@ -321,7 +321,7 @@ fn two_live_sessions_resume_without_replaying_delivered_records() {
         .unwrap();
     // An update, unlike a user stop, keeps the in-flight record eligible.
     assert!(rt
-        .cli(&["watcher", "--pause-for-update", env!("CARGO_PKG_VERSION")])
+        .cli(&["watcher", "--pause-for-update", env!("JARVIS_VERSION")])
         .status
         .success());
     wait(|| rt.json(state)["__watcher__"].is_null());
@@ -1530,7 +1530,7 @@ fn failed_spawn_keeps_the_manual_stop_and_resume_intent() {
         assert_eq!(before["__runtime__"]["stopped"], true);
         if update {
             before["__runtime__"]["resume_update"] =
-                json!({"version":"9.0.0","from":env!("CARGO_PKG_VERSION")});
+                json!({"version":"9.0.0","from":env!("JARVIS_VERSION")});
             fs::write(&state, before.to_string()).unwrap();
         }
         let result = Command::new(&incomplete)

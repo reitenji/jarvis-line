@@ -917,7 +917,7 @@ pub fn run(args: &[OsString], bin_dir: &Path) -> Option<ExitCode> {
             "start" | "restart" => {
                 if mode == "restart" {
                     // A running listener hands pending work to the same version.
-                    stop(&store, Some(env!("CARGO_PKG_VERSION")))?;
+                    stop(&store, Some(env!("JARVIS_VERSION")))?;
                 }
                 launch(&store, bin_dir, true)?;
                 if words.get(1) == Some(&"--test")

@@ -98,7 +98,7 @@ pub(super) fn runtime_status(p: &Paths, bin: &Path, cfg: &Value) -> R<Value> {
     });
     let claude = claude::registered(p, bin);
     Ok(
-        json!({"speech_hooks":jarvis_line_native::integrations::speech_hook_status(&state,cfg),"resume_update":state["__runtime__"]["resume_update"]["version"] == env!("CARGO_PKG_VERSION"),
+        json!({"speech_hooks":jarvis_line_native::integrations::speech_hook_status(&state,cfg),"resume_update":state["__runtime__"]["resume_update"]["version"] == env!("JARVIS_VERSION"),
         "claude_hook_error":claude.is_err(),"claude_hook_installed":claude.unwrap_or(false),
         "config":p.raw()?.1.is_some(),"hooks_json":p.codex().join("hooks.json").is_file(),"codex_hook_error":installed.is_err(),"codex_hook_installed":installed.unwrap_or(false),"watcher_script":exe,"audio_worker_script":exe,"watcher":{"stopped":stopped,"ok":!stopped && watcher.as_u64().is_some_and(|n|n>0),"pid":watcher},"audio_worker":{"ok":running||idle,"running":running,"idle_ok":idle,"pid":audio},"queue":queue.is_some(),"queue_jobs":jobs,"latest_cache":io::source(&d.join("jarvis_line_latest_messages.json"))?.is_some(),"selected_tts":cfg["tts"],"warnings":[]}),
     )

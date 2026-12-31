@@ -1,12 +1,12 @@
 # Jarvis Line desktop
 
-Windows x64 and Apple silicon Macs ship the same Rust application built with [GPUI](https://gpui.rs/). The v1.4.0 installer, portable archive and DMG include the speech runtime and an optional local Codex plugin marketplace.
+Windows x64 and Apple silicon Macs ship the same Rust application built with [GPUI](https://gpui.rs/). The Windows v1.4.0 installer and portable archive and Mac v1.5.0 DMG include the speech runtime and an optional local Codex plugin marketplace.
 
-[Windows setup](../windows/README.md) · [Mac setup](../macos/JarvisLine/README.md) · [Downloads and checksums](https://github.com/reitenji/jarvis-line/releases/tag/v1.4.0)
+[Windows setup](../windows/README.md) · [Mac setup](../macos/JarvisLine/README.md) · [Downloads and checksums](../../README.md#downloads-and-guides)
 
 ## First launch
 
-These steps describe the development desktop for Mac and Windows. For the [v1.4.0 downloads](../../README.md#released-v140), use **General**, **Speech**, **Integrations** and **Reliability** for tasks now under **Overview**, **Assistants**, **Settings** and **Activity**. Linux uses the [CLI](../../docs/COMMANDS.md).
+These steps describe Mac v1.5.0 and Windows development builds. For the [v1.4.0 downloads](../../README.md#released-v140), use **General**, **Speech**, **Integrations** and **Reliability** for tasks now under **Overview**, **Assistants**, **Settings** and **Activity**. Linux uses the [CLI](../../docs/COMMANDS.md).
 
 **Setup Assistant** opens when there are no settings. Reopen it from **Overview → Set up…**.
 
@@ -70,7 +70,7 @@ Click the Jarvis Line icon beside the Windows clock or in the Mac menu bar to ch
 
 ![Mac preview of the Codex voice and event settings](../../docs/desktop-assistant-profiles.png)
 
-In the development build, open **Assistants** and select **Codex**, **Claude Code** or, on Mac, **Antigravity**. Each tab starts with your existing settings. Switching languages recalls the last voice, style and directions for that assistant and language.
+In Mac v1.5.0 and Windows development builds, open **Assistants** and select **Codex**, **Claude Code** or, on Mac, **Antigravity**. Each tab starts with your existing settings. Switching languages recalls the last voice, style and directions for that assistant and language.
 
 1. Choose **Spoken language** and **Voice and model**. Check that the installed voice speaks that language. Hover over a long name to read it. For a local model, **Show file** reveals its location.
 2. For a verified English Piper or Kokoro voice, choose **Download voices**, review the license and download the model. Under **Voice Library → My voices → Assign to**, select your assistant. Choose **Use for Codex…** (or the assistant you selected), review the language change and choose **Apply**. For your own files, use **Link files…** under **My voices**.
@@ -98,7 +98,7 @@ Enable **Include subagents** to hear child sessions. Each speaker has a local nu
 
 ### Instruction mode
 
-In the development build, choose **View instructions** on the assistant’s **Assistants** tab.
+In Mac v1.5.0 and Windows development builds, choose **View instructions** on the assistant’s **Assistants** tab.
 
 | Mode | Behavior |
 | --- | --- |
@@ -166,7 +166,7 @@ Use Ctrl on Windows and Command on Mac. These shortcuts work inside Settings.
 
 If you installed version 1.2.0 with Windows Setup, choose **Quit manager** from the tray and run the [1.4.0 MSI](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/JarvisLine-Windows-x64-Setup.msi) directly. Version 1.2.0 can select the portable ZIP for an installed copy. Version 1.3.0 corrects this for future updates.
 
-Choose **Settings → Updates → Check now** to check the stable GitHub release. The screen distinguishes the installed desktop, bundled speech runtime and public release. Automatic checks follow the interval you select. For a newer stable release, choose **Install update…**, review the target version and select **Download and install**.
+On Mac v1.4.0 or earlier, [install the new DMG manually](../macos/JarvisLine/README.md#install-or-upgrade) once. On Mac v1.5.0, choose **Updates → Check now** for stable Mac releases. Windows v1.4.0 continues checking the shared release. The screen distinguishes the installed desktop, bundled speech runtime and public release. Automatic checks follow the interval you select. For a newer stable release, choose **Install update…**, review the target version and select **Download and install**.
 
 Jarvis checks the selected release, package name, size and SHA-256 digest from GitHub. If verification fails, leave the installed copy in place and check the [release assets](https://github.com/reitenji/jarvis-line/releases). After verification, listening pauses. Follow the steps for your package.
 

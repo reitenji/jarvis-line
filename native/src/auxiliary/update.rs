@@ -129,6 +129,26 @@ pub(super) fn configure(args: &[OsString]) -> Result<u8> {
     println!("Updated update-check settings.");
     Ok(0)
 }
+fn latest_tag(refs: &str, platform: &str) -> Option<String> {
+    let prefix = format!("{platform}-v");
+    refs.lines()
+        .filter_map(|line| {
+            let (_, tag) = line.split_once("\trefs/tags/")?;
+            let number = tag.strip_prefix(&prefix)?;
+            let parsed = version(number)?;
+            (parsed.1 == 9).then_some((parsed, number))
+        })
+        .max()
+        .map(|(_, tag)| tag.to_owned())
+}
+
+#[test]
+fn separate_native_release_tags() {
+    let refs = "a\trefs/tags/macos-v2.3.0\nb\trefs/tags/linux-v1.8.0\nc\trefs/tags/v9.9.9\nd\trefs/tags/linux-v1.9.0rc1";
+    assert_eq!(latest_tag(refs, "macos").as_deref(), Some("2.3.0"));
+    assert_eq!(latest_tag(refs, "linux").as_deref(), Some("1.8.0"));
+}
+
 pub(super) fn check(args: &[OsString]) -> Result<u8> {
     let a = Args::parse(args, &[], &["--source", "--repo"])?;
     if !a.pos.is_empty() || !matches!(a.opts.get("--source"), None | Some(&"git")) {
@@ -153,23 +173,12 @@ pub(super) fn check(args: &[OsString]) -> Result<u8> {
     };
     let latest =
         fetch(Command::new("/usr/bin/git").args(["ls-remote", "--tags", "--refs", "--", repo]))
-            .and_then(|b| {
-                std::str::from_utf8(&b)
-                    .ok()?
-                    .lines()
-                    .filter_map(|s| {
-                        s.split_once("\trefs/tags/")
-                            .map(|(_, t)| t.strip_prefix('v').unwrap_or(t))
-                    })
-                    .filter_map(|t| Some((version(t)?, t)))
-                    .max()
-                    .map(|(_, s)| s.to_owned())
-            });
+            .and_then(|b| latest_tag(std::str::from_utf8(&b).ok()?, std::env::consts::OS));
     let Some(latest) = latest else {
         println!("Could not check for updates.\nNext: check your network or set `update_git_repo` to a publicly readable HTTPS repository.");
         return Ok(1);
     };
-    let current = env!("CARGO_PKG_VERSION");
+    let current = env!("JARVIS_VERSION");
     // Checking a legacy source must not migrate or rewrite its settings file.
     if cfg["update_source"] != "pypi" {
         crate::management::patch_config(&json!({"last_update_check_ts":files::now_ms()/1000}))

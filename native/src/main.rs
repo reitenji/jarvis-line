@@ -104,7 +104,7 @@ fn main() -> ExitCode {
             );
         }
         [v] if v == "-V" || v == "--version" => {
-            println!("jarvis-line {}", env!("CARGO_PKG_VERSION"));
+            println!("jarvis-line {}", env!("JARVIS_VERSION"));
             return ExitCode::SUCCESS;
         }
         [cmd, flag] if cmd == "check-event" && flag == "--stdin" => {

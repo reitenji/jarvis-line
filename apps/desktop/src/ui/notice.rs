@@ -70,7 +70,7 @@ impl Desktop {
                 Cow::Owned(_) => format!(
                     "{} · {} · Request failed. Private details omitted.",
                     self.page.name(),
-                    env!("CARGO_PKG_VERSION")
+                    env!("JARVIS_VERSION")
                 ),
             };
         }

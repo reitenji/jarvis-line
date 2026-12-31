@@ -644,7 +644,7 @@ impl Desktop {
         let runtime = self.info["runtime_version"]
             .as_str()
             .unwrap_or("Bundled runtime");
-        let current = env!("CARGO_PKG_VERSION");
+        let current = env!("JARVIS_VERSION");
         let update = self.release["latest"]
             .as_str()
             .filter(|s| crate::updater::newer(s));
@@ -703,7 +703,11 @@ impl Desktop {
                         cx,
                         "downloads",
                         "View release",
-                        Link("https://github.com/reitenji/jarvis-line/releases/latest"),
+                        Link(if cfg!(windows) {
+                            "https://github.com/reitenji/jarvis-line/releases?q=windows-v"
+                        } else {
+                            "https://github.com/reitenji/jarvis-line/releases?q=macos-v"
+                        }),
                     ),
                 ),
             ],

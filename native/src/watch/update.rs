@@ -15,14 +15,14 @@ pub(super) fn pause(s: &mut Value, target: Option<&str>, now: i64) {
     runtime["stopped"] = true.into();
     runtime["updated_ts_ms"] = now.into();
     if let Some(version) = target {
-        runtime["resume_update"] = json!({"version":version, "from":env!("CARGO_PKG_VERSION")});
+        runtime["resume_update"] = json!({"version":version, "from":env!("JARVIS_VERSION")});
     }
 }
 
 pub(super) fn pending(s: &Value, rollback: Option<&str>, now: i64) -> bool {
     let runtime = &s["__runtime__"];
     let intent = &runtime["resume_update"];
-    let current = env!("CARGO_PKG_VERSION");
+    let current = env!("JARVIS_VERSION");
     runtime["stopped"] == true
         && runtime["updated_ts_ms"]
             .as_i64()
@@ -61,7 +61,7 @@ fn update_is_version_bound_expires_and_manual_stop_cancels_it() {
     assert!(!pending(&s, None, 101));
     assert!(!pending(&s, Some("9.1.0"), 101));
     assert!(pending(&s, Some("9.0.0"), 101));
-    pause(&mut s, Some(env!("CARGO_PKG_VERSION")), 100);
+    pause(&mut s, Some(env!("JARVIS_VERSION")), 100);
     assert!(!pending(&s, None, 99));
     assert!(!pending(&s, None, 86_400_101));
     assert!(pending(&s, None, 101));
@@ -72,7 +72,7 @@ fn update_is_version_bound_expires_and_manual_stop_cancels_it() {
     assert!(!pending(&s, None, 103));
     enable_manual(&mut s, 104);
     assert_eq!(rules::runtime_cutoff(&s), 104);
-    pause(&mut s, Some(env!("CARGO_PKG_VERSION")), 105);
+    pause(&mut s, Some(env!("JARVIS_VERSION")), 105);
     enable_manual(&mut s, 106);
     assert_eq!(rules::runtime_cutoff(&s), 104);
 }
@@ -80,7 +80,7 @@ fn update_is_version_bound_expires_and_manual_stop_cancels_it() {
 #[test]
 fn expired_update_is_a_new_listening_interval() {
     let mut s = json!({});
-    pause(&mut s, Some(env!("CARGO_PKG_VERSION")), 100);
+    pause(&mut s, Some(env!("JARVIS_VERSION")), 100);
     enable_manual(&mut s, 86_400_101);
     assert_eq!(rules::runtime_cutoff(&s), 86_400_101);
 }

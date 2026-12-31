@@ -4,11 +4,13 @@
 
 **Hear which coding assistant needs you without switching windows.** Give Codex and Claude Code different voices. Hear short summaries and the alerts you choose, one at a time.
 
-**[Download for Mac · Apple silicon · v1.4.0](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/JarvisLine-macOS.dmg)** · [Mac setup and signing](apps/macos/JarvisLine/README.md#install-or-upgrade)
+**[Download for Mac · Apple silicon · v1.5.0](https://github.com/reitenji/jarvis-line/releases/download/macos-v1.5.0/JarvisLine-macOS.dmg)** · [Mac setup and signing](apps/macos/JarvisLine/README.md#install-or-upgrade)
 
 [Windows x64 installer](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/JarvisLine-Windows-x64-Setup.msi) · [Windows portable ZIP](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/JarvisLine-windows-x86_64.zip) · [Linux CLI](#downloads-and-guides)
 
-**Mac preview** · Two example chats, one playing and one queued. The screenshots below show the development build. The download above uses the [v1.4.0 interface](#released-v140).
+**Upgrading a Mac from v1.4.0 or earlier?** Stop listening, quit the manager and replace the app in Applications using the DMG above. Older versions check the shared v1.4.0 release. From v1.5.0, **Updates** checks the Mac channel. The DMG is ad-hoc signed and not notarized.
+
+**Mac v1.5.0** · Two example chats, one playing and one queued.
 
 <p align="center"><img src="docs/desktop-settings.png" width="824" alt="Mac preview showing Codex speaking, one pending update, and the Stop speaking control"></p>
 
@@ -32,15 +34,24 @@ The shortcut stops the current line and pending speech. Jarvis keeps listening f
 
 <p align="center"><img src="docs/desktop-voice-light.png" width="65%" alt="Mac preview of the Codex voice and the events it can read aloud"> <img src="docs/mac-quick-panel.png" width="31%" alt="Mac menu bar preview with the active assistant, queue and Stop speaking control"></p>
 
-**Choose a voice for each language.** In the development build, open **Assistants** and select an assistant tab. Keep a different voice, tone and short instruction for each assistant and language. [Set up a profile](apps/desktop/README.md#assistant-profiles).
+**Choose a voice for each language.** On Mac v1.5.0, open **Assistants** and select an assistant tab. Keep a different voice, tone and short instruction for each assistant and language. [Set up a profile](apps/desktop/README.md#assistant-profiles).
 
-**Hear who is speaking.** In the development build, choose [Announce speaker and Announce project](apps/desktop/README.md#speaker-announcements) independently on each assistant tab. Hear either name on changes, on every update or never. Replies without a visible spoken summary stay silent.
+**Hear who is speaking.** On Mac v1.5.0, choose [Announce speaker and Announce project](apps/desktop/README.md#speaker-announcements) independently on each assistant tab. Hear either name on changes, on every update or never. Replies without a visible spoken summary stay silent.
 
-**Make a busy project quieter.** Choose its folder in **Settings → Projects** in the development build or **Speech → Playback → Projects** in v1.4.0. Lower the volume or limit updates to completions. Check **Activity** (**Reliability** in v1.4.0) for recent outcomes. [Explore speech and playback controls](apps/desktop/README.md#speech-and-playback).
+**Make a busy project quieter.** Choose its folder in **Settings → Focus & rules** on Mac v1.5.0 or **Speech → Playback → Projects** in v1.4.0. Lower the volume or limit updates to completions. Check **Activity** (**Reliability** in v1.4.0) for recent outcomes. [Explore speech and playback controls](apps/desktop/README.md#speech-and-playback).
 
 [Windows quick panel](docs/windows-quick-panel.png) · [How local speech and assistant instructions work](PRIVACY.md)
 
 ## Hear your first update
+
+### Mac v1.5.0
+
+1. In [Setup Assistant](apps/desktop/README.md#first-launch), choose the assistant, language and voice. **Test voice…** lets you review a sample. Only **Play sample** plays it.
+2. Review the proposed connection, instructions and startup choice. Choose **Apply setup**. For Codex, select **Check approval** in the app and review `/hooks` in Codex if prompted. Approve only commands you trust. For Claude Code, review its permission prompts.
+3. When ready, choose **Start listening** if stopped. If speech is off, open **Settings**, turn on **Audio enabled**, review pending changes and choose **Apply** (or **Apply all** for multiple changes). Under **Assistants**, select your assistant and check its speech switch and **Final summaries**.
+4. In your current local chat, ask “What’s 2 + 2? Include the answer in your spoken summary.” Listen for the answer once. If the assistant still follows old rules, see [instruction modes](docs/INSTRUCTIONS.md). A sample only tests the voice. **Activity** shows which chat played or skipped a reply.
+
+[Antigravity](docs/ANTIGRAVITY.md) is available in Mac v1.5.0 and Linux source builds. On Mac, choose **Assistants → Antigravity → Connect**. On Linux, run `jarvis-line install antigravity`. Copy the manual instructions into your project’s `AGENTS.md`. Antigravity supports progress and final summaries.
 
 ### Released v1.4.0
 
@@ -55,26 +66,17 @@ The shortcut stops the current line and pending speech. Jarvis keeps listening f
 | [Codex](docs/INSTRUCTIONS.md) | Select **Connect** and review both Jarvis commands in Codex under `/hooks`. If you use the [optional Codex plugin](docs/CODEX-PLUGIN.md), keep a single handler for each event. | Your project’s `AGENTS.md` or `~/.codex/AGENTS.md` |
 | [Claude Code](docs/CLAUDE-CODE.md) | Select **Connect** and confirm that you want to register the Claude hooks and enable speech. | Your project’s `CLAUDE.md` or `~/.claude/CLAUDE.md` |
 
-### Development builds
-
-1. In [Setup Assistant](apps/desktop/README.md#first-launch), choose the assistant, language and voice. **Test voice…** lets you review a sample. Only **Play sample** plays it.
-2. Review the proposed connection, instructions and startup choice. Choose **Apply setup**. For Codex, select **Check approval** in the app and review `/hooks` in Codex if prompted. Approve only commands you trust. For Claude Code, review its permission prompts.
-3. When ready, choose **Start listening** if stopped. If speech is off, open **Settings**, turn on **Audio enabled**, review pending changes and choose **Apply** (or **Apply all** for multiple changes). Under **Assistants**, select your assistant and check its speech switch and **Final summaries**.
-4. In your current local chat, ask “What’s 2 + 2? Include the answer in your spoken summary.” Listen for the answer once. If the assistant still follows old rules, see [instruction modes](docs/INSTRUCTIONS.md). A sample only tests the voice. **Activity** shows which chat played or skipped a reply.
-
-[Antigravity](docs/ANTIGRAVITY.md) is available on `main` for macOS and Linux only. On Mac, choose **Assistants → Antigravity → Connect**. On Linux, run `jarvis-line install antigravity`. Copy the manual instructions into your project’s `AGENTS.md`. Antigravity supports progress and final summaries.
-
 ## Downloads and guides
 
-**[Jarvis Line v1.4.0](https://github.com/reitenji/jarvis-line/releases/tag/v1.4.0)** uses Rust and [GPUI](https://gpui.rs/) on both Windows and Mac. The interface is in English. Set the spoken language separately in **Speech** and choose a matching voice.
+[Mac v1.5.0](https://github.com/reitenji/jarvis-line/releases/tag/macos-v1.5.0) and [Windows and Linux v1.4.0](https://github.com/reitenji/jarvis-line/releases/tag/v1.4.0) ship independently. The desktop interface is in English. You can set a different spoken language for each assistant.
 
 | Platform | Download | Guide |
 | --- | --- | --- |
-| macOS on Apple silicon | [DMG](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/JarvisLine-macOS.dmg) | [Install, signing and upgrades](apps/macos/JarvisLine/README.md) |
+| macOS on Apple silicon | [DMG](https://github.com/reitenji/jarvis-line/releases/download/macos-v1.5.0/JarvisLine-macOS.dmg) | [Install, signing and upgrades](apps/macos/JarvisLine/README.md) |
 | Windows x64 | [Installer](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/JarvisLine-Windows-x64-Setup.msi) · [Portable ZIP](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/JarvisLine-windows-x86_64.zip) | [Install and use the tray](apps/windows/README.md) |
 | Linux CLI preview | [x64](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/JarvisLine-linux-x86_64.tar.gz) · [ARM64](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/JarvisLine-linux-aarch64.tar.gz) | [Commands](docs/COMMANDS.md) · [Platform support](docs/SUPPORT-MATRIX.md#platforms) |
 
-[SHA-256 checksums](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/SHA256SUMS) · [Release notes](CHANGELOG.md) · [Shared desktop guide](apps/desktop/README.md)
+[Mac checksums](https://github.com/reitenji/jarvis-line/releases/download/macos-v1.5.0/SHA256SUMS) · [Windows and Linux checksums](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/SHA256SUMS) · [Release notes](CHANGELOG.md) · [Shared desktop guide](apps/desktop/README.md)
 
 ## Upgrading
 
@@ -84,6 +86,6 @@ For Mac and Windows portable starting with 1.2.0, and for installed Windows copi
 
 ## Help and project
 
-If the sample plays but a session stays silent, check the listener, the assistant connection and the instructions loaded by the new session. In v1.4.0, use **General**, **Integrations** and **Reliability**. In the development desktop, use **Overview**, **Assistants** and **Activity**. Review a [support report](docs/COMMANDS.md#support-report) before [filing an issue](https://github.com/reitenji/jarvis-line/issues/new?template=bug_report.yml). Keep transcripts private.
+If the sample plays but a session stays silent, check the listener, the assistant connection and the instructions loaded by the new session. In v1.4.0, use **General**, **Integrations** and **Reliability**. On Mac v1.5.0, use **Overview**, **Assistants** and **Activity**. Review a [support report](docs/COMMANDS.md#support-report) before [filing an issue](https://github.com/reitenji/jarvis-line/issues/new?template=bug_report.yml). Keep transcripts private.
 
 [Voices and languages](docs/TTS.md) · [Settings](docs/CONFIGURATION.md) · [Native builds](docs/RUST-RUNTIME.md) · [Roadmap](ROADMAP.md) · [Discussions](https://github.com/reitenji/jarvis-line/discussions) · [Contributing](CONTRIBUTING.md) · [Privacy](PRIVACY.md) · [Security](SECURITY.md) · [MIT license](LICENSE)

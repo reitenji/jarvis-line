@@ -50,7 +50,7 @@ fn desktop_inspection_combines_live_status_and_only_the_editable_settings() {
     let fresh = desktop();
     assert_eq!(fresh["config_exists"], false);
     assert_eq!(fresh["current"]["volume_percent"], 70);
-    assert_eq!(fresh["runtime_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(fresh["runtime_version"], env!("JARVIS_VERSION"));
     assert_eq!(fresh["status"], inspect(&["doctor", "--json"]));
     assert_eq!(fs::read_dir(h).unwrap().count(), 0);
 

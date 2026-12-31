@@ -92,7 +92,7 @@ fn exchange(mut out: impl Write, input: impl Read, home: &Path) -> Option<Value>
     request(
         1,
         "initialize",
-        json!({"clientInfo":{"name":"jarvis_line","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}),
+        json!({"clientInfo":{"name":"jarvis_line","version":env!("JARVIS_VERSION")},"capabilities":{"experimentalApi":true}}),
     )?;
     request(2, "hooks/list", json!({"cwds":[home]}))
 }

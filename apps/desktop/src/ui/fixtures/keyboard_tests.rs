@@ -1910,7 +1910,7 @@ fn a_valid_update_check_shows_the_check_time_without_writing_preferences() {
         let start = crate::runtime::millis();
         v.received(
             Action::CheckUpdate,
-            json!({"latest":env!("CARGO_PKG_VERSION")}),
+            json!({"latest":env!("JARVIS_VERSION")}),
             cx,
         );
         assert!(v.release["checked_ms"].as_u64().unwrap() >= start);

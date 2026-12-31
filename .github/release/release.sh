@@ -5,7 +5,7 @@ die() { echo "$*" >&2; exit 1; }
 
 verified_commit() {
   local head oid peeled
-  [[ "$GITHUB_REF" == "refs/tags/$GITHUB_REF_NAME" && "$GITHUB_REF_NAME" == v* ]] || die "Not a release tag"
+  [[ "$GITHUB_REF" == "refs/tags/$GITHUB_REF_NAME" && "$GITHUB_REF_NAME" =~ ^(macos|windows|linux)-v[0-9]+[.][0-9]+[.][0-9]+$ ]] || die "Not a release tag"
   head=$(git rev-parse --verify 'HEAD^{commit}') || die "Missing checkout"
   for oid in "$GITHUB_SHA" "$PUSH_AFTER"; do
     [[ "$oid" =~ ^[0-9a-f]{40}$ ]] || die "Invalid event object ID"
@@ -83,14 +83,18 @@ asset_state() {
 release_notes() {
   local tag=$GITHUB_REF_NAME repo="https://github.com/$GITHUB_REPOSITORY"
   local url="$repo/releases/download/$tag"
-  printf '%s\n' \
-    "[**Mac · Apple silicon (DMG)**]($url/JarvisLine-macOS.dmg) | [**Windows · x64 (MSI)**]($url/JarvisLine-Windows-x64-Setup.msi)" \
-    "" \
-    "[Latest stable release]($repo/releases/latest) · [Changes in $tag]($repo/blob/$tag/CHANGELOG.md)" \
-    "" "<details>" "<summary>Other downloads and verification for $tag</summary>" "" \
-    "[Windows portable ZIP]($url/JarvisLine-windows-x86_64.zip) · [Linux x64]($url/JarvisLine-linux-x86_64.tar.gz) · [Linux ARM64]($url/JarvisLine-linux-aarch64.tar.gz)" \
-    "" "[Checksums]($url/SHA256SUMS) · [Software bill of materials]($url/jarvis-line.spdx.json) · [Setup and updates]($repo/blob/$tag/apps/desktop/README.md#updates)" \
-    "" "</details>"
+  case "$tag" in
+    macos-v*)
+      echo "[**Download for Apple silicon**]($url/JarvisLine-macOS.dmg)"
+      echo
+      echo "Upgrading from 1.4 or earlier? Stop listening, quit Jarvis Line, then replace the app in Applications using this DMG. This is the first release on the independent Mac channel. The app is ad-hoc signed and not notarized."
+      ;;
+    windows-v*) echo "[**Windows installer**]($url/JarvisLine-Windows-x64-Setup.msi) · [Portable ZIP]($url/JarvisLine-windows-x86_64.zip)" ;;
+    linux-v*) echo "[**Linux x64**]($url/JarvisLine-linux-x86_64.tar.gz) · [Linux ARM64]($url/JarvisLine-linux-aarch64.tar.gz)" ;;
+    *) die "Unknown platform" ;;
+  esac
+  echo
+  echo "[Changes]($repo/blob/$tag/CHANGELOG.md) · [Checksums]($url/SHA256SUMS) · [Native SBOM]($url/jarvis-line.spdx.json)"
 }
 
 publish() {
@@ -112,11 +116,14 @@ publish() {
   if [[ "$release" == null ]]; then
     local body
     body=$(jq -nc --arg t "$GITHUB_REF_NAME" --arg sha "$expected" --arg notes "$(release_notes)" \
-      '{tag_name:$t,name:$t,target_commitish:$sha,body:$notes}')
+      '{tag_name:$t,name:$t,target_commitish:$sha,body:$notes,draft:true,prerelease:false,make_latest:"false"}')
     check_remote_tag "$expected"
     release=$(api POST /releases "$body")
   fi
   id=$(release_id "$expected" <<< "$release") || die "Unexpected release identity"
+  if [[ $(jq -r .draft <<< "$release") == true ]]; then
+    lookup="/releases/$id"
+  fi
   snapshot=$(asset_snapshot "$id")
   for i in "${!files[@]}"; do
     state=$(asset_state "${files[i]##*/}" "${sums[i]}" <<< "$snapshot")
@@ -136,6 +143,11 @@ publish() {
   done
   [[ $(api GET "$lookup" | release_id "$expected") == "$id" ]] || die "Release changed"
   check_remote_tag "$expected"
+  if [[ "$lookup" == "/releases/$id" ]]; then
+    [[ $(jq length <<< "$snapshot") == "${#files[@]}" ]] || die "Unexpected draft assets"
+    release=$(api PATCH "$lookup" '{"draft":false,"prerelease":false,"make_latest":"false"}')
+    [[ $(release_id "$expected" <<< "$release") == "$id" ]] && jq -e '.draft == false and .prerelease == false' <<< "$release" >/dev/null || die "Publication failed"
+  fi
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

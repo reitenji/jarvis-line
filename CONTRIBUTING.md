@@ -78,3 +78,9 @@ Keep each pull request focused on one behavior or documentation goal. Include:
 - a link to the relevant issue or discussion when one exists
 
 By participating, you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Releasing one platform
+
+Set the target’s stable version in `native/versions.txt`. Match the Mac version in Info.plist and increment its build number, or match the Windows version in apps/windows/Cargo.toml and the legacy resources. Shared Cargo and plugin versions identify the source revision separately. Test the selected release with `cargo run --locked --manifest-path tools/checks/Cargo.toml -- version macos-v1.5.0` (substitute the target tag) and run `bash .github/release/test-release.sh`.
+
+After review, tag the verified main commit with exactly one of `macos-vX.Y.Z`, `windows-vX.Y.Z` or `linux-vX.Y.Z`. Release Artifacts builds only that platform. It verifies uploaded assets before publishing the stable release. Keep the shared GitHub Latest pointer on v1.4.0 for legacy clients. New desktop clients select the highest stable version for their own platform from recent releases. Point download links directly at the platform tag. Never move a published tag or overwrite an existing asset.

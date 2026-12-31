@@ -1224,7 +1224,7 @@ fn update_handoff_only_resumes_a_previously_running_watcher() {
         )
         .unwrap()
     };
-    let pause = ["watcher", "--pause-for-update", env!("CARGO_PKG_VERSION")];
+    let pause = ["watcher", "--pause-for-update", env!("JARVIS_VERSION")];
     let resume = ["watcher", "--resume-after-update"];
     captured(root, &["start"]);
     captured(root, &["restart"]);

@@ -1,20 +1,18 @@
 # Jarvis Line for macOS
 
-The waveform in the Mac menu bar gives you spoken updates from Codex and opt-in Claude Code. Version 1.4.0 uses the same [Rust and GPUI desktop](../../desktop/README.md) as Windows.
+Jarvis Line v1.5.0 brings assistant profiles, voice controls and activity history to the Mac menu bar and [desktop app](../../desktop/README.md).
 
 ## Install or upgrade
 
-[Download the Apple silicon DMG](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/JarvisLine-macOS.dmg) from the [v1.4.0 release](https://github.com/reitenji/jarvis-line/releases/tag/v1.4.0). Drag **Jarvis Line** into **Applications**, eject the disk, then open the installed copy. The app uses an ad-hoc signature and ships without Apple notarization.
+[Download the Apple silicon DMG](https://github.com/reitenji/jarvis-line/releases/download/macos-v1.5.0/JarvisLine-macOS.dmg) from the [Mac release](https://github.com/reitenji/jarvis-line/releases/tag/macos-v1.5.0). The app uses an ad-hoc signature and ships without Apple notarization.
 
-To upgrade from an earlier interface, stop listening and quit the old app before replacing it in Applications. From v1.2.0, use **Updates → Check now** and confirm the newer release. Jarvis verifies the download, stages the replacement in a writable Applications folder, replaces the app and reopens it. When upgrading from 1.3.2 or earlier, resume listening from **General** if it was on. Settings and downloaded voices stay in Application Support. [Update details](../../desktop/README.md#updates)
+**Coming from v1.4.0 or earlier?** Use this download once. Stop listening, choose **Quit manager**, and keep a backup of the old app and settings. Drag **Jarvis Line** into **Applications**, eject the disk and open the installed copy. Review your voice profiles and resume listening if it was on. Review any macOS or assistant permission prompts yourself. See [storage and recovery](../../../docs/STORAGE.md) for older installations.
 
-**Blank labels in 1.3.0?** Quit the manager from the menu bar and replace the app in Applications using the 1.4.0 DMG above. Your settings and models are stored separately.
+**From v1.5.0 onward**, use **Updates → Check now** for Mac releases. [Update details](../../desktop/README.md#updates)
 
 ## Setup Assistant
 
-In the [development build](../../desktop/README.md#first-launch), pick an assistant, language and voice. Open **Test voice** and review or edit the sample before choosing **Play sample**. Under **Playback**, **Speech for all assistants** controls previews and live updates. Review pending changes before choosing **Apply all**. **Connections → Speak updates** controls live speech for one assistant. Review the proposed connection, automatic instructions and startup before applying. In Codex, review `/hooks` and approve only commands you trust. Return to **Overview** and choose **Check again**. With listening on, start a new chat and ask for a spoken summary of 2 + 2. If you use the Codex plugin, turn off direct hooks in **Advanced settings**.
-
-In the development build, use **Overview** for the listener, **Assistants** for voices and events, **Voice Library → My voices** for model files and **Activity** for the queue and recent outcomes. See the [desktop controls](../../desktop/README.md#everyday-controls) for error copying and keyboard shortcuts.
+In [Setup Assistant](../../desktop/README.md#first-launch), choose the assistant, language and voice, then review connection, instructions and listening. Use **Assistants** for each voice and its events. Open **Settings → Sound** for output and optional audio ducking. Ducking processes other apps’ audio locally, including calls. It stays off until confirmed and remembers your choice on this Mac.
 
 After upgrading, open **Overview → Review voices** to see which [previous models](../../../docs/STORAGE.md#voices-from-an-earlier-version) were verified and copied to `~/Library/Application Support/Jarvis Line/Voices/`. Earlier versions retain their originals. Choose **Got it** to dismiss the notice. You can reopen it under **My voices → Earlier versions**.
 
@@ -26,11 +24,11 @@ For v1.4.0, follow these steps.
 
 ## Everyday controls
 
-Click the waveform to check the queue, test your voice or stop listening. Right-click to open the native menu. **General → Show in Dock** controls the Dock icon. Closing Settings keeps the menu bar controls available.
+Click the menu bar icon to check the queue, test your voice or stop listening. Right-click to open the native menu. **General → Show in Dock** controls the Dock icon. Closing Settings keeps the menu bar controls available.
 
-Under **Speech**, choose an assistant to set its voice, language, speaking style, volume and **Include subagents**. In the development build, **When to speak** has separate switches for progress, final summaries, permission requests and questions in Codex and Claude Code. Use **Playback** for shared controls and **Voice Library** for downloads, local files and engine settings. [All desktop controls](../../desktop/README.md#everyday-controls)
+Under **Assistants**, choose an assistant to set its voice, language, speaking style, volume and **Include subagents**. In the development build, **When to speak** has separate switches for progress, final summaries, permission requests and questions in Codex and Claude Code. Use **Playback** for shared controls and **Voice Library** for downloads, local files and engine settings. [All desktop controls](../../desktop/README.md#everyday-controls)
 
-To follow your Mac’s voice, choose **Speech → your assistant → Voice and model → Read & Speak (Default)**, then **Apply** and **Test voice**. This leaves the voice name unset so macOS can use the voice selected in **System Settings → Accessibility → Read & Speak**, including a Siri voice when available. All assistants using this default share the Mac’s voice. You can’t assign a different Siri voice to each assistant. Set the Mac’s speech language to match the assistant. Choosing a named voice such as Yelda overrides the default for that profile.
+To follow your Mac’s voice, choose **Assistants → your assistant → Voice model → Read & Speak (Default)**, then **Apply** and **Test voice**. This leaves the voice name unset so macOS can use the voice selected in **System Settings → Accessibility → Read & Speak**, including a Siri voice when available. All assistants using this default share the Mac’s voice. You can’t assign a different Siri voice to each assistant. Set the Mac’s speech language to match the assistant. Choosing a named voice such as Yelda overrides the default for that profile.
 
 The picker puts installed Mac voices for the profile language first. Other system voices remain available. After you [add Mac voices](https://support.apple.com/guide/mac-help/mchlp2290/mac), return to **Speech** and choose **Refresh**.
 
@@ -40,7 +38,7 @@ Use **Command + Option + J** to stop speaking while the manager is running. The 
 
 ## When nothing speaks
 
-- If the voice test is silent, check **Speech → Playback → Output device** and volume. Jarvis skips playback when your chosen device is unavailable. Reconnect it or select **System default** and choose **Apply**.
+- If the voice test is silent, check **Settings → Sound → Output device** and volume. Jarvis skips playback when your chosen device is unavailable. Reconnect it or select **System default** and choose **Apply**.
 - If the test plays but a session is silent, check listening status, any active pause, the assistant’s speech switch, its mode and the instruction file loaded by the new session. Open **Reliability** for recent deliveries.
 - The DMG keeps your shell path unchanged. Use the bundled CLI to check the installed runtime.
 

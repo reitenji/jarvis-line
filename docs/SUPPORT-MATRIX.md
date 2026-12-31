@@ -1,10 +1,10 @@
 # Support matrix
 
-Jarvis Line v1.4.0 ships a shared Rust and GPUI desktop for Windows x64 and Apple silicon Macs. Linux uses the native CLI.
+Mac v1.5.0 and Windows x64 v1.4.0 use the shared Rust and GPUI desktop. Linux uses the native CLI.
 
 ## Platforms
 
-[Release downloads and SHA-256 checksums](https://github.com/reitenji/jarvis-line/releases/tag/v1.4.0) · [Build verification](RUST-RUNTIME.md#verify-a-build)
+[Release downloads and SHA-256 checksums](../README.md#downloads-and-guides) · [Build verification](RUST-RUNTIME.md#verify-a-build)
 
 | Platform | Packages | Controls and limits |
 | --- | --- | --- |
@@ -18,7 +18,7 @@ The [v1.4.0 desktop downloads](../README.md#released-v140) support Codex and Cla
 
 See [speech and playback](../apps/desktop/README.md#speech-and-playback) for timed pauses, stop shortcuts and project rules. Full-screen detection uses window geometry and can also trigger for video or presentations. Linux has no desktop device picker or automatic full-screen detection.
 
-The **development desktop** on Mac and Windows uses the [following sidebar](../apps/desktop/README.md#everyday-controls). Left-click the tray or menu bar icon to check the queue and listening status. Right-click for shortcuts.
+Mac v1.5.0 and Windows development builds use the [following sidebar](../apps/desktop/README.md#everyday-controls). Left-click the tray or menu bar icon to check the queue and listening status. Right-click for shortcuts.
 
 | Page | Available controls |
 | --- | --- |
@@ -30,7 +30,7 @@ The **development desktop** on Mac and Windows uses the [following sidebar](../a
 | Settings → Updates | Stable release check, automatic check interval and confirmed, digest-verified package update |
 | Settings → Advanced | Appearance, [portable settings](../apps/desktop/README.md#portable-settings) excluding assistant profiles, queue size and a custom speech executable |
 
-For [voices from an earlier version](STORAGE.md#voices-from-an-earlier-version), the Mac development app shows **Overview → Review voices** when it finds previous files. Linux uses `jarvis-line voice library --stdin` to inspect and transfer eligible pairs. Windows and v1.4.0 do not offer this transfer.
+For [voices from an earlier version](STORAGE.md#voices-from-an-earlier-version), the Mac v1.5.0 app shows **Overview → Review voices** when it finds previous files. Linux uses `jarvis-line voice library --stdin` to inspect and transfer eligible pairs. Windows and v1.4.0 do not offer this transfer.
 
 Windows uses the MSI wizard or a new portable folder for upgrades. On Mac, Jarvis stages the replacement, swaps the app and reopens it. See [update steps](../apps/desktop/README.md#updates).
 
@@ -40,7 +40,7 @@ Windows, macOS and Linux support local Codex sessions. The watcher reads eligibl
 
 ## Antigravity integration
 
-Available on `main` for macOS and Linux. Excluded from v1.4.0 and Windows. Opt-in `Stop` and `PostInvocation` hooks speak final replies and progress updates. Automated tests cover the hooks and the installer. Manual checks cover the CLI only. The app and IDE remain unverified. [Antigravity setup](ANTIGRAVITY.md)
+Available in Mac v1.5.0 and Linux source builds. Excluded from v1.4.0 and Windows. Opt-in `Stop` and `PostInvocation` hooks speak final replies and progress updates. Automated tests cover the hooks and the installer. Manual checks cover the CLI only. The app and IDE remain unverified. [Antigravity setup](ANTIGRAVITY.md)
 
 ## Claude Code integration
 

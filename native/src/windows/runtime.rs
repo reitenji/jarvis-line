@@ -1325,7 +1325,7 @@ pub(super) fn dispatch(args: &[OsString], bin: &Path, driver: Driver) -> Option<
         match mode {
             "start" | "restart" => {
                 if mode == "restart" {
-                    stop(&st, Some(env!("CARGO_PKG_VERSION")))?
+                    stop(&st, Some(env!("JARVIS_VERSION")))?
                 }
                 launch(&st, bin, true)?;
                 if a.last() == Some(&"--test") {

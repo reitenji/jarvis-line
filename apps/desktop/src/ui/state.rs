@@ -310,7 +310,7 @@ pub fn release_text(result: &Value) -> String {
     };
     if crate::updater::newer(tag) {
         format!("Version {tag} available")
-    } else if tag == env!("CARGO_PKG_VERSION") {
+    } else if tag == env!("JARVIS_VERSION") {
         "Up to date".into()
     } else {
         "Ahead of the public release".into()
@@ -418,7 +418,7 @@ mod tests {
     #[test]
     fn update_status_labels_public_version_separately_from_local_build() {
         assert_eq!(
-            release_text(&json!({"latest":env!("CARGO_PKG_VERSION"),"available":false})),
+            release_text(&json!({"latest":env!("JARVIS_VERSION"),"available":false})),
             "Up to date"
         );
         assert_eq!(

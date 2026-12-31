@@ -105,7 +105,7 @@ pub(super) fn inspect(h: &Path, bin: &Path, lang: Option<&str>, with_status: boo
         );
         report["default_users"] = crate::desktop_settings::default_users(c);
         report["speech_enabled"] = report["current"]["speech_enabled"].clone();
-        report["runtime_version"] = env!("CARGO_PKG_VERSION").into();
+        report["runtime_version"] = env!("JARVIS_VERSION").into();
         report["runtime_dir"] = json!(crate::location::active_path(
             crate::location::Area::Runtime
         )?);

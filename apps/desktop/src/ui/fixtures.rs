@@ -160,7 +160,7 @@ fn fixture(page: Page, quick: bool) -> Desktop {
         online: true,
         inspected_ms: Some(crate::runtime::millis()),
         info: json!({
-            "runtime_version":env!("CARGO_PKG_VERSION"),"config_exists":true,
+            "runtime_version":env!("JARVIS_VERSION"),"config_exists":true,
             "backend_options":[{"id":"system","available":true},{"id":"piper","ready":true,"available":true},{"id":"kokoro","requires_install":true}],
             "current":{"tts":"piper","speech_enabled":true,"attention_enabled":true,"volume_percent":70,"chime_volume_percent":50,"speak_mode":"final_only","line_language":"English","final_chime_enabled":true,"quiet_hours":"","max_queue_size":8,"max_spoken_chars":240,
               "desktop_theme":"system","game_mode":"off","repeat_window_seconds":0,"snooze_until_ms":0,
@@ -173,7 +173,7 @@ fn fixture(page: Page, quick: bool) -> Desktop {
         profile_voices: json!({"system":["Ava","Yelda"],"languages":{"Ava":"English","Yelda":"Turkish"}}),
         devices: json!([{"id":"fixture-speaker","name":"Speakers"}]),
         storage: json!({"eligible_files":0,"eligible_bytes":0}),
-        release: json!({"latest":env!("CARGO_PKG_VERSION"),"available":false,"checked_ms":crate::runtime::millis()-120_000}),
+        release: json!({"latest":env!("JARVIS_VERSION"),"available":false,"checked_ms":crate::runtime::millis()-120_000}),
         diagnostic: json!({"health":"healthy","generated_at_ms":crate::runtime::millis(),"deliveries":[
             {"phase":"final","source":"codex","state":"completed","session_id":"222222222222","updated_ts_ms":crate::runtime::millis()-2000,"backend":"piper","reason":"allowed","setting":"final_only"},
             {"phase":"final","source":"codex","state":"completed","session_id":"111111111111","updated_ts_ms":crate::runtime::millis()-4000,"backend":"piper","reason":"allowed","setting":"final_only"},
