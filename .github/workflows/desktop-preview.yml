@@ -9,6 +9,8 @@ on:
       - apps/macos/JarvisLine/Resources/BrandMark.png
       - native/src/watch/**
       - native/src/desktop_settings.rs
+      - native/src/speech_profiles.rs
+      - native/templates/instructions-strict.txt
       - native/src/audio_output*
       - native/src/audio_output/**
       - native/src/integrations/**

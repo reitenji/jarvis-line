@@ -6,6 +6,8 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
+// A concurrent fork can inherit the open writer of a freshly staged executable (ETXTBSY).
+static BUNDLE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 struct Fixture(PathBuf);
 
 impl Fixture {
@@ -74,6 +76,7 @@ impl Drop for Fixture {
 
 #[test]
 fn only_the_permission_worker_receives_input() {
+    let _bundle = BUNDLE.lock().unwrap();
     let f = Fixture::new();
     assert_eq!(
         f.fire("SessionStart", ""),
@@ -96,6 +99,7 @@ fn only_the_permission_worker_receives_input() {
 
 #[test]
 fn defers_registered_or_uncertain_events_without_editing_configuration() {
+    let _bundle = BUNDLE.lock().unwrap();
     let f = Fixture::new();
     let config = f.0.join(".codex/hooks.json");
     let legacy = r#"{"hooks":{"SessionStart":[{"hooks":[{"command":"python '/old path/jarvis_line_watcher.py'"}]}]}}"#;
@@ -131,4 +135,55 @@ fn defers_registered_or_uncertain_events_without_editing_configuration() {
     fs::remove_file(&config).unwrap();
     fs::create_dir(config).unwrap();
     assert_eq!(f.fire("SessionStart", ""), None);
+}
+
+#[test]
+fn plugin_only_relays_opted_in_session_instructions_when_unclaimed() {
+    let _bundle = BUNDLE.lock().unwrap();
+    let f = Fixture::new();
+    let runtime = f.0.join("moved bundle");
+    let cli = runtime.join("bin/jarvis-line");
+    fs::copy(env!("CARGO_BIN_EXE_jarvis-line"), &cli).unwrap();
+    fs::write(runtime.join(".jarvis-line-native-plugin-hook"), "").unwrap();
+    let hooks = f.0.join(".codex/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let fire = || {
+        let out = Command::new("/bin/sh")
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../plugins/jarvis-line/hooks/dispatch.sh"
+            ))
+            .arg("SessionStart")
+            .env_clear()
+            .env("HOME", &f.0)
+            .env("JARVIS_LINE_PLUGIN_CLI", &cli)
+            .current_dir(&f.0)
+            .output()
+            .unwrap();
+        assert!(out.status.success() && out.stderr.is_empty());
+        out.stdout
+    };
+    let settings = hooks.join("jarvis_line_config.json");
+    fs::write(&settings, "{}").unwrap();
+    assert!(fire().is_empty());
+    fs::write(
+        &settings,
+        r#"{"integration_codex_instruction_mode":"automatic","line_language":"Turkish"}"#,
+    )
+    .unwrap();
+    let response: serde_json::Value = serde_json::from_slice(&fire()).unwrap();
+    assert_eq!(
+        response["hookSpecificOutput"]["hookEventName"],
+        "SessionStart"
+    );
+    assert!(response["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap()
+        .contains("Turkish"));
+    fs::write(
+        f.0.join(".codex/hooks.json"),
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"command":"jarvis-line session-start"}]}]}}"#,
+    )
+    .unwrap();
+    assert!(fire().is_empty());
 }

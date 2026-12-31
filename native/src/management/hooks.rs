@@ -1,11 +1,11 @@
 use super::{
     fs::{Dir, R},
     storage,
+    transaction::Changes,
 };
 use serde_json::{json, Value};
 use std::os::unix::fs::PermissionsExt;
 use std::{
-    io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -182,19 +182,66 @@ fn codex(h: &Path) -> Option<PathBuf> {
             .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     })
 }
-pub(super) fn connect(h: &Path, bin: &Path, add: bool) -> R<usize> {
-    let count = edit(h, bin, add)?;
-    if jarvis_line_native::integrations::enabled(&super::load_config()?, "codex") != add {
-        super::patch_config(&json!({"integration_codex_enabled":add}))?;
+fn executable(h: &Path) -> R<PathBuf> {
+    codex(h).ok_or_else(|| "Codex was not found. Install the Codex desktop app or CLI and retry, or turn off hook installation and runtime startup for now.".into())
+}
+pub(super) fn preflight(h: &Path, bin: &Path) -> R<()> {
+    if let Some((dir, _)) = Dir::home(h)?.dir(".codex", false)? {
+        if let Some((bytes, _)) = dir.read("hooks.json")? {
+            let mut doc = storage::object(&bytes)
+                .map_err(|_| "Could not read Codex hooks.json. No settings changed.")?;
+            mutate(&mut doc, bin, true)?;
+        }
+        crate::codex_features::parse(dir.read("config.toml")?.as_ref().map(|(v, _)| v.as_slice()))?;
     }
+    executable(h).map(drop)
+}
+pub(super) fn connect(h: &Path, bin: &Path, agent: &str, add: bool) -> R<usize> {
+    storage::preflight(h)?;
+    let mut changes = Changes::default();
+    if jarvis_line_native::integrations::enabled(&storage::read(h, false)?.0, agent) != add {
+        storage::stage(
+            &mut changes,
+            h,
+            &json!({(format!("integration_{agent}_enabled")):add}),
+            None,
+            false,
+        )?;
+    }
+    let count = stage(&mut changes, h, bin, agent, add)?;
+    changes.commit_with(|| {
+        storage::preflight(h)?;
+        if jarvis_line_native::integrations::enabled(&storage::read(h, false)?.0, agent) != add {
+            return Err("Assistant settings changed. Retry.".into());
+        }
+        Ok(())
+    })?;
     Ok(count)
 }
 pub(super) fn edit(h: &Path, bin: &Path, add: bool) -> R<usize> {
+    let mut changes = Changes::default();
+    let count = stage(&mut changes, h, bin, "codex", add)?;
+    changes.commit()?;
+    Ok(count)
+}
+pub(super) fn stage(
+    changes: &mut Changes,
+    h: &Path,
+    bin: &Path,
+    agent: &str,
+    add: bool,
+) -> R<usize> {
+    match agent {
+        "claude" => return super::claude::stage(changes, h, bin, add),
+        "antigravity" => return super::antigravity::stage(changes, h, bin, add),
+        "codex" => (),
+        _ => return Err("Unknown assistant".into()),
+    }
     let Some((dir, _)) = Dir::home(h)?.dir(".codex", add)? else {
         return Ok(0);
     };
     Dir::lock(&dir.0)?;
-    let original = dir.read("hooks.json")?.map(|v| v.0);
+    let (original, before) = storage::snapshot(&dir, "hooks.json")?;
     let mut hooks = match &original {
         Some(b) => storage::object(b)
             .map_err(|_| "Could not read Codex hooks.json; leaving it unchanged.")?,
@@ -202,40 +249,23 @@ pub(super) fn edit(h: &Path, bin: &Path, add: bool) -> R<usize> {
     };
     let count = mutate(&mut hooks, bin, add)?;
     if add {
-        let path=codex(h).ok_or("Codex was not found. Install the Codex desktop app or CLI and retry, or turn off hook installation and runtime startup for now.")?;
-        let legacy = dir.read("config.toml")?.is_some_and(|(b, _)| {
-            std::str::from_utf8(&b)
-                .ok()
-                .and_then(|s| toml::from_str::<toml::Value>(s).ok())
-                .is_some_and(|v| {
-                    v.get("features")
-                        .is_some_and(|f| f.get("codex_hooks").is_some())
-                })
-        });
-        for (action, feature) in [("enable", "hooks"), ("disable", "codex_hooks")] {
-            if action == "disable" && !legacy {
-                continue;
-            }
-            let mut cmd = Command::new(&path);
-            cmd.env("CODEX_HOME", h.join(".codex"))
-                .args(["features", action, feature]);
-            success(cmd, 15).map_err(|_| "Could not enable the Codex hooks feature.")?;
+        let (raw, previous) = storage::snapshot(&dir, "config.toml")?;
+        if let Some(toml) =
+            crate::codex_features::candidate(&executable(h)?, raw.as_deref(), |cmd| {
+                success(cmd, 15).map_err(|_| "Could not enable the Codex hooks feature.".into())
+            })?
+        {
+            changes.write(&dir, "config.toml", previous, &toml)?;
         }
     }
     if add || count != 0 {
-        if dir.read("hooks.json")?.map(|v| v.0) != original {
-            return Err("Codex hooks changed; retry.".into());
-        }
-        if add {
-            if let Some(b) = original {
-                match dir.private("hooks.json.jarvis-line.bak", &b) {
-                    Ok(()) => (),
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
-                    Err(e) => return Err(e.to_string()),
-                }
-            }
-        }
-        dir.replace("hooks.json", &storage::bytes(&hooks))?;
+        changes.hooks(
+            &dir,
+            "hooks.json",
+            before,
+            &storage::bytes(&hooks),
+            original.as_deref().filter(|_| add),
+        )?;
     }
     Ok(count)
 }

@@ -3,10 +3,10 @@ use serde_json::Value;
 
 pub fn copy_decision(event: &Value, output: &mut Value) {
     for (key, labels) in [
-        ("source", "codex claude manual"),
+        ("source", "codex claude antigravity manual"),
         (
             "setting",
-            "off final_only commentary_only commentary_and_final",
+            "off final_only commentary_only commentary_and_final requests_only",
         ),
         ("rule", "global assistant project"),
     ] {
@@ -27,6 +27,7 @@ pub fn copy_decision(event: &Value, output: &mut Value) {
                     | "expired"
                     | "cancelled"
                     | "debounced"
+                    | "queue_full"
                     | "runtime_stopped"
                     | "empty_line"
                     | "auto_review"
@@ -52,5 +53,14 @@ fn delivery_metadata_never_forwards_raw_paths_text_or_free_form_reasons() {
     assert_eq!(
         out,
         json!({"source":"claude","rule":"project","setting":"final_only","assistant_voice":true})
+    );
+    let mut known = json!({});
+    copy_decision(
+        &json!({"source":"antigravity","setting":"requests_only","text":"private"}),
+        &mut known,
+    );
+    assert_eq!(
+        known,
+        json!({"source":"antigravity","setting":"requests_only"})
     );
 }

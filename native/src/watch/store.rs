@@ -1,8 +1,8 @@
 use serde_json::{json, Value};
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -33,21 +33,7 @@ impl Store {
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .ok_or_else(invalid)?;
-        let codex = home.join(".codex");
-        let hooks = codex.join("hooks");
-        for path in [&codex, &hooks] {
-            match DirBuilder::new().mode(0o700).create(path) {
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => (),
-                other => other?,
-            }
-            let meta = path.symlink_metadata()?;
-            if !meta.is_dir()
-                || meta.uid() != unsafe { libc::geteuid() }
-                || meta.mode() & 0o022 != 0
-            {
-                return Err(invalid());
-            }
-        }
+        let hooks = crate::location::runtime()?;
         Ok(Self { home, hooks })
     }
     pub fn lock(&self) -> io::Result<File> {
@@ -77,34 +63,21 @@ impl Store {
         }
     }
     pub fn log(&self, event: &str, key: &str) {
-        let path = self.hooks.join("jarvis_line_watcher.log");
-        if path
-            .symlink_metadata()
-            .is_ok_and(|m| m.is_file() && m.len() >= 2 * 1024 * 1024)
-        {
-            let _ = fs::rename(&path, self.hooks.join("jarvis_line_watcher.log.1"));
-        }
-        if let Ok(mut f) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-        {
-            if f.metadata().is_ok_and(|m| {
-                m.is_file() && m.nlink() == 1 && m.uid() == unsafe { libc::geteuid() }
-            }) {
-                let _ = writeln!(
-                    f,
-                    "{} {event} session={}",
-                    now() / 1000,
-                    super::digest(&[key], 12)
-                );
-            }
-        }
+        let Ok(logs) = crate::location::logs(&self.hooks) else {
+            return;
+        };
+        let path = logs.join("jarvis_line_watcher.log");
+        let _ = crate::runtime_log::append(
+            &path,
+            &format!(
+                "{} {event} session={}\n",
+                now() / 1000,
+                super::digest(&[key], 12)
+            ),
+        );
     }
-    fn read(path: &Path, config: bool) -> io::Result<Value> {
-        let flags = libc::O_NONBLOCK | if config { 0 } else { libc::O_NOFOLLOW };
+    fn read(path: &Path) -> io::Result<Value> {
+        let flags = libc::O_NONBLOCK | libc::O_NOFOLLOW;
         let f = OpenOptions::new()
             .read(true)
             .custom_flags(flags)
@@ -129,48 +102,25 @@ impl Store {
         Ok(v)
     }
     pub fn load(&self, name: &str) -> io::Result<Value> {
-        match Self::read(&self.hooks.join(name), false) {
+        match Self::read(&self.hooks.join(name)) {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(json!({})),
             r => r,
         }
     }
-    #[cfg(target_os = "linux")]
     pub fn config(&self) -> io::Result<Value> {
-        crate::management::stored_config().map_err(io::Error::other)
-    }
-    #[cfg(not(target_os = "linux"))]
-    pub fn config(&self) -> io::Result<Value> {
-        for path in [
-            self.home
-                .join("Library/Application Support/Jarvis Line/config.json"),
-            self.hooks.join("jarvis_line_config.json"),
-            self.hooks.join("kokoro_tts_config.json"),
-        ] {
-            match Self::read(&path, true) {
-                Err(e) if e.kind() == ErrorKind::NotFound && !path.is_symlink() => continue,
-                r => return r,
-            }
-        }
-        Ok(json!({}))
+        crate::management::load_config().map_err(io::Error::other)
     }
     pub fn save(&self, name: &str, value: &Value) -> io::Result<()> {
-        let tmp = self.hooks.join(format!(".watch-{}.tmp", nonce()?));
-        let f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        let result = (|| {
-            let mut writer = io::BufWriter::new(&f);
+        let mut tmp = crate::runtime_log::temporary(&self.hooks)?;
+        {
+            let mut writer = io::BufWriter::new(&mut tmp);
             serde_json::to_writer(&mut writer, value)?;
             writer.write_all(b"\n")?;
             writer.flush()?;
-            fs::rename(&tmp, self.hooks.join(name))
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(tmp);
         }
-        result
+        tmp.persist(self.hooks.join(name))
+            .map(|_| ())
+            .map_err(|e| e.error)
     }
     pub fn state(&self) -> io::Result<Value> {
         let s = self.load(STATE)?;

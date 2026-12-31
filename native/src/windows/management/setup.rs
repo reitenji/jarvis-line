@@ -102,6 +102,7 @@ fn inspection(
         {
             status["last_delivery"] = json!({"phase": last["phase"], "state": last["state"]});
         }
+        report["runtime_dir"] = json!(p.runtime()?);
         report["status"] = status;
         let catalog = models::catalog_revision(p, bin, &cfg, &lang);
         let unchanged = known_catalog == Some(&catalog);
@@ -166,12 +167,29 @@ fn step<T>(steps: &mut Vec<Value>, name: &str, r: R<T>) -> R<T> {
     r
 }
 fn perform(p: &Paths, bin: &Path, plan: &Value, steps: &mut Vec<Value>) -> R<()> {
-    let (raw, _) = p.raw()?;
+    if let Some(name) = plan["profile_voice"]["system_voice"].as_str() {
+        if !super::voice_preferences::system_voices()?.contains_key(name) {
+            return Err(
+                "This system voice is unavailable. Refresh and choose another voice.".into(),
+            );
+        }
+    }
+    p.preflight()?;
+    let (raw, path) = p.raw()?;
     let data = p.data();
     let id = plan["tts"].as_str().unwrap();
     let asset = matches!(id, "piper" | "kokoro");
     let install = asset && plan[format!("install_{id}")] == true;
-    if asset && plan["language"] != "English" {
+    let model = if asset && plan.get("profile_voice").is_some() {
+        Some(crate::library::setup_model(
+            &raw,
+            &plan["profile_voice"],
+            install,
+        )?)
+    } else {
+        None
+    };
+    if asset && model.is_none() && plan["language"] != "English" {
         return step(
             steps,
             "backend_preflight",
@@ -264,6 +282,13 @@ fn perform(p: &Paths, bin: &Path, plan: &Value, steps: &mut Vec<Value>) -> R<()>
     if let Some(enabled) = plan["final_chime_enabled"].as_bool() {
         cfg["final_chime_enabled"] = enabled.into();
     }
+    contract::apply_profile(&mut cfg, plan, path.map(|_| &raw))?;
+    if plan["install_codex_hook"] == true {
+        hooks::preflight(p, bin)?;
+    }
+    if plan["install_claude_hook"] == true {
+        super::claude::preflight(p, bin)?;
+    }
     if install {
         step(
             steps,
@@ -271,7 +296,13 @@ fn perform(p: &Paths, bin: &Path, plan: &Value, steps: &mut Vec<Value>) -> R<()>
             models::install(p, id, plan[format!("accept_{id}_license")] == true),
         )?
     }
-    if asset {
+    if let Some(row) = &model {
+        step(
+            steps,
+            "profile_preflight",
+            crate::library::check_setup_model(&raw, row, &plan["profile_voice"]),
+        )?;
+    } else if asset {
         let patch = step(
             steps,
             &format!("{id}_preflight"),
@@ -283,7 +314,16 @@ fn perform(p: &Paths, bin: &Path, plan: &Value, steps: &mut Vec<Value>) -> R<()>
     } else if let Err(e) = backend(p, bin, id, &cfg) {
         return step(steps, "backend_preflight", Err(e));
     }
-    let backed = match p.save(&cfg, Some(&raw), true) {
+    let mut changes = super::io::Changes::default();
+    if plan["install_codex_hook"] == true {
+        hooks::stage(&mut changes, p, bin, true)?;
+        cfg["integration_codex_enabled"] = true.into();
+    }
+    if plan["install_claude_hook"] == true {
+        super::claude::stage(&mut changes, p, bin)?;
+        cfg["integration_claude_enabled"] = true.into();
+    }
+    let backed = match p.save_with(changes, &cfg, Some(&raw), true) {
         Ok(b) => b,
         Err(e) => return step(steps, "config_write", Err(e)),
     };
@@ -292,23 +332,24 @@ fn perform(p: &Paths, bin: &Path, plan: &Value, steps: &mut Vec<Value>) -> R<()>
     }
     steps.push(json!({"name":"config_write","ok":true}));
     if plan["install_codex_hook"] == true {
-        step(steps, "codex_hook", hooks::edit(p, bin, true))?;
+        step(steps, "codex_hook", Ok(()))?;
     }
     if plan["install_claude_hook"] == true {
-        step(steps, "claude_hook", super::claude::install(p, bin))?;
+        step(steps, "claude_hook", Ok(()))?;
     }
     let start = plan["start_runtime"] == true;
     if start {
         step(steps, "runtime", lifecycle(bin, "start"))?;
     }
     let v = health(p, bin)?;
-    let selected = v[match id {
-        "system" => "system_tts",
-        "command" => "command_tts",
-        "macos" => "macos_say",
-        s => s,
-    }]["ok"]
-        == true;
+    let selected = model.is_some()
+        || v[match id {
+            "system" => "system_tts",
+            "command" => "command_tts",
+            "macos" => "macos_say",
+            s => s,
+        }]["ok"]
+            == true;
     let running = v["watcher"]["ok"] == true && v["audio_worker"]["ok"] == true;
     let ok = selected && (!start || running);
     steps.push(json!({"name":"doctor","scope":if start{"backend_and_runtime"}else{"backend_and_config"},"ok":ok,"status":if ok{"healthy-for-requested-scope"}else{"warning"},"result":{"ok":selected&&running,"runtime_ok":running,"selected_backend_ok":selected,"result":v}}));
@@ -316,10 +357,17 @@ fn perform(p: &Paths, bin: &Path, plan: &Value, steps: &mut Vec<Value>) -> R<()>
         return Err("doctor failed".into());
     }
     if plan["test_voice"] == true {
+        if plan.get("profile_voice").is_some() {
+            let agent = plan["agent_target"].as_str().unwrap();
+            jarvis_line_native::integrations::rules::apply_output(
+                &mut cfg,
+                &json!({"session_key": format!("{agent}:preview")}),
+            );
+        }
         step(
             steps,
             "voice_test",
-            runtime::test_speech(&cfg, "Jarvis line setup is ready."),
+            runtime::test_speech(&cfg, contract::sample(plan)),
         )?
     }
     Ok(())

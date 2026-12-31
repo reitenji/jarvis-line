@@ -22,6 +22,8 @@ name = "macos_text"
 harness = false
 
 [dependencies]
+raw-window-handle = "0.6"
+accesskit = "=0.24.1"
 async-channel = "2"
 gpui = { version = "=0.3.0", default-features = false, features = ["windows-manifest"] }
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit"] }
@@ -38,7 +40,6 @@ embed-resource = "3"
 
 [target.'cfg(windows)'.dependencies]
 zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
-raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

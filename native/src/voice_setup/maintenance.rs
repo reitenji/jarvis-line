@@ -8,7 +8,12 @@ use std::process::Command;
 
 fn restriction(v: &Voice, cfg: &Value) -> io::Result<Option<&'static str>> {
     let root = v.path()?;
-    if crate::library::referenced(cfg, v.id, &root.join("models").join(v.assets[0].name)) {
+    if crate::library::referenced(
+        &crate::location::Dirs::at(&home()?),
+        cfg,
+        v.id,
+        &root.join("models").join(v.assets[0].name),
+    ) {
         return Ok(Some(
             "Change the assistant voice before removing this download.",
         ));
@@ -126,10 +131,11 @@ pub fn remove(v: &Voice, app: bool) -> Result<Vec<String>, String> {
             },
         };
         let _root_lock = exclusive(&root)?;
-        if !app {
-            if let Some(reason) = restriction(v, &crate::management::load_config().map_err(bad)?)? {
-                return Err(bad(reason));
+        if let Some(reason) = restriction(v, &crate::management::load_config().map_err(bad)?)? {
+            if app {
+                return Ok(vec![format!("Kept {}. {reason}", v.label)]);
             }
+            return Err(bad(reason));
         }
         let models = match layout(&root, v) {
             Err(e) if app => return Ok(vec![format!("{} left untouched: {e}", v.label)]),
@@ -154,25 +160,7 @@ pub fn remove(v: &Voice, app: bool) -> Result<Vec<String>, String> {
         if keep && models.is_none() {
             return Ok(vec![format!("Preserved {} legacy environment.", v.label)]);
         }
-        let cfg = crate::management::load_config().map_err(bad)?;
         let mut result = vec![];
-        if let Some(reason) = restriction(v, &cfg)? {
-            let pair = v.files(&v.path()?.join("models"));
-            let fully_owned = if v.id == "piper" {
-                cfg["piper_model_path"]
-                    .as_str()
-                    .map(|p| super::configured(p).is_ok_and(|p| p == pair[0]))
-                    .unwrap_or(cfg["piper_managed"] == true)
-            } else {
-                cfg["model_path"].as_str() == pair[0].to_str()
-                    && cfg["voices_path"].as_str() == pair[1].to_str()
-            };
-            if !app || cfg["tts"] != v.id || cfg["fallback_tts"] == v.id || !fully_owned {
-                return Err(bad(reason));
-            }
-            crate::management::patch_config(&json!({"tts":"system"})).map_err(bad)?;
-            result.push("Switched to System.".into());
-        }
         if let Some(reason) = restriction(v, &crate::management::load_config().map_err(bad)?)? {
             return Err(bad(reason));
         }

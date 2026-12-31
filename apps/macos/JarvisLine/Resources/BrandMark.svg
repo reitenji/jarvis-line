@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="410" height="410" viewBox="0 0 410 410" role="img" aria-labelledby="title">
+  <title id="title">Jarvis Line</title>
+  <rect id="ink" width="410" height="410" rx="99" fill="#060C13"/>
+  <g id="code" stroke="#DCAF67" stroke-width="16" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M102 66 49 123Q45 127 49 131L102 186"/>
+    <path d="m312 66 53 57q4 4 0 8l-53 55"/>
+  </g>
+  <g id="terminal" fill="#1BAAFA">
+    <path d="m141 95 31 31-31 31" stroke="#1BAAFA" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    <rect x="177" y="163" width="41" height="10" rx="5"/>
+  </g>
+  <g id="voice" fill="#1BADFA">
+    <circle cx="226" cy="127" r="4"/>
+    <rect x="234" y="121.5" width="8" height="11" rx="4"/>
+    <rect x="247" y="115.5" width="8" height="23" rx="4"/>
+    <rect x="261" y="100" width="8" height="54" rx="4"/>
+    <rect x="275" y="115.5" width="8" height="23" rx="4"/>
+    <rect x="288" y="121.5" width="8" height="11" rx="4"/>
+    <circle cx="304" cy="127" r="4"/>
+  </g>
+  <g id="lapels" fill="#12243C">
+    <path d="M17 197 128 256Q130 291 138 301L172 391Z"/>
+    <path d="M393 197 282 256Q280 291 272 301L238 391Z"/>
+  </g>
+  <g id="gold-edge" fill="#E2AB59">
+    <path d="M19 201 Q88 301 168 391L165 385Z"/>
+    <path d="M391 201 Q322 301 242 391L245 385Z"/>
+  </g>
+  <g id="bow" fill="#D1A15A">
+    <path d="M138 233Q139 228 144 230Q171 239 192 251V274Q170 288 144 295Q139 296 138 291Q134 262 138 233Z"/>
+    <rect x="195" y="249.5" width="22" height="25" rx="3"/>
+    <path d="M274 233Q273 228 268 230Q241 239 220 251V274Q242 288 268 295Q273 296 274 291Q278 262 274 233Z"/>
+    <circle id="stud" cx="206" cy="339" r="11.75"/>
+  </g>
+</svg>

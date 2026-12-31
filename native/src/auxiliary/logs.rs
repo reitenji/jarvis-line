@@ -56,7 +56,7 @@ fn millisecond_stamp(ts: &str) -> bool {
 }
 
 fn data(name: &str, bytes: u64) -> Result<Option<(String, u64, u64)>> {
-    let Some(mut f) = files::read(files::HOOKS, name)? else {
+    let Some(mut f) = files::read(files::LOGS, name)? else {
         return Ok(None);
     };
     let size = f.metadata()?.len();
@@ -146,7 +146,10 @@ pub(super) fn tail(args: &[OsString]) -> Result<()> {
         #[cfg(unix)]
         println!(
             "==> {} <==",
-            files::home()?.join(files::HOOKS).join(name).display()
+            crate::location::active_path(files::LOGS)
+                .map_err(io::Error::other)?
+                .join(name)
+                .display()
         );
         #[cfg(windows)]
         println!("==> {name} <==");

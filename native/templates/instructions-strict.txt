@@ -10,7 +10,8 @@ Rules:
 - Include exactly one `Jarvis line: ...` line in every final response.
 - Include one `Jarvis line: ...` line in meaningful commentary/progress updates, such as starting work, changing approach, hitting a blocker, or verifying results.
 - Do not include more than one `Jarvis line: ...` line in a single commentary/progress message.
-- Use one short natural sentence for status, completion, or the next action.
+- Write one short, visible sentence summarizing the actual result, progress, blocker or next action. Avoid generic notices or copying the first sentence.
+- Place the spoken line on its own, outside code blocks and HTML comments.
 - Keep spoken content free of secrets, private data, raw logs, code, and long file contents.
 - Do not start normal messages with phrases like "Jarvis here" or similar persona announcements.
 - Keep ordinary text in the user's language; the language rule above applies only to the spoken line.

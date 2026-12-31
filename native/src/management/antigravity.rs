@@ -4,9 +4,10 @@ use super::{
     fs::{Dir, R},
     hooks::cli,
     storage,
+    transaction::Changes,
 };
 use serde_json::{json, Value};
-use std::{io, path::Path};
+use std::path::Path;
 
 const HOME: [&str; 2] = [".gemini", "config"];
 const FILE: &str = "hooks.json";
@@ -78,32 +79,30 @@ pub(super) fn installed(h: &Path, bin: &Path) -> R<bool> {
     let Some((raw, _)) = dir.read(FILE)? else {
         return Ok(false);
     };
-    Ok(serde_json::from_slice::<Value>(&raw).is_ok_and(|v| {
-        EVENTS.into_iter().all(|(event, timeout)| {
-            v[NAME][event]
-                .as_array()
-                .is_some_and(|list| list.contains(&handler(bin, event, timeout)))
-        })
+    let v = storage::object(&raw)?;
+    Ok(EVENTS.into_iter().all(|(event, timeout)| {
+        v[NAME][event]
+            .as_array()
+            .is_some_and(|list| list.contains(&handler(bin, event, timeout)))
     }))
 }
 
-pub(super) fn edit(h: &Path, bin: &Path, add: bool) -> R<usize> {
-    let directory = Dir::home(h)?.walk(&HOME, add)?;
-    if let Some((dir, _)) = &directory {
-        Dir::lock(&dir.0)?;
+pub(super) fn preflight(h: &Path, bin: &Path) -> R<()> {
+    if let Some((dir, _)) = Dir::home(h)?.walk(&HOME, false)? {
+        if let Some((bytes, _)) = dir.read(FILE)? {
+            let mut doc = storage::object(&bytes).map_err(|_| UNREADABLE)?;
+            mutate(&mut doc, bin, true)?;
+        }
     }
-    let enabled = jarvis_line_native::integrations::enabled(&super::load_config()?, "antigravity");
-    if !add && enabled {
-        super::patch_config(&json!({"integration_antigravity_enabled":false}))?;
-    }
-    let count = match &directory {
-        Some((dir, _)) => edit_hooks(dir, bin, add)?,
-        None => 0,
+    Ok(())
+}
+
+pub(super) fn stage(changes: &mut Changes, h: &Path, bin: &Path, add: bool) -> R<usize> {
+    let Some((dir, _)) = Dir::home(h)?.walk(&HOME, add)? else {
+        return Ok(0);
     };
-    if add && !enabled {
-        super::patch_config(&json!({"integration_antigravity_enabled":true}))?;
-    }
-    Ok(count)
+    Dir::lock(&dir.0)?;
+    edit_hooks(changes, &dir, bin, add)
 }
 
 /// App removal disconnects the hooks without rewriting settings that are about to be deleted.
@@ -112,11 +111,14 @@ pub(super) fn remove_for_uninstall(h: &Path, bin: &Path) -> R<usize> {
         return Ok(0);
     };
     Dir::lock(&dir.0)?;
-    edit_hooks(&dir, bin, false).or(Ok(0))
+    let mut changes = Changes::default();
+    let count = edit_hooks(&mut changes, &dir, bin, false).unwrap_or(0);
+    changes.commit()?;
+    Ok(count)
 }
 
-fn edit_hooks(dir: &Dir, bin: &Path, add: bool) -> R<usize> {
-    let original = dir.read(FILE)?.map(|v| v.0);
+fn edit_hooks(changes: &mut Changes, dir: &Dir, bin: &Path, add: bool) -> R<usize> {
+    let (original, before_id) = storage::snapshot(dir, FILE)?;
     let mut doc = match &original {
         Some(b) => storage::object(b).map_err(|_| UNREADABLE)?,
         None if add => json!({}),
@@ -127,16 +129,13 @@ fn edit_hooks(dir: &Dir, bin: &Path, add: bool) -> R<usize> {
     if doc == before {
         return Ok(count);
     }
-    if dir.read(FILE)?.map(|v| v.0) != original {
-        return Err("Antigravity hooks changed; retry.".into());
-    }
-    if let (true, Some(b)) = (add, &original) {
-        match dir.private("hooks.json.jarvis-line.bak", b) {
-            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.to_string()),
-            _ => (),
-        }
-    }
-    dir.replace(FILE, &storage::bytes(&doc))?;
+    changes.hooks(
+        dir,
+        FILE,
+        before_id,
+        &storage::bytes(&doc),
+        original.as_deref().filter(|_| add),
+    )?;
     Ok(count)
 }
 

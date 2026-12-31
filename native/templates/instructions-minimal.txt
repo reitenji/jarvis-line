@@ -7,6 +7,6 @@ Every final assistant response must include exactly one short spoken status line
 
 Rules:
 - Any `Jarvis line` must be written in {language}.
-- Keep the Jarvis line short and safe.
+- Summarize the actual result in one short, visible sentence outside code blocks and HTML comments.
 - Do not include secrets, private data, raw logs, code, or long file contents.
 <!-- jarvis-line:end -->

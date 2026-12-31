@@ -25,17 +25,35 @@ impl Source {
         }
     }
 
-    pub(super) fn project(&self, cfg: &Value) -> Option<String> {
-        let cwd = match self {
+    pub(super) fn cwd(&self) -> Option<&Path> {
+        match self {
             Self::Codex(origin) => origin.cwd(),
             Self::Claude { cwd, .. } => cwd.as_deref(),
-        };
-        integrations::rules::project(cfg, cwd)
+        }
     }
 
-    pub(super) fn resume(&mut self, file: &mut File) -> io::Result<()> {
+    pub(super) fn role(&self, record: &Value) -> Option<&'static str> {
         match self {
-            Self::Codex(origin) => *origin = CodexOrigin::from_file(file)?,
+            Self::Codex(origin) => origin.role(),
+            Self::Claude { .. } => integrations::rules::speakers::role(record),
+        }
+    }
+
+    pub(super) fn summary_hash(&self) -> Option<&str> {
+        match self {
+            Self::Codex(origin) => origin.summary_hash(),
+            Self::Claude { .. } => None,
+        }
+    }
+
+    pub(super) fn resume(&mut self, file: &mut File, checkpoint: Option<&Value>) -> io::Result<()> {
+        match self {
+            Self::Codex(origin) => {
+                *origin = CodexOrigin::from_file(file)?;
+                if let Some(old) = checkpoint {
+                    origin.restore_summary(old);
+                }
+            }
             Self::Claude { cwd, .. } => *cwd = integrations::rules::recent_cwd(file, true)?,
         }
         Ok(())
@@ -112,7 +130,9 @@ impl Source {
             return None;
         }
         match self {
-            Self::Codex(_) => events::action(record, cfg),
+            Self::Codex(origin) => {
+                events::action(record, cfg).filter(|a| events::accepts_output(origin, record, a))
+            }
             Self::Claude { .. } => claude_events::action(record, cfg),
         }
     }
@@ -202,13 +222,17 @@ pub(super) fn hook(bin: &Path, driver: Driver, event: &str, input: impl Read) ->
     let Some(key) = integrations::claude_hook_key(&payload) else {
         return Ok(());
     };
-    let cfg = super::super::load_config().map_err(io::Error::other)?;
+    let mut cfg = super::super::load_config().map_err(io::Error::other)?;
     if !integrations::enabled(&cfg, "claude")
         || (!payload["agent_id"].is_null() && !integrations::subagents(&cfg, "claude"))
     {
         return Ok(());
     }
     let st = Store::open(driver)?;
+    integrations::rules::apply_runtime_cutoff(
+        &mut cfg,
+        integrations::rules::runtime_cutoff(&st.state()?),
+    );
     if let Some(action) = claude_events::hook_action(&payload, event, &cfg) {
         let _lock = st.lock()?;
         let mut state = st.state()?;
@@ -224,6 +248,9 @@ pub(super) fn hook(bin: &Path, driver: Driver, event: &str, input: impl Read) ->
     }
     if matches!(event, "SessionStart" | "Stop") {
         super::launch(&st, bin, false)?;
+    }
+    if event == "SessionStart" {
+        super::session::send(&st, &cfg, "claude", &payload)?;
     }
     Ok(())
 }

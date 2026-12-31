@@ -24,16 +24,15 @@ fn configured(s: &str) -> io::Result<PathBuf> {
         PathBuf::from(s)
     })
 }
-#[cfg(target_os = "linux")]
-fn selected(v: &Voice, cfg: &Value, _: bool) -> io::Result<Vec<PathBuf>> {
+fn native_selection(v: &Voice, cfg: &Value) -> io::Result<Vec<PathBuf>> {
     let mut pair = v.files(&v.path()?.join("models"));
     if v.id == "piper" {
         if let Some(s) = cfg["piper_model_path"].as_str().filter(|s| !s.is_empty()) {
             let p = configured(s)?;
             return Ok(vec![p.clone(), p.with_extension("onnx.json")]);
         }
-        if cfg["piper_managed"] == false {
-            return v.legacy();
+        if cfg["piper_managed"] == false && cfg["tts"] == "piper" {
+            return Err(bad("Select the original Piper model again."));
         }
     } else {
         for (p, key) in pair.iter_mut().zip(["model_path", "voices_path"]) {
@@ -44,8 +43,13 @@ fn selected(v: &Voice, cfg: &Value, _: bool) -> io::Result<Vec<PathBuf>> {
     }
     Ok(pair)
 }
-#[cfg(not(target_os = "linux"))]
 fn selected(v: &Voice, cfg: &Value, select: bool) -> io::Result<Vec<PathBuf>> {
+    if crate::location::Dirs::current()
+        .and_then(|v| v.managed_models())
+        .map_err(bad)?
+    {
+        return native_selection(v, cfg);
+    }
     let managed = v.files(&v.path()?.join("models"));
     let legacy = v.legacy()?;
     if v.id == "piper" {
@@ -98,6 +102,10 @@ fn selected(v: &Voice, cfg: &Value, select: bool) -> io::Result<Vec<PathBuf>> {
 // Only explicitly configured files outside the managed tree opt out of the
 // official pin. Compare directory identity, including on case-insensitive APFS.
 fn check_selection(v: &Voice, cfg: &Value, paths: &[PathBuf]) -> io::Result<bool> {
+    crate::library::playback_check(cfg, v.id).map_err(bad)?;
+    if crate::library::linked_files(cfg, v.id, paths) {
+        return Ok(true);
+    }
     let managed = opt(support(false).and_then(|d| child(&d, "Voices".as_ref())))?
         .map(|d| d.metadata())
         .transpose()?
@@ -181,7 +189,9 @@ pub(crate) fn do_install(id: &str, accepted: bool, force: bool) -> R<()> {
     }
     let cfg = crate::management::load_config()?;
     let mut reuse = selected(v, &cfg, true).map_err(msg)?;
-    if reuse == v.files(&v.path().map_err(msg)?.join("models")) {
+    if !crate::location::Dirs::current()?.managed_models()?
+        && reuse == v.files(&v.path().map_err(msg)?.join("models"))
+    {
         reuse = v.legacy().map_err(msg)?;
     }
     crate::management::prepare_voice_support()?;
@@ -241,6 +251,7 @@ pub fn select_patch(id: &str, cfg: &Value) -> R<Value> {
             {
                 return Err("Command backend requires --command.".into());
             }
+            crate::worker::validate_player(id, cfg)?;
         }
         _ => return Err(format!("Unknown preset: {id}")),
     }

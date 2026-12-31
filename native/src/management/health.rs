@@ -1,7 +1,5 @@
-use super::{
-    fs::{Dir, R},
-    hooks, storage,
-};
+use super::{fs::R, hooks, storage};
+use crate::auxiliary::process_running as live;
 use serde_json::{json, Value};
 use std::{
     ffi::OsString,
@@ -12,10 +10,14 @@ pub(super) const STATE: &str = ".jarvis_line_state.json";
 const QUEUE: &str = "jarvis_line_audio_queue.json";
 const CACHE: &str = "jarvis_line_latest_messages.json";
 pub(super) fn file(h: &Path, n: &str) -> R<Option<Vec<u8>>> {
-    let Some((dir, _)) = Dir::home(h)?.walk(&storage::HOOKS, false)? else {
+    let Some(dir) = crate::location::Dirs::at(h).folder(crate::location::Area::Runtime, false)?
+    else {
         return Ok(None);
     };
-    Ok(dir.read(n)?.map(|v| v.0))
+    match n {
+        STATE | QUEUE | CACHE => dir.dir.read_runtime(n),
+        _ => dir.read(n),
+    }
 }
 pub(super) fn state(h: &Path) -> R<Value> {
     file(h, STATE)?
@@ -34,31 +36,12 @@ pub(super) fn watch(bin: &Path, mode: &str) -> R<()> {
         Err(format!("Watcher {mode} failed"))
     }
 }
-pub(super) fn live(pid: &Value) -> bool {
-    let Some(n) = pid
-        .as_i64()
-        .and_then(|v| i32::try_from(v).ok())
-        .filter(|&p| p > 0)
-    else {
-        return false;
-    };
-    if unsafe { libc::kill(n, 0) } != 0 {
-        return false;
+#[test]
+fn a_protected_process_is_alive_but_an_invalid_pid_is_not() {
+    assert!(live(&json!(1)));
+    for pid in [0_i64, -1, i64::MAX, 2_000_000_001] {
+        assert!(!live(&json!(pid)));
     }
-    #[cfg(target_os = "macos")]
-    if let Some(running) = crate::auxiliary::macos_process_running(n) {
-        return running;
-    }
-    Command::new("/bin/ps")
-        .args(["-o", "stat=", "-p", &n.to_string()])
-        .output()
-        .ok()
-        .is_some_and(|o| {
-            o.status.success()
-                && !String::from_utf8_lossy(&o.stdout)
-                    .trim_start()
-                    .starts_with('Z')
-        })
 }
 pub(super) fn backend(c: &Value) -> &str {
     c["tts"]
@@ -158,10 +141,9 @@ pub(super) struct Inspection {
     pub(super) system: (bool, String),
 }
 pub(super) fn inspect(h: &Path) -> R<Inspection> {
-    let (mut config, source) = storage::read(h, false)?;
-    crate::legacy_voice::apply(h, &mut config);
+    let (config, exists) = super::effective_config(h)?;
     Ok(Inspection {
-        exists: source.is_some(),
+        exists,
         catalog: storage::catalog(h)?,
         kokoro: ready("kokoro", &config),
         piper: ready("piper", &config),
@@ -172,9 +154,18 @@ pub(super) fn inspect(h: &Path) -> R<Inspection> {
 pub(super) fn snapshot(h: &Path, bin: &Path) -> R<Value> {
     snapshot_for(h, bin, &inspect(h)?)
 }
+pub(super) fn session_launch_enabled(cfg: &Value, registered: [&R<bool>; 3]) -> bool {
+    jarvis_line_native::integrations::SOURCES
+        .into_iter()
+        .zip(registered)
+        .any(|(agent, hook)| {
+            matches!(hook, Ok(true)) && jarvis_line_native::integrations::enabled(cfg, agent)
+        })
+}
 pub(super) fn snapshot_for(h: &Path, bin: &Path, view: &Inspection) -> R<Value> {
     let cfg = &view.config;
     let state = state(h)?;
+    let stopped = jarvis_line_native::integrations::rules::stopped(&state);
     let watcher = &state["__watcher__"]["pid"];
     let audio = &state["__audio_worker__"]["pid"];
     let queue = file(h, QUEUE)?;
@@ -190,14 +181,26 @@ pub(super) fn snapshot_for(h: &Path, bin: &Path, view: &Inspection) -> R<Value> 
     let (piper, ref p) = view.piper;
     let (system, ref s) = view.system;
     let warnings = warnings(&view.catalog, cfg);
+    let codex = hooks::installed(h, bin);
+    let claude = super::claude::installed(h, bin);
+    let antigravity = super::antigravity::installed(h, bin);
+    let active = !stopped && live(watcher);
+    let waiting = !stopped
+        && !active
+        && (state["__runtime__"]["stopped"] == false
+            || session_launch_enabled(cfg, [&codex, &claude, &antigravity]));
     let cli = bin.join("jarvis-line");
+    let mut updates = json!({});
+    for source in jarvis_line_native::integrations::SOURCES {
+        updates[source] = jarvis_line_native::integrations::enabled(cfg, source).into();
+    }
     Ok(
-        json!({"resume_update": state["__runtime__"]["resume_update"]["version"] == env!("CARGO_PKG_VERSION"),
-        "config":view.exists,"hooks_json":h.join(".codex/hooks.json").exists(),"codex_hook_installed":hooks::installed(h,bin)?,"antigravity_hook_installed":super::antigravity::installed(h,bin).unwrap_or(false),"claude_hook_installed":super::claude::installed(h,bin).unwrap_or(false),
+        json!({"assistant_updates":updates,"speech_hooks":jarvis_line_native::integrations::speech_hook_status(&state,cfg),"resume_update": crate::watch::resume_pending(&state),
+        "config":view.exists,"hooks_json":h.join(".codex/hooks.json").exists(),"codex_hook_error":codex.is_err(),"codex_hook_installed":codex.unwrap_or(false),"antigravity_hook_error":antigravity.is_err(),"antigravity_hook_installed":antigravity.unwrap_or(false),"claude_hook_error":claude.is_err(),"claude_hook_installed":claude.unwrap_or(false),
         "watcher_script":cli.is_file(),"audio_worker_script":cli.is_file(),"kokoro":{"ok":kokoro,"detail":k},"piper":{"ok":piper,"detail":p},
         "system_tts":{"ok":system,"detail":s},"macos_say":{"ok":system && !cfg!(target_os="linux")},"command_tts":{"ok":truth(&cfg["command"]) && warnings.is_empty()},
-        "watcher":{"ok":live(watcher),"pid":watcher},"audio_worker":{"ok":running||idle,"running":running,"idle_ok":idle,"pid":audio},
-        "queue":queue.is_some(),"queue_jobs":jobs,"latest_cache":h.join(".codex/hooks").join(CACHE).is_file(),"selected_tts":backend(cfg),"warnings":warnings}),
+        "watcher":{"stopped":stopped,"ok":active,"waiting":waiting,"pid":watcher},"audio_worker":{"ok":running||idle,"running":running,"idle_ok":idle,"pid":audio},
+        "queue":queue.is_some(),"queue_jobs":jobs,"latest_cache":crate::location::Dirs::at(h).folder(crate::location::Area::Runtime,false)?.is_some_and(|d|d.path.join(CACHE).is_file()),"selected_tts":backend(cfg),"warnings":warnings}),
     )
 }
 pub(super) fn runtime(h: &Path, bin: &Path, mode: &str, test: bool) -> R<i32> {
@@ -240,7 +243,7 @@ pub(super) fn runtime(h: &Path, bin: &Path, mode: &str, test: bool) -> R<i32> {
         if test {
             child(
                 bin,
-                &["tts", "test", "--text", "Jarvis line setup is ready."],
+                &["tts", "test", "--text", "This is a voice preview."],
                 90,
             )?
         }
@@ -248,8 +251,7 @@ pub(super) fn runtime(h: &Path, bin: &Path, mode: &str, test: bool) -> R<i32> {
     Ok(0)
 }
 pub(super) fn status(h: &Path) -> R<i32> {
-    let (mut c, _) = storage::read(h, false)?;
-    crate::legacy_voice::apply(h, &mut c);
+    let (c, _) = super::effective_config(h)?;
     let s = state(h)?;
     let w = &s["__watcher__"]["pid"];
     let a = &s["__audio_worker__"]["pid"];
@@ -277,7 +279,7 @@ pub(super) fn status(h: &Path) -> R<i32> {
             .unwrap_or(0)
             .to_string(),
     };
-    println!("Jarvis Line status\ntts: {}\nwatcher: {} {}\naudio_worker: {} {}\naudio_worker_rss_mb: {}\naudio_worker_idle_exit_seconds: {}\naudio_worker_max_rss_mb: {}\nqueue_jobs: {jobs}\ncached_sessions: {cache}\nspeak_mode: {}",backend(&c),if live(w){"running"}else{"stopped"},py(w),if live(a){"running"}else{"stopped"},py(a),rss.as_deref().unwrap_or("n/a"),py(c.get("audio_worker_idle_exit_seconds").unwrap_or(&json!(60))),py(c.get("audio_worker_max_rss_mb").unwrap_or(&json!(512))),c["speak_mode"].as_str().unwrap_or("final_only"));
+    println!("Jarvis Line status\ntts: {}\nwatcher: {} {}\naudio_worker: {} {}\naudio_worker_rss_mb: {}\naudio_worker_idle_exit_seconds: {}\naudio_worker_max_rss_mb: {}\nqueue_jobs: {jobs}\ncached_sessions: {cache}\nspeak_mode: {}",backend(&c),if !jarvis_line_native::integrations::rules::stopped(&s) && live(w){"running"}else{"stopped"},py(w),if live(a){"running"}else{"stopped"},py(a),rss.as_deref().unwrap_or("n/a"),py(c.get("audio_worker_idle_exit_seconds").unwrap_or(&json!(60))),py(c.get("audio_worker_max_rss_mb").unwrap_or(&json!(512))),c["speak_mode"].as_str().unwrap_or("final_only"));
     Ok(0)
 }
 pub(super) fn doctor(h: &Path, bin: &Path, as_json: bool, fix: bool) -> R<i32> {
@@ -381,7 +383,9 @@ pub(super) fn doctor(h: &Path, bin: &Path, as_json: bool, fix: bool) -> R<i32> {
         check(
             v[field] == true,
             label,
-            &h.join(".codex/hooks").join(name).to_string_lossy(),
+            &crate::location::active_path(crate::location::Area::Runtime)?
+                .join(name)
+                .to_string_lossy(),
         )
     }
     println!("Selected TTS: {}", py(&v["selected_tts"]));

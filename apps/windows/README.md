@@ -16,28 +16,32 @@ The portable ZIP uses the same per-user settings and voices as the MSI. When a p
 
 ## Hear your first update
 
+In the [development build](../desktop/README.md#first-launch), pick an assistant, language and voice. Use **Test voice** for a local sample. Review the proposed connection, automatic instructions and startup before applying. Approve the hooks in your assistant and start a new chat. If you use the Codex plugin, turn off direct hooks in **Advanced settings**.
+
+For v1.4.0, follow these steps.
+
 1. In **General → Setup Assistant**, choose an installed Windows voice or review the license to download English Piper or Kokoro. Choose your assistant. Select **Start listening after setup**, review your choices and select **Apply setup**.
 2. Check **Integrations**. If you skipped direct registration during setup, choose **Connect** for the assistant you use. Review both Codex commands under `/hooks`, or confirm account-wide access for Claude Code. If you use the [optional Codex plugin](../../docs/CODEX-PLUGIN.md), leave direct Codex hooks off.
-3. Choose **Copy instructions** in the matching section. Paste the block into `AGENTS.md` for Codex or `CLAUDE.md` for Claude Code. Start a new local session.
+3. Choose **View instructions**. For manual setup, choose **Copy instructions** in the matching section. Paste the block into `AGENTS.md` for Codex or `CLAUDE.md` for Claude Code. Start a new local session.
 
 ## Desktop controls
 
 Left-click the Jarvis Line icon beside the clock for the quick panel. Right-click for the Windows shortcut menu. Yellow and red hide Settings in the notification area. Green toggles maximized size. To launch directly in the notification area, run `JarvisLine.exe --tray`. **General → Show in taskbar** controls the taskbar button for the open window.
 
-Use **Speech** for global controls and **Integrations** to set each assistant’s speech mode and **Include subagents** independently. Subagent speech defaults to off. **Voice → Voice options** manages models and fallback playback. **Reliability** shows deliveries, queue recovery actions and storage. [All desktop controls](../desktop/README.md#everyday-controls)
+Under **Speech**, choose an assistant to set its voice, language, speaking style, volume and **Include subagents**. In the development build, **When to speak** has separate switches for progress, final summaries, permission requests and questions in Codex and Claude Code. Use **Playback** for shared controls and **Voice Library** for downloads, local files and engine settings. [All desktop controls](../desktop/README.md#everyday-controls)
 
 ### Stop or pause speech
 
-Use **Ctrl + Alt + J** to stop speaking while the manager is running. Right-click the tray icon to pause or resume. **Speech → Focus** can limit full-screen interruptions to enabled attention alerts. Set the playback device and assistant voices under **Voice**. [Speech and playback settings](../desktop/README.md#speech-and-playback)
+Use **Ctrl + Alt + J** to stop speaking while the manager is running. Right-click the tray icon to pause or resume. **Speech → Playback → Focus** can limit full-screen interruptions to enabled attention alerts. Set the playback device and assistant voices under **Speech**. [Speech and playback settings](../desktop/README.md#speech-and-playback)
 
 ## When nothing speaks
 
-- Try **Test voice**. If it is silent, check **Voice → Output device**. Jarvis skips playback when your chosen device is unavailable. Reconnect it or select **System default** and choose **Apply**.
+- Try **Test voice**. If it is silent, check **Speech → Playback → Output device**. Jarvis skips playback when your chosen device is unavailable. Reconnect it or select **System default** and choose **Apply**.
 - If the test works, check listening status, any active pause and the assistant’s speech mode. Open **Reliability** to see why recent lines were skipped. After changing instructions, start a new local session.
 
 ## Remove Jarvis Line
 
-Disconnect any direct hooks you installed. Stop listening and choose **Quit manager**. For an MSI installation, uninstall Jarvis Line in Windows Settings under **Apps → Installed apps**. For a portable copy, remove its extracted folder. Account settings and downloaded voices live separately. You can remove eligible voice downloads in **Voice → Voice options** before uninstalling. A [separately installed Codex plugin](../../docs/CODEX-PLUGIN.md#support-and-removal) has its own removal command.
+Disconnect any direct hooks you installed. Stop listening and choose **Quit manager**. For an MSI installation, uninstall Jarvis Line in Windows Settings under **Apps → Installed apps**. For a portable copy, remove its extracted folder. Account settings and downloaded voices live separately. You can remove eligible voice downloads in **Speech → Voice Library → Installed → Manage** before uninstalling. A [separately installed Codex plugin](../../docs/CODEX-PLUGIN.md#support-and-removal) has its own removal command.
 
 ## Build
 

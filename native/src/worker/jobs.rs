@@ -35,7 +35,7 @@ pub(super) fn timestamp(v: &Value) -> io::Result<i64> {
         .ok_or_else(|| invalid("invalid job time"))
 }
 
-fn recent_claims(queue: &Value, now: i64) -> impl Iterator<Item = (i64, &str)> {
+pub(crate) fn recent_claims(queue: &Value, now: i64) -> impl Iterator<Item = (i64, &str)> {
     queue["recent_claims"]
         .as_array()
         .into_iter()
@@ -49,6 +49,23 @@ fn recent_claims(queue: &Value, now: i64) -> impl Iterator<Item = (i64, &str)> {
             .then_some((ts, key))
         })
         .take(MAX_CLAIMS)
+}
+
+// Clearing pending audio must not let a late hook replay a completed turn.
+pub(crate) fn cleared(queue: Value, now: i64) -> Value {
+    let mut empty = serde_json::json!({"jobs":[],"updated_ts_ms":now});
+    let claims: Vec<_> = recent_claims(&queue, now).collect();
+    if !claims.is_empty() {
+        empty["recent_claims"] = serde_json::json!(claims);
+    }
+    if let Value::Object(mut fields) = queue {
+        for name in ["watch_handoff", "attention_cancellations"] {
+            if let Some(value) = fields.remove(name) {
+                empty[name] = value;
+            }
+        }
+    }
+    empty
 }
 
 // Commit the short-lived ID receipt and dequeue in the same atomic replacement.
@@ -88,6 +105,10 @@ pub(super) fn claim(path: &Path, temp: &Path, now: i64) -> io::Result<Option<Val
         }
         let session = field(&job, "session_key");
         let id = field(&job, "message_id");
+        // Only a direct voice preview may bypass the queued project check.
+        if session.is_empty() && id.is_empty() {
+            continue;
+        }
         if !id.is_empty() && !seen.insert(identity(&job)) {
             continue;
         }
@@ -224,8 +245,10 @@ pub(super) fn cancelled(queue: &Value, job: &Value, now: i64) -> bool {
     timestamp(&queue["attention_cancellations"][key]).is_ok_and(|ts| ts >= now - STALE_MS)
 }
 
-pub(super) fn policy_for_job(cfg: &Value, job: &Value, now: i64) -> Result<(), &'static str> {
-    jarvis_line_native::integrations::rules::check(cfg, job, now)
+pub(crate) fn policy_for_job(cfg: &Value, job: &Value, now: i64) -> Result<(), &'static str> {
+    use jarvis_line_native::integrations::rules;
+    rules::check_queued_project(cfg, job)?;
+    rules::check(cfg, job, now)
 }
 
 #[test]
@@ -250,4 +273,35 @@ fn reactivation_drops_prior_jobs_only_for_the_affected_sessions() {
             );
         }
     }
+}
+
+#[test]
+fn legacy_jobs_require_proof_when_any_project_rule_applies_but_previews_do_not() {
+    use serde_json::json;
+    let rules = json!({"project_rules":[{"path":"/private-fixture","mode":"off"}]});
+    let preview = json!({"phase":"final","jarvis_line":"Sample","enqueued_ts_ms":100});
+    assert_eq!(policy_for_job(&rules, &preview, 101), Ok(()));
+    let mut queued = preview;
+    queued["session_key"] = "codex:main".into();
+    assert_eq!(policy_for_job(&json!({}), &queued, 101), Ok(()));
+    assert_eq!(
+        policy_for_job(&rules, &queued, 101),
+        Err("project_rules_changed")
+    );
+    queued["project_id"] = "no-longer-configured".into();
+    assert_eq!(
+        policy_for_job(&json!({}), &queued, 101),
+        Err("project_rules_changed")
+    );
+}
+
+#[test]
+fn queued_jobs_cannot_impersonate_a_direct_sample_by_omitting_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.json");
+    let temp = dir.path().join("queue.tmp");
+    let queue =
+        serde_json::json!({"jobs":[{"enqueued_ts_ms":100,"jarvis_line":"Sample","phase":"final"}]});
+    save(&queue, &path, &temp).unwrap();
+    assert!(claim(&path, &temp, 101).unwrap().is_none());
 }

@@ -100,7 +100,7 @@ Pass one short spoken line using CLI arguments or a single JSON object on stdin.
 
 Jarvis Line then applies quiet hours, speech mode, duplicate suppression, final-safe queueing, single-worker playback, fallback TTS, and diagnostics. A valid event returns exit code `0` even when runtime policy intentionally skips playback. Invalid input returns exit code `2` and is not queued.
 
-Attention events also require `attention_enabled = true`. They expire after 30
+Attention events require the matching [request preference](CONFIGURATION.md#attention-alerts). They expire after 30
 seconds, take priority over queued final/commentary speech, and never interrupt
 audio that is already playing. A final event removes older queued work from the
 same session.
@@ -113,16 +113,9 @@ locally and never approves or denies it. Permission requests handled by Codex's
 automatic reviewer stay silent; requests routed to the user retain their spoken
 alert.
 
-A normal Plan-mode question is different: Codex records it as a structured
-`request_user_input` function call rather than a lifecycle hook. The existing
-session watcher recognizes that exact shape, uses only the first bounded
-`header` and `question`, and emits `input_required`. When the matching result is
-observed before playback, the queued alert is cancelled. Entering Plan mode by
-itself is not an attention event.
+The watcher recognizes structured `request_user_input` calls and uses only the first bounded header and question. For `request_user_input_async`, it uses the first title. Both produce `input_required`. A matching answer cancels pending speech. The immediate acceptance of an asynchronous prompt leaves its alert queued until playback or the user’s reply. Entering Plan mode alone produces no alert.
 
-This Plan-mode parser is a fail-soft compatibility adapter over the observed
-session format. If Codex changes the shape, the question alert may be skipped;
-permission hooks and ordinary commentary/final speech continue to work.
+Question detection depends on observed transcript formats. Unknown shapes are skipped without disrupting permission hooks or spoken updates.
 
 ## Automatic Claude Code events
 

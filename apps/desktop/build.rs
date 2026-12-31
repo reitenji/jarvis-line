@@ -31,5 +31,42 @@ fn main() {
     .expect("Embed Windows icon and version");
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn main() {
+    use std::{env, path::PathBuf, process::Command};
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+        return;
+    }
+    let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
+        "aarch64" => "arm64",
+        "x86_64" => "x86_64",
+        _ => panic!("Unsupported macOS architecture"),
+    };
+    println!("cargo:rerun-if-changed=mac/Ducking.m");
+    println!("cargo:rerun-if-changed=mac/DuckingGain.h");
+    let object = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("ducking.o");
+    assert!(
+        Command::new("xcrun")
+            .args([
+                "clang",
+                "-arch",
+                arch,
+                "-mmacosx-version-min=13.0",
+                "-fobjc-arc",
+                "-O2",
+                "-c",
+                "mac/Ducking.m",
+                "-o"
+            ])
+            .arg(&object)
+            .status()
+            .unwrap()
+            .success()
+    );
+    println!("cargo:rustc-link-arg-bin=JarvisLine={}", object.display());
+    println!("cargo:rustc-link-lib=framework=CoreAudio");
+    println!("cargo:rustc-link-lib=framework=Foundation");
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn main() {}

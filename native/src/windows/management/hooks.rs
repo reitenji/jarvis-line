@@ -147,57 +147,64 @@ fn codex(p: &Paths) -> R<PathBuf> {
         .find(|f| f.is_file());
     exe.ok_or("Codex was not found. Install the Codex desktop app or CLI and retry, or turn off hook installation and runtime startup for now.".into())
 }
-fn enable(p: &Paths) -> R<()> {
-    let cfg = io::read(&p.codex().join("config.toml"))?;
-    let legacy = match cfg {
-        Some(b) => toml::from_str::<toml::Value>(
-            std::str::from_utf8(&b).map_err(|_| "Invalid Codex config")?,
-        )
-        .map_err(|_| "Invalid Codex config; left unchanged")?
-        .get("features")
-        .is_some_and(|f| f.get("codex_hooks").is_some()),
-        None => false,
-    };
-    let exe = codex(p)?;
-    for (action, flag) in [("enable", "hooks"), ("disable", "codex_hooks")] {
-        if action == "disable" && !legacy {
-            continue;
-        }
-        let mut c = Command::new(&exe)
-            .creation_flags(0x08000000) // CREATE_NO_WINDOW
-            .env("CODEX_HOME", p.codex())
-            .args(["features", action, flag])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            match c.try_wait().map_err(|e| e.to_string())? {
-                Some(s) if s.success() => break,
-                Some(_) => return Err("Could not enable the Codex hooks feature.".into()),
-                None if Instant::now() >= deadline => {
-                    let _ = c.kill();
-                    let _ = c.wait();
-                    return Err("Codex feature update timed out".into());
-                }
-                None => std::thread::sleep(Duration::from_millis(25)),
+pub(super) fn preflight(p: &Paths, bin: &Path) -> R<()> {
+    let original = io::read(&p.codex().join("hooks.json"))?;
+    let mut hooks = io::obj(original.as_deref().unwrap_or(b"{}"))?;
+    change(&mut hooks, bin, true)?;
+    crate::codex_features::parse(io::read(&p.codex().join("config.toml"))?.as_deref())?;
+    codex(p).map(drop)
+}
+fn run_feature(mut cmd: Command) -> R<()> {
+    let mut c = cmd
+        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match c.try_wait().map_err(|e| e.to_string())? {
+            Some(s) if s.success() => break,
+            Some(_) => return Err("Could not enable the Codex hooks feature.".into()),
+            None if Instant::now() >= deadline => {
+                let _ = c.kill();
+                let _ = c.wait();
+                return Err("Codex feature update timed out".into());
             }
+            None => std::thread::sleep(Duration::from_millis(25)),
         }
     }
     Ok(())
 }
+pub(super) fn commit(p: &Paths, changes: io::Changes, agent: &str, enabled: bool) -> R<()> {
+    if jarvis_line_native::integrations::enabled(&p.effective()?, agent) != enabled {
+        p.save_with(
+            changes,
+            &json!({(format!("integration_{agent}_enabled")):enabled}),
+            None,
+            false,
+        )?;
+    } else {
+        changes.commit()?;
+    }
+    Ok(())
+}
 pub fn edit(p: &Paths, bin: &Path, install: bool) -> R<usize> {
+    p.preflight()?;
+    let mut changes = io::Changes::default();
+    let count = stage(&mut changes, p, bin, install)?;
+    if install || count != 0 {
+        commit(p, changes, "codex", install)?;
+    }
+    Ok(count)
+}
+pub(super) fn stage(changes: &mut io::Changes, p: &Paths, bin: &Path, install: bool) -> R<usize> {
     let dir = p.codex();
-    let Some(_d) = io::guard(&dir, install)? else {
-        return Ok(0);
-    };
     let path = dir.join("hooks.json");
-    if !install && io::read(&path)?.is_none() {
+    if !changes.hook_lock(&dir, &path, install)? {
         return Ok(0);
     }
-    let _l = io::lock(&dir.join(".jarvis-line-hooks.lock"))?;
     let raw = io::read(&path)?;
     let mut v = raw
         .as_deref()
@@ -206,16 +213,22 @@ pub fn edit(p: &Paths, bin: &Path, install: bool) -> R<usize> {
         .unwrap_or_else(|| json!({}));
     let n = change(&mut v, bin, install)?;
     if install {
-        enable(p)?;
+        let config = dir.join("config.toml");
+        let old = io::read(&config)?;
+        if let Some(next) =
+            crate::codex_features::candidate(&codex(p)?, old.as_deref(), run_feature)?
+        {
+            changes.write(&config, old.as_deref(), &next)?;
+        }
         if let Some(b) = &raw {
             let backup = dir.join("hooks.json.jarvis-line.bak");
             if io::read(&backup)?.is_none() {
-                io::publish(&backup, None, b)?
+                changes.write(&backup, None, b)?
             }
         }
     }
     if install || n != 0 {
-        io::publish(&path, raw.as_deref(), &io::bytes(&v))?
+        changes.write(&path, raw.as_deref(), &io::bytes(&v))?;
     }
     Ok(n)
 }

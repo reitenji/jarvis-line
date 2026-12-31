@@ -80,7 +80,7 @@ fn selected(p: &Paths, v: &Voice, cfg: &Value) -> Vec<PathBuf> {
         if let Some(m) = configured(p, &cfg["piper_model_path"]) {
             return vec![m.clone(), m.with_extension("onnx.json")];
         }
-        if cfg["piper_managed"] == false {
+        if cfg["piper_managed"] == false && matches!(p.dirs().switch(), Ok(None)) {
             old
         } else {
             owned
@@ -260,7 +260,7 @@ fn publish_pair(
 ) -> R<()> {
     let id = v.id;
     let parent = p.voices();
-    let _guard = io::guard(&parent, true)?;
+    let _guard = io::guard_below(&parent, true, Some(&p.settings_dir()))?;
     let _lock = io::lock(&parent.join(".install.lock"))?;
     let dest = managed(p, v);
     let prior = if io::guard(&dest, false)?.is_some() {
@@ -273,6 +273,8 @@ fn publish_pair(
     } else {
         None
     };
+    crate::location::space(&parent, v.assets.iter().map(|a| a.bytes).sum())?;
+    let from_legacy = p.dirs().switch()?.is_none();
     let temp = tempfile::tempdir_in(&parent).map_err(|e| e.to_string())?;
     let staged = temp.path();
     let md = staged.join("models");
@@ -283,7 +285,13 @@ fn publish_pair(
         crate::transfer::check().map_err(|e| e.to_string())?;
         let dest = md.join(a.name);
         let mut out = File::create_new(&dest).map_err(|e| e.to_string())?;
-        if let Ok(mut f) = verified(&old, a).or_else(|_| verified(&legacy(p, v).join(a.name), a)) {
+        if let Ok(mut f) = verified(&old, a).or_else(|e| {
+            if from_legacy {
+                verified(&legacy(p, v).join(a.name), a)
+            } else {
+                Err(e)
+            }
+        }) {
             std::io::copy(&mut f, &mut out).map_err(|e| e.to_string())?;
             crate::transfer::progress(a.bytes);
         } else {
@@ -344,7 +352,13 @@ fn active(p: &Paths, v: &Voice, c: &Value) -> bool {
     }
     // Even differently cased, 8.3, or externally configured paths can resolve
     // to the same Windows files. Require an explicit switch before removal.
-    uses(v.id) || crate::library::referenced(c, v.id, &root.join("models").join(v.assets[0].name))
+    uses(v.id)
+        || crate::library::referenced(
+            &p.dirs(),
+            c,
+            v.id,
+            &root.join("models").join(v.assets[0].name),
+        )
 }
 pub fn library_row(p: &Paths, id: &str, cfg: &Value) -> R<Value> {
     let v = voice(id)?;

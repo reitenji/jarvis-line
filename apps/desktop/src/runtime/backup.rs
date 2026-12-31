@@ -18,7 +18,6 @@ const FIELDS: &[&str] = &[
     "quiet_hours",
     "max_queue_size",
     "max_spoken_chars",
-    "speak_without_prefix",
     "maintenance",
     "desktop_theme",
     "game_mode",
@@ -80,6 +79,10 @@ pub(crate) fn import(path: &Path) -> Result<Value> {
     {
         return Err("Unsupported Jarvis Line backup.".into());
     }
+    // Version 1 exports may still include the retired prose fallback.
+    if let Some(settings) = doc["settings"].as_object_mut() {
+        settings.remove("speak_without_prefix");
+    }
     checked(&doc["settings"])?;
     Ok(doc["settings"].take())
 }
@@ -108,6 +111,13 @@ mod tests {
         );
         assert_eq!(staged["command_editor"], "local");
         assert_eq!(staged["maintenance"]["update_check_enabled"], false);
+    }
+    #[test]
+    fn old_backups_cannot_enable_unmarked_speech() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("old.json");
+        std::fs::write(&p, json!({"format":"jarvis-line","version":1,"settings":{"speak_without_prefix":true, "volume_percent":65}}).to_string()).unwrap();
+        assert_eq!(import(&p).unwrap(), json!({"volume_percent":65}));
     }
     #[test]
     fn foreign_backups_commands_and_invalid_or_oversized_edits_are_rejected() {

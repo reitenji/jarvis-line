@@ -24,7 +24,10 @@ mod setup;
 #[path = "windows/management/store.rs"]
 pub(crate) mod store;
 #[path = "windows/management/uninstall_data.rs"]
-mod uninstall_data;
+pub(crate) mod uninstall_data;
+pub(crate) use crate::library::playback_check;
+pub(crate) use crate::location::scratch::Job as AudioJob;
+pub(crate) use crate::location::{logs as log_folder, runtime as runtime_folder};
 #[path = "windows/management/voice_preferences.rs"]
 mod voice_preferences;
 use serde_json::Value;

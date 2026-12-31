@@ -1,3 +1,6 @@
+mod boost;
+#[cfg(target_os = "macos")]
+pub use boost::system_wav;
 mod phonemes;
 mod runtime;
 #[cfg(test)]
@@ -52,6 +55,12 @@ impl WarmVoice {
         self.enabled()
     }
 }
+pub fn valid_espeak_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag.len() <= 64
+        && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 pub fn release_session() {
     if let Ok(mut slot) = MODEL.lock() {
         *slot = None;
@@ -141,12 +150,10 @@ pub fn managed_voices_root(home: &Path) -> std::result::Result<PathBuf, String> 
     if !home.is_absolute() {
         return Err("absolute home directory required".into());
     }
-    #[cfg(target_os = "linux")]
-    let dir = crate::linux_paths::data_dir(home).join("Voices");
+    #[cfg(unix)]
+    let dir = crate::paths::Layout::for_home(home).voices();
     #[cfg(windows)]
-    let dir = windows_known_folder(true)?.join("Jarvis Line/Voices");
-    #[cfg(not(any(target_os = "linux", windows)))]
-    let dir = home.join("Library/Application Support/Jarvis Line/Voices");
+    let dir = crate::paths::Layout::current()?.voices();
     Ok(dir)
 }
 
@@ -318,6 +325,7 @@ fn with_session<T>(
 fn styles(path: &Path, mix: &str) -> Result<Array3<f32>> {
     let mut archive = zip::ZipArchive::new(File::open(path)?)?;
     let mut mixed = Array3::<f32>::zeros((510, 1, 256));
+    let mut bytes = Vec::new();
     let mut total = 0.0;
     for part in mix.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         let (name, weight) = part.split_once(':').unwrap_or((part, "1"));
@@ -326,17 +334,18 @@ fn styles(path: &Path, mix: &str) -> Result<Array3<f32>> {
             return Err("invalid Kokoro voice weight".into());
         }
         let filename = format!("{}.npy", name.trim());
-        let entry = archive
+        let mut entry = archive
             .by_name(&filename)
             .map_err(|_| format!("Kokoro voice not found: {name}"))?;
         if !(510 * 256 * 4..=510 * 256 * 4 + 4096).contains(&entry.size()) {
             return Err("unexpected Kokoro voice size".into());
         }
         // Parse a view of the bounded member, not an allocation sized from an untrusted NPY shape.
-        let mut bytes = Vec::with_capacity(entry.size() as usize);
-        let limit = entry.size();
-        entry.take(limit + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 != limit
+        // Reuse one bounded member buffer across all voices in the blend.
+        // Read through EOF so the decoder still checks the member checksum.
+        bytes.resize(entry.size() as usize, 0);
+        entry.read_exact(&mut bytes)?;
+        if entry.read(&mut [0])? != 0
             || !bytes.starts_with(b"\x93NUMPY\x01\x00")
             || u16::from_le_bytes([bytes[8], bytes[9]]) > 4096
         {
@@ -367,7 +376,7 @@ fn add_style(mixed: &mut Array3<f32>, style: ArrayView3<'_, f32>, weight: f32) -
     Ok(())
 }
 
-fn chunks(ipa: &str) -> Vec<String> {
+fn chunks(ipa: &str) -> Vec<&str> {
     let mut result = Vec::new();
     let mut rest = ipa.trim();
     while !rest.is_empty() {
@@ -377,7 +386,7 @@ fn chunks(ipa: &str) -> Vec<String> {
         } else {
             limit
         };
-        result.push(rest[..end].to_owned());
+        result.push(&rest[..end]);
         rest = rest[end..].trim_start();
     }
     result
@@ -420,15 +429,11 @@ fn kokoro(
     home: &Path,
     volume: f32,
 ) -> Result<(u32, Vec<i16>)> {
-    let legacy = if cfg!(target_os = "macos") {
-        home.join(".jarvis-line/tts/kokoro-models")
-    } else {
-        managed_voices_root(home)?.join("Kokoro/models")
-    };
+    let managed = managed_voices_root(home)?.join("Kokoro/models");
     let model =
-        configured(home, &cfg["model_path"])?.unwrap_or_else(|| legacy.join("kokoro-v1.0.onnx"));
+        configured(home, &cfg["model_path"])?.unwrap_or_else(|| managed.join("kokoro-v1.0.onnx"));
     let bank =
-        configured(home, &cfg["voices_path"])?.unwrap_or_else(|| legacy.join("voices-v1.0.bin"));
+        configured(home, &cfg["voices_path"])?.unwrap_or_else(|| managed.join("voices-v1.0.bin"));
     let _guard = lock_managed(home, "Kokoro", &[&model, &bank])?;
     let vocab: std::collections::HashMap<char, i64> = serde_json::from_str(VOCAB)?;
     let speed = number(cfg, "speed", 1.08, 0.5, 2.)?;
@@ -479,12 +484,10 @@ fn piper(
 ) -> Result<(u32, Vec<i16>)> {
     let model = match configured(home, &cfg["piper_model_path"])? {
         Some(path) => path,
-        None if cfg["piper_managed"] == true
-            || (!cfg!(target_os = "macos") && cfg["piper_managed"] != false) =>
-        {
-            managed_voices_root(home)?.join("Piper/models").join(PIPER)
+        None if cfg["piper_managed"] == false => {
+            return Err("Select the original Piper model again.".into())
         }
-        None => home.join(".jarvis-line/tts/piper-models").join(PIPER),
+        None => managed_voices_root(home)?.join("Piper/models").join(PIPER),
     };
     let _guard = lock_managed(home, "Piper", &[&model])?;
     let meta: Value = serde_json::from_reader(File::open(model.with_extension("onnx.json"))?)?;
@@ -594,14 +597,22 @@ fn synthesize_in(root: &Path, cfg: &Value, text: &str, cold_output: bool) -> Res
     let home = windows_known_folder(false)?;
     #[cfg(not(windows))]
     let home = std::env::home_dir().ok_or("home directory unavailable")?;
-    let (rate, pcm) = match cfg["tts"].as_str() {
-        Some("kokoro") => kokoro(root, cfg, text, &home, volume)?,
-        Some("piper") => piper(root, cfg, text, &home, volume)?,
+    // Only assistant jobs and their previews carry a boost choice.
+    // Preserve the original volume path for manual speech and exports.
+    let render_volume = if crate::speech_profiles::valid_boost(&cfg["voice_boost"]) {
+        1.
+    } else {
+        volume
+    };
+    let (rate, mut pcm) = match cfg["tts"].as_str() {
+        Some("kokoro") => kokoro(root, cfg, text, &home, render_volume)?,
+        Some("piper") => piper(root, cfg, text, &home, render_volume)?,
         _ => return Err("native neural synthesis requires tts=piper or kokoro".into()),
     };
     if pcm.is_empty() {
         return Err("model returned no speech".into());
     }
+    boost::apply(&mut pcm, rate, volume, &cfg["voice_boost"]);
     encode_pcm(rate, &pcm, cold_output)
 }
 

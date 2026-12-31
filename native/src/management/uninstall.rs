@@ -1,7 +1,4 @@
-use super::{
-    fs::{Dir, R},
-    health, hooks, storage,
-};
+use super::{fs::R, health, hooks, storage};
 use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
@@ -130,9 +127,12 @@ fn ours(h: &Path, bin: &Path, key: &str, record: &Value) -> R<bool> {
     Ok(true)
 }
 fn retire(h: &Path, bin: &Path) -> R<()> {
-    let Some((dir, _)) = Dir::home(h)?.walk(&storage::HOOKS, false)? else {
+    let Some(folder) =
+        crate::location::Dirs::at(h).folder(crate::location::Area::Runtime, false)?
+    else {
         return Ok(());
     };
+    let dir = folder.dir;
     if dir.read(health::STATE)?.is_none() {
         return Ok(());
     }
@@ -175,6 +175,10 @@ pub(super) fn run(h: &Path, bin: &Path, flags: &[&str]) -> i32 {
         if !flags.contains(&"--yes") {
             return Err("Confirmation required: pass --yes.".into());
         }
+        let keep = !flags.contains(&"--remove-voices");
+        if !keep && flags.contains(&"--keep-voices") {
+            return Err("Choose one download retention option.".into());
+        }
         bundle(bin)?;
         storage::read(h, false)?;
         let count = super::claude::remove_for_uninstall(h, bin)?
@@ -182,15 +186,10 @@ pub(super) fn run(h: &Path, bin: &Path, flags: &[&str]) -> i32 {
             + hooks::edit(h, bin, false)?;
         done.push(format!("Disconnected {count} app hooks."));
         retire(h, bin)?;
-        let keep = flags.contains(&"--keep-voices");
         if !keep {
             done.extend(crate::voice_setup::remove_for_app()?);
         }
-        done.extend(
-            storage::cleanup(h, keep)?
-                .into_iter()
-                .map(|n| format!("Removed {n}.")),
-        );
+        done.push("Settings, backups and personal voices kept.".into());
         Ok(())
     })();
     let ok = r.is_ok();

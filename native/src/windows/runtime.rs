@@ -10,16 +10,18 @@ mod events;
 #[path = "runtime/integration.rs"]
 mod integration;
 #[path = "../worker/jobs.rs"]
-mod jobs;
+pub(crate) mod jobs;
 #[cfg(windows)]
 #[path = "runtime/resident.rs"]
 mod resident;
 #[path = "../watch/retention.rs"]
 mod retention;
+#[path = "../watch/session.rs"]
+mod session;
 #[path = "../watch/update.rs"]
 mod update;
 use integration::Source;
-use integrations::rules;
+use integrations::rules::{self, stopped};
 use jarvis_line_native::integrations;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -106,6 +108,8 @@ fn regular(path: &Path, open: &mut OpenOptions, lock: bool) -> io::Result<File> 
     if !m.is_file() || reparse(&m) {
         return Err(invalid("not a regular runtime file"));
     }
+    #[cfg(windows)]
+    crate::managed_io::regular(&f).map_err(io::Error::other)?;
     Ok(f)
 }
 fn lock(path: &Path, timeout: Duration) -> io::Result<File> {
@@ -118,6 +122,8 @@ fn lock(path: &Path, timeout: Duration) -> io::Result<File> {
     loop {
         match f.try_lock() {
             Ok(()) => {
+                #[cfg(windows)]
+                crate::managed_io::regular(&f).map_err(io::Error::other)?;
                 if f.metadata()?.len() == 0 {
                     f.set_len(1)?
                 }
@@ -153,7 +159,7 @@ fn read_json(path: &Path) -> io::Result<Option<Value>> {
     Ok(Some(v))
 }
 fn save(v: &Value, path: &Path, _: &Path) -> io::Result<()> {
-    let mut f = tempfile::NamedTempFile::new_in(path.parent().ok_or_else(store::invalid)?)?;
+    let mut f = crate::runtime_log::temporary(path.parent().ok_or_else(store::invalid)?)?;
     {
         let mut writer = io::BufWriter::new(&mut f);
         serde_json::to_writer(&mut writer, v)?;
@@ -176,6 +182,38 @@ fn save(v: &Value, path: &Path, _: &Path) -> io::Result<()> {
     f.persist(path).map(|_| ()).map_err(|e| e.error)
 }
 type Driver = fn(&Path, &str) -> Command;
+#[cfg(all(test, windows))]
+#[test]
+fn linked_runtime_state_is_refused_without_reading_sentinel() {
+    let dir = tempfile::tempdir().unwrap();
+    let sentinel = dir.path().join("foreign-state.json");
+    let state = dir.path().join(STATE);
+    let bytes = br#"{"private_fixture":"must_not_be_read"}"#;
+    fs::write(&sentinel, bytes).unwrap();
+    fs::hard_link(&sentinel, &state).unwrap();
+    assert!(read_json(&state).is_err());
+    assert_eq!(fs::read(&sentinel).unwrap(), bytes);
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn linked_runtime_locks_are_refused_before_initializing_sentinel() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in [
+        ".jarvis_line.lock",
+        ".jarvis_line_watcher.owner",
+        ".jarvis_line_worker.owner",
+    ] {
+        let sentinel = dir.path().join(format!("foreign{name}"));
+        let link = dir.path().join(name);
+        // An empty file would otherwise be mutated by lock initialization.
+        fs::write(&sentinel, b"").unwrap();
+        fs::hard_link(&sentinel, &link).unwrap();
+        assert!(lock(&link, Duration::ZERO).is_err(), "{name}");
+        assert_eq!(fs::read(&sentinel).unwrap(), b"", "{name}");
+    }
+}
+
 #[cfg(all(test, windows))]
 #[test]
 fn transient_state_reader_does_not_retire_the_watcher() {
@@ -216,18 +254,7 @@ impl Store {
         if !home.is_absolute() {
             return Err(invalid("absolute profile required"));
         }
-        let codex = home.join(".codex");
-        let hooks = codex.join("hooks");
-        for dir in [&codex, &hooks] {
-            match fs::create_dir(dir) {
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => (),
-                r => r?,
-            }
-            let m = dir.symlink_metadata()?;
-            if !m.is_dir() || reparse(&m) {
-                return Err(invalid("unsafe runtime directory"));
-            }
-        }
+        let hooks = super::runtime_folder()?;
         Ok(Self {
             home,
             hooks,
@@ -289,19 +316,16 @@ impl Store {
         )
     }
     fn log(&self, event: &str, key: &str) {
+        let Ok(logs) = super::log_folder(&self.hooks) else {
+            return;
+        };
         let _ = append_log(
-            &self.hooks.join("jarvis_line_watcher.log"),
+            &logs.join("jarvis_line_watcher.log"),
             &format!("{} {event} {}\n", now(), digest(&[key], 12)),
         );
     }
 }
-fn append_log(path: &Path, line: &str) -> io::Result<()> {
-    let mut f = regular(path, OpenOptions::new().create(true).append(true), false)?;
-    if f.metadata()?.len() > 512 * 1024 {
-        f.set_len(0)?
-    }
-    f.write_all(line.as_bytes())
-}
+use crate::runtime_log::append as append_log;
 fn trace_event(hooks: &Path, event: &str, job: Option<&Value>, mut meta: Value) {
     if let Ok(_l) = lock(
         &hooks.join(".jarvis_line_trace.lock"),
@@ -312,19 +336,16 @@ fn trace_event(hooks: &Path, event: &str, job: Option<&Value>, mut meta: Value) 
         if let Some(j) = job {
             rules::trace_identity(&mut meta, j);
         }
-        let _ = append_log(&hooks.join("jarvis_line_trace.jsonl"), &format!("{meta}\n"));
+        let Ok(logs) = super::log_folder(hooks) else {
+            return;
+        };
+        let _ = append_log(&logs.join("jarvis_line_trace.jsonl"), &format!("{meta}\n"));
     }
 }
 pub fn with_runtime_lock<T>(f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     let s = Store::open(launcher)?;
     let _lock = s.lock()?;
     f()
-}
-fn stopped(s: &Value) -> bool {
-    !matches!(
-        s["__runtime__"]["stopped"],
-        Value::Null | Value::Bool(false)
-    )
 }
 fn owned(s: &Value, k: &str, id: &str) -> bool {
     s[k]["pid"] == std::process::id() && s[k]["instance"] == id
@@ -399,8 +420,19 @@ pub fn idle_data_lock(hooks: &Path) -> io::Result<Vec<File>> {
     }
     Ok(held)
 }
-pub fn status() -> io::Result<Value> {
-    let st = Store::open(launcher)?;
+/// Inspect the already-selected account and runtime directory. Re-resolving
+/// known folders here could inspect a different account or storage route.
+#[cfg(windows)]
+pub(super) fn status(home: &Path, hooks: &Path) -> io::Result<Value> {
+    crate::managed_io::validate(home).map_err(io::Error::other)?;
+    let _directory = crate::managed_io::guard(hooks, false)
+        .map_err(io::Error::other)?
+        .ok_or(ErrorKind::NotFound)?;
+    let st = Store {
+        home: home.to_path_buf(),
+        hooks: hooks.to_path_buf(),
+        driver: launcher,
+    };
     let _l = st.lock()?;
     let mut s = st.state()?;
     for k in [WATCH, AUDIO] {
@@ -524,6 +556,7 @@ fn launch_checked(
     explicit: bool,
     restore: Option<&[&str]>,
 ) -> io::Result<()> {
+    st.config()?;
     let _l = st.lock()?;
     let mut s = st.state()?;
     if let Some(args) = restore {
@@ -538,7 +571,7 @@ fn launch_checked(
         if reserved(st, &s, WATCH)? || reserved(st, &s, AUDIO)? {
             return Err(io::Error::other("previous runtime is retiring"));
         }
-        update::enable(&mut s);
+        update::enable(&mut s, now());
         st.save(STATE, &s)?;
     }
     spawn(st, &mut s, bin, WATCH)
@@ -715,7 +748,13 @@ fn timestamp_cutoff_preserves_rfc3339_precision() {
     assert!(!check("2026-01-01T00:00Z", 0));
 }
 
-type ObservedAction = (u64, events::Action, Option<String>);
+type ObservedAction = (
+    u64,
+    events::Action,
+    Option<PathBuf>,
+    Option<&'static str>,
+    Option<String>,
+);
 struct Session {
     file: File,
     key: String,
@@ -740,10 +779,10 @@ impl Session {
         let mark = digest(&[&p.to_string_lossy()], 32);
         let old = &s["__watch_offsets__"][&mark];
         let end = file.metadata()?.len();
-        let (offset, discard) = if old["dev"] == ids.0
+        let resume = old["dev"] == ids.0
             && old["ino"] == ids.1
-            && old["offset"].as_u64().is_some_and(|x| x <= end)
-        {
+            && old["offset"].as_u64().is_some_and(|x| x <= end);
+        let (offset, discard) = if resume {
             (old["offset"].as_u64().unwrap(), old["discard"] == true)
         } else if existing {
             (0, false)
@@ -761,7 +800,7 @@ impl Session {
             }
         };
         file.seek(SeekFrom::Start(offset))?;
-        source.resume(&mut file)?;
+        source.resume(&mut file, resume.then_some(old))?;
         Ok(Self {
             file,
             key,
@@ -775,10 +814,19 @@ impl Session {
         })
     }
     fn checkpoint(&self, s: &mut Value) {
-        self.checkpoint_at(s, self.offset - self.pending.len() as u64, self.discard);
+        self.checkpoint_at(
+            s,
+            self.offset - self.pending.len() as u64,
+            self.discard,
+            self.source.summary_hash(),
+        );
     }
-    fn checkpoint_at(&self, s: &mut Value, offset: u64, discard: bool) {
-        s["__watch_offsets__"][&self.mark] = json!({"dev":self.ids.0,"ino":self.ids.1,"offset":offset,"discard":discard,"updated_ts_ms":now()});
+    fn checkpoint_at(&self, s: &mut Value, offset: u64, discard: bool, summary: Option<&str>) {
+        let checkpoint = &mut s["__watch_offsets__"][&self.mark];
+        *checkpoint = json!({"dev":self.ids.0,"ino":self.ids.1,"offset":offset,"discard":discard,"updated_ts_ms":now()});
+        if let Some(hash) = summary {
+            checkpoint["summary_hash"] = hash.into();
+        }
     }
     fn poll(&mut self, cfg: &Value) -> io::Result<Option<Vec<ObservedAction>>> {
         let mut chunk = [0u8; 16384];
@@ -801,7 +849,13 @@ impl Session {
                     if let Ok(v) = serde_json::from_slice::<Value>(&self.pending) {
                         let backfill = self.offset - (self.pending.len() as u64) < self.initial_end;
                         if let Some(a) = self.source.action(&v, cfg, backfill) {
-                            actions.push((self.offset, a, self.source.project(cfg)))
+                            actions.push((
+                                self.offset,
+                                a,
+                                self.source.cwd().map(Path::to_owned),
+                                self.source.role(&v),
+                                self.source.summary_hash().map(str::to_owned),
+                            ))
                         }
                     }
                 }
@@ -819,12 +873,14 @@ fn supervise(
     file: Option<&Path>,
     existing: bool,
 ) -> io::Result<()> {
+    let cutoff;
     {
         let _lock = st.lock()?;
         let mut state = st.state()?;
         if !active(&state, WATCH, id) {
             return Ok(());
         }
+        cutoff = rules::runtime_cutoff(&state);
         st.scrub_legacy()?;
         events::recover_handoff(st, &mut state)?;
     }
@@ -896,7 +952,7 @@ fn supervise(
                 continue;
             }
             let observed_ms = now();
-            let cfg = st.config()?;
+            let cfg = update::listening_config(st, cutoff)?;
             let Some(actions) = h.poll(&cfg)? else {
                 continue;
             };
@@ -906,16 +962,19 @@ fn supervise(
             if !active(&s, WATCH, id) {
                 return Ok(());
             }
-            for (offset, a, project) in actions {
+            for (offset, a, cwd, role, summary) in actions {
+                let project = rules::project(&cfg, cwd.as_deref());
                 if let events::Action::Cancel(t) = &a {
                     if s["__watch_inputs__"][digest(&[&h.key, "input_required", t], 24)].is_null() {
                         continue;
                     }
                 }
                 // Admission publishes the job and its recovery receipt together before saving this offset.
-                h.checkpoint_at(&mut s, offset, false);
+                h.checkpoint_at(&mut s, offset, false, summary.as_deref());
                 let origin =
-                    events::Origin::record(&h.mark, h.source.is_child(), project, observed_ms);
+                    events::Origin::record(&h.mark, h.source.is_child(), project, observed_ms)
+                        .in_folder(cwd.as_deref())
+                        .with_role(role);
                 events::finish(st, bin, &mut s, &h.key, a, &cfg, origin)?;
             }
             h.checkpoint(&mut s);
@@ -945,15 +1004,15 @@ fn guard(
     id: Option<&str>,
     j: &Value,
     preview_after_stop: Option<i64>,
-) -> io::Result<Value> {
-    let cfg = st.config()?;
-    jobs::policy_for_job(&cfg, j, now()).map_err(io::Error::other)?;
+) -> io::Result<(Value, Value)> {
+    let mut cfg = st.config()?;
     let _l = st.lock()?;
     let s = st.state()?;
     if stop_blocks_playback(&s, preview_after_stop) || id.is_some_and(|id| !active(&s, AUDIO, id)) {
         return Err(io::Error::other("retired"));
     }
     if id.is_some() {
+        rules::apply_runtime_cutoff(&mut cfg, rules::runtime_cutoff(&s));
         if rules::repeated(&s, &cfg, j, now()) {
             return Err(io::Error::other("repeat"));
         }
@@ -967,7 +1026,9 @@ fn guard(
             return Err(io::Error::other("cancelled"));
         }
     }
-    Ok(cfg)
+    drop(_l);
+    jobs::policy_for_job(&cfg, j, now()).map_err(io::Error::other)?;
+    Ok((cfg, s))
 }
 fn play(st: &Store, id: Option<&str>, j: &Value, preview: Option<&Value>) -> io::Result<()> {
     // A manually requested sample can play after Stop. A subsequent Stop
@@ -982,23 +1043,55 @@ fn play(st: &Store, id: Option<&str>, j: &Value, preview: Option<&Value>) -> io:
         None
     };
     let check = || guard(st, id, j, preview_after_stop);
-    let g = || check().map(drop);
+    let tone = preview.and_then(|_| j["preview_chime"].as_str());
+    let g = || {
+        let (live, _) = check()?;
+        if let Some(reviewed) = preview.filter(|_| tone.is_some()) {
+            if live["output_device"] != reviewed["output_device"]
+                || live["final_chime_volume"] != reviewed["final_chime_volume"]
+            {
+                return Err(io::Error::other("preview_output_changed"));
+            }
+        }
+        Ok(())
+    };
     let path = st.hooks.join(".jarvis_line_audio.lock");
     let _audio = loop {
         g()?;
         match lock(&path, Duration::from_millis(100)) {
-            Err(e) if e.kind() == ErrorKind::WouldBlock => continue,
+            Err(e) if e.kind() == ErrorKind::WouldBlock && tone.is_none() => continue,
             r => break r?,
         }
     };
-    let mut cfg = check()?;
+    if let (Some(tone), Some(cfg)) = (tone, preview) {
+        g()?;
+        return audio::chime(cfg, tone, &g);
+    }
+    let (mut cfg, state) = check()?;
     rules::apply_output(&mut cfg, j);
     let cfg = preview.unwrap_or(&cfg);
     let text = jobs::field(j, "jarvis_line");
     if text.trim().is_empty() || text.len() > 16384 || text.contains('\0') {
         return Err(invalid("invalid speech text"));
     }
-    let _speaking = rules::Speaking::start(&st.hooks);
+    let alert = rules::notification(cfg, j);
+    let voice = preview.is_some() || alert.voice;
+    if voice {
+        super::playback_check(cfg, cfg["tts"].as_str().unwrap_or("system"))
+            .map_err(|_| invalid("model_unavailable"))?;
+    }
+    let live_guard = || {
+        let (current, _) = check()?;
+        if id.is_some() && rules::notification(&current, j) != alert {
+            return Err(invalid("expired"));
+        }
+        Ok(())
+    };
+    let _speaking = if id.is_some() && preview.is_none() {
+        rules::Speaking::for_job(&st.hooks, j)
+    } else {
+        rules::Speaking::start(&st.hooks)
+    };
     if id.is_some() {
         let mut meta = rules::details(cfg, j, "allowed");
         meta["queue_delay_ms"] = now()
@@ -1006,19 +1099,21 @@ fn play(st: &Store, id: Option<&str>, j: &Value, preview: Option<&Value>) -> io:
             .max(0)
             .into();
         trace_event(&st.hooks, "speaking", Some(j), meta);
-        if jobs::priority(jobs::field(j, "phase")) == 1 && cfg["final_chime_enabled"] != false {
-            let _ = audio::chime(cfg, &|| {
-                if check()?["final_chime_enabled"] == false {
-                    Err(io::Error::other("chime disabled"))
-                } else {
-                    Ok(())
+        if let Some(tone) = alert.tone {
+            if let Err(err) = audio::chime(cfg, tone, &live_guard) {
+                if !voice {
+                    return Err(err);
                 }
-            });
+                trace_event(&st.hooks, "chime_failed", Some(j), json!({}));
+            }
         }
     }
-    g()?;
-    audio::speak(cfg, text, &g)?;
-    if let Some(id) = id.filter(|_| cfg["repeat_window_seconds"].as_i64().unwrap_or(0) > 0) {
+    if voice {
+        live_guard()?;
+        let text = rules::spoken_update(&state, cfg, j);
+        audio::speak(cfg, &text, &live_guard)?;
+    }
+    if let Some(id) = id {
         // A history write failure cannot retroactively fail an audible line.
         let _ = (|| -> io::Result<()> {
             let _lock = st.lock()?;
@@ -1032,14 +1127,18 @@ fn play(st: &Store, id: Option<&str>, j: &Value, preview: Option<&Value>) -> io:
     Ok(())
 }
 pub fn test_speech(cfg: &Value, text: &str) -> Result<(), String> {
+    preview_job(cfg, serde_json::json!({"jarvis_line":text}))
+}
+
+pub fn test_chime(cfg: &Value, tone: &str) -> Result<(), String> {
+    preview_job(cfg, serde_json::json!({"preview_chime":tone}))
+}
+
+fn preview_job(cfg: &Value, mut job: Value) -> Result<(), String> {
+    job["phase"] = "final".into();
+    job["enqueued_ts_ms"] = now().into();
     let st = Store::open(launcher).map_err(|e| e.to_string())?;
-    play(
-        &st,
-        None,
-        &json!({"phase":"final","jarvis_line":text,"enqueued_ts_ms":now()}),
-        Some(cfg),
-    )
-    .map_err(|e| e.to_string())
+    play(&st, None, &job, Some(cfg)).map_err(|e| e.to_string())
 }
 fn drain(st: &Store, id: &str) -> io::Result<Exit> {
     let mut startup = true;
@@ -1103,6 +1202,18 @@ fn drain(st: &Store, id: &str) -> io::Result<Exit> {
             let res = play(st, Some(id), &j, None);
             resident = warm.after_job();
             let error = res.err().map(|e| e.to_string());
+            if let Some(reason) = error.as_deref().filter(|_| j["assistant_update"] == true) {
+                let _ = (|| -> io::Result<()> {
+                    let _lock = st.lock()?;
+                    let mut state = st.state()?;
+                    if active(&state, AUDIO, id)
+                        && rules::failed_delivery(&mut state, &j, reason, now())
+                    {
+                        st.save(STATE, &state)?;
+                    }
+                    Ok(())
+                })();
+            }
             let (name, meta) = match error.as_deref() {
                 None => ("completed", json!({})),
                 Some("cancelled") => ("cancelled", json!({"reason":"cancelled"})),
@@ -1123,7 +1234,13 @@ fn drain(st: &Store, id: &str) -> io::Result<Exit> {
             return Ok(Exit::Done);
         } else if let Some(cfg) = preheat {
             startup = false;
-            resident = jarvis_line_native::voices::warm(&cfg);
+            resident =
+                if super::playback_check(&cfg, cfg["tts"].as_str().unwrap_or("system")).is_ok() {
+                    jarvis_line_native::voices::warm(&cfg)
+                } else {
+                    jarvis_line_native::voices::release_session();
+                    false
+                };
             next = Instant::now();
         } else {
             startup = false;
@@ -1208,16 +1325,24 @@ pub(super) fn dispatch(args: &[OsString], bin: &Path, driver: Driver) -> Option<
         match mode {
             "start" | "restart" => {
                 if mode == "restart" {
-                    stop(&st, None)?
+                    stop(&st, Some(env!("CARGO_PKG_VERSION")))?
                 }
                 launch(&st, bin, true)?;
                 if a.last() == Some(&"--test") {
-                    test_speech(&st.config()?, "Jarvis Line setup is ready.")
+                    test_speech(&st.config()?, "This is a voice preview.")
                         .map_err(io::Error::other)?
                 }
                 Ok(())
             }
-            "launch" => launch(&st, bin, false),
+            "launch" => {
+                launch(&st, bin, false)?;
+                if a == ["session-start"] || plugin_event == Some("SessionStart") {
+                    if let Ok(cfg) = st.config() {
+                        session::send(&st, &cfg, "codex", &session::input())?;
+                    }
+                }
+                Ok(())
+            }
             "stop" => stop(&st, None),
             "pause-update" => stop(&st, Some(a[2])),
             "restore-update" => launch_checked(&st, bin, true, Some(&a[2..])),
@@ -1237,8 +1362,7 @@ pub(super) fn dispatch(args: &[OsString], bin: &Path, driver: Driver) -> Option<
                 let _lock = st.lock()?;
                 let mut q = st.load(QUEUE)?;
                 if mode == "queue-clear" {
-                    q["jobs"] = json!([]);
-                    q["updated_ts_ms"] = now().into();
+                    q = jobs::cleared(q, now());
                     st.save(QUEUE, &q)?;
                     println!("Cleared Jarvis Line queue.")
                 } else {
@@ -1295,4 +1419,24 @@ pub(super) fn dispatch(args: &[OsString], bin: &Path, driver: Driver) -> Option<
             })
         }
     })
+}
+
+#[test]
+fn runtime_rotation_bounds_metadata_and_refuses_linked_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("jarvis_line_watcher.log");
+    let trace = tmp.path().join("jarvis_line_trace.jsonl");
+    let previous = tmp.path().join("jarvis_line_watcher.log.1");
+    fs::write(&log, b"old\n".repeat(512 * 1024)).unwrap();
+    append_log(&log, "next\n").unwrap();
+    assert_eq!(fs::metadata(&previous).unwrap().len(), 2 * 1024 * 1024);
+    assert_eq!(fs::read(&log).unwrap(), b"next\n");
+    fs::write(&trace, b"old\n".repeat(64 * 1024)).unwrap();
+    append_log(&trace, "new\n").unwrap();
+    let lines = fs::read(&trace).unwrap();
+    assert!(lines.starts_with(b"old\n") && lines.ends_with(b"new\n"));
+    assert!(lines.len() <= 128 * 1024 + 4);
+    fs::hard_link(&trace, tmp.path().join("another")).unwrap();
+    assert!(append_log(&trace, "must not write\n").is_err());
+    assert_eq!(fs::read(&trace).unwrap(), lines);
 }

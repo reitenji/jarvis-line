@@ -96,7 +96,7 @@ pub(super) fn hook(store: &Store, bin: &Path, event: &str) -> io::Result<()> {
         // A project may enable progress when the assistant inherits a final-only default.
         // Leave the final decision to the common admission rules in events::finish.
         "PostInvocation" => {
-            let mode = integrations::speech_mode(&cfg, "antigravity");
+            let mode = integrations::speech_mode_for(&cfg, "antigravity", child);
             if mode == "off"
                 || (mode == "final_only"
                     && !cfg["project_rules"]

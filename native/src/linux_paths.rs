@@ -8,12 +8,16 @@ use std::path::{Component, Path, PathBuf};
 pub enum Base {
     Config,
     Data,
+    State,
+    Cache,
 }
 impl Base {
-    fn path(&self, home: &Path) -> PathBuf {
+    pub fn path(&self, home: &Path) -> PathBuf {
         let (key, default) = match self {
             Self::Config => ("XDG_CONFIG_HOME", ".config"),
             Self::Data => ("XDG_DATA_HOME", ".local/share"),
+            Self::State => ("XDG_STATE_HOME", ".local/state"),
+            Self::Cache => ("XDG_CACHE_HOME", ".cache"),
         };
         std::env::var_os(key)
             .map(PathBuf::from)

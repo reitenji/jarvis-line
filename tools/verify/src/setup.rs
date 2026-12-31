@@ -4,9 +4,43 @@ pub fn verify(home: &Home) -> Result<()> {
     verify_bundle(home, false)
 }
 
+// Explicit start must launch the listener even before the first transcript.
+// This checks only local runtime health, never hook approval or audible delivery.
+fn listening_without_work(step: &Value) -> bool {
+    let status = &step["result"]["result"];
+    step["name"] == "doctor"
+        && step["status"] == "healthy-for-requested-scope"
+        && step["result"]["runtime_ok"] == true
+        && status["codex_hook_installed"] == true
+        && status["watcher"]["ok"] == true
+        && status["watcher"]["stopped"] == false
+        && status["audio_worker"]["running"] == false
+        && status["queue_jobs"] == 0
+}
+
+#[test]
+fn setup_requires_an_installed_hook_a_live_listener_and_an_empty_queue() {
+    let step = json!({"name":"doctor","status":"healthy-for-requested-scope","result":{
+        "runtime_ok":true,"result":{"codex_hook_installed":true,"queue_jobs":0,
+        "watcher":{"ok":true,"stopped":false},"audio_worker":{"running":false}}}});
+    assert!(listening_without_work(&step));
+    for (path, value) in [
+        ("/status", json!("waiting-for-codex-session")),
+        ("/result/result/codex_hook_installed", json!(false)),
+        ("/result/result/watcher/ok", json!(false)),
+        ("/result/result/watcher/stopped", json!(true)),
+        ("/result/result/queue_jobs", json!(1)),
+        ("/result/result/audio_worker/running", json!(true)),
+    ] {
+        let mut bad = step.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        assert!(!listening_without_work(&bad), "{path}");
+    }
+}
+
 pub fn verify_bundle(home: &Home, preview: bool) -> Result<()> {
     let support = home.account.join("Library/Application Support/Jarvis Line");
-    for sub in "setup init voice install uninstall start stop restart status queue config tts kokoro piper instructions emit logs trace cleanup diagnostics doctor support-report migrate-config update".split_whitespace(){
+    for sub in "setup init voice install uninstall start stop restart status queue config tts kokoro piper instructions emit logs trace cleanup diagnostics doctor support-report storage update".split_whitespace(){
         home.run(&[sub,"--help"],None)?;
     }
     let inspect = home.inspect()?;
@@ -83,9 +117,7 @@ pub fn verify_bundle(home: &Home, preview: bool) -> Result<()> {
                         .as_array()
                         .context("missing steps")?
                         .iter()
-                        .any(
-                            |s| s["name"] == "doctor" && s["status"] == "waiting-for-codex-session"
-                        ),
+                        .any(listening_without_work),
                 "unexpected connection: {applied}"
             );
             let hooks: Value = serde_json::from_slice(&fs::read(&hook)?)?;
@@ -127,8 +159,8 @@ pub fn verify_bundle(home: &Home, preview: bool) -> Result<()> {
         .context("invalid SessionStart")?
         .push(foreign.clone());
     fs::write(&hook, serde_json::to_vec(&prior)?)?;
+    let previous_config = fs::read(&config)?;
     if preview {
-        let previous_config = fs::read(&config)?;
         let previous_hooks = fs::read(&hook)?;
         let (ok, out, _) = home.call(&["voice", "uninstall-app", "--yes", "--json"], None)?;
         let reply: Value = serde_json::from_str(&out)?;
@@ -157,7 +189,7 @@ pub fn verify_bundle(home: &Home, preview: bool) -> Result<()> {
     ensure!(
         fs::read_to_string(instructions)? == "My instructions\n"
             && remaining["hooks"]["SessionStart"] == json!([foreign])
-            && !config.exists(),
+            && fs::read(&config)? == previous_config,
         "uninstall did not preserve user-owned data"
     );
     println!("macos_clean_uninstall_ok");
@@ -174,14 +206,29 @@ pub fn sessions(home: &Home) -> Result<()> {
     }
     let sink = home.path().join("spoken.txt");
     home.config(json!({"tts":"command","command":["/bin/sh","-c","printf '%s\\n' \"$2\" >> \"$1\"","sink",sink,"{text}"],"fallback_tts":null,"warm_tts":false,"final_chime_enabled":false,"speak_mode":"commentary_and_final","audio_worker_idle_exit_seconds":2}))?;
-    let hooks = home.account.join(".codex/hooks");
+    let paths = home.json(&["storage", "paths", "--json"], None)?;
+    let root = |name: &str| -> Result<&Path> {
+        let p = Path::new(paths[name].as_str().context("missing runtime directory")?);
+        ensure!(
+            p.starts_with(&home.account)
+                && !p.components().any(|c| c == std::path::Component::ParentDir),
+            "runtime outside test home"
+        );
+        Ok(p)
+    };
+    let runtime = root("active_runtime")?;
+    let logs = root("active_logs")?;
+    ensure!(
+        runtime != logs && runtime == root("runtime")? && logs == root("logs")?,
+        "unexpected legacy runtime"
+    );
     let state = || -> Result<Value> {
         Ok(serde_json::from_slice(
-            &optional(&hooks.join(".jarvis_line_state.json"))?.unwrap_or_else(|| b"{}".to_vec()),
+            &optional(&runtime.join(".jarvis_line_state.json"))?.unwrap_or_else(|| b"{}".to_vec()),
         )?)
     };
     home.running(||{
-        until("watcher did not attach to both chats",||Ok(optional(&hooks.join("jarvis_line_watcher.log"))?.is_some_and(|b|String::from_utf8_lossy(&b).matches("watch-add ").count()>=2)))?;
+        until("watcher did not attach to both chats",||Ok(optional(&logs.join("jarvis_line_watcher.log"))?.is_some_and(|b|String::from_utf8_lossy(&b).matches("watch-add ").count()>=2)))?;
         for (p,(phase,text)) in files.iter().zip([("commentary","First status."),("final_answer","Second status.")]){
             let record=json!({"type":"response_item","payload":{"type":"message","role":"assistant","phase":phase,"content":[{"type":"output_text","text":format!("Jarvis line: {text}")}]}});
             writeln!(fs::OpenOptions::new().append(true).open(p)?,"{record}")?;
@@ -193,6 +240,7 @@ pub fn sessions(home: &Home) -> Result<()> {
         let s = state()?;
         Ok(s.get("__watcher__").is_none() && s.get("__audio_worker__").is_none())
     })?;
+    deliveries(&sink, ["First status.", "Second status."])?;
     println!("macos_two_session_delivery_ok");
     Ok(())
 }

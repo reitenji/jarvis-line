@@ -12,7 +12,13 @@ pub fn devices() -> Result<Value, String> {
     #[cfg(windows)]
     return Ok(catalog(windows::devices()));
     #[cfg(target_os = "macos")]
-    return macos::devices().map(catalog);
+    return macos::devices().map(|devices| {
+        let mut rows = catalog(devices);
+        if let Some(uid) = macos::default_uid() {
+            mark_default(&mut rows, &uid);
+        }
+        rows
+    });
     #[cfg(not(any(windows, target_os = "macos")))]
     Ok(Value::Array(Vec::new()))
 }
@@ -37,6 +43,16 @@ fn catalog(outputs: impl IntoIterator<Item = (String, String)>) -> Value {
         rows.push(serde_json::json!({"id":id,"name":label}));
     }
     Value::Array(rows)
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn mark_default(rows: &mut Value, uid: &str) {
+    if let Some(row) = rows
+        .as_array_mut()
+        .and_then(|items| items.iter_mut().find(|row| row["id"] == uid))
+    {
+        row["is_default"] = true.into();
+    }
 }
 
 pub fn selected(cfg: &Value) -> Result<&str, &'static str> {
@@ -150,4 +166,14 @@ mod tests {
             assert!(selected(&json!({"output_device":bad})).is_err());
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn default_output_follows_uid_when_display_names_are_duplicated() {
+    let mut rows = catalog([("a".into(), "USB".into()), ("b".into(), "USB".into())]);
+    mark_default(&mut rows, "b");
+    assert_eq!(rows[1]["is_default"], true);
+    assert_eq!(rows[1]["name"], "USB (2)");
+    assert_ne!(rows[0]["is_default"], true);
 }

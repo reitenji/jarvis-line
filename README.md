@@ -2,20 +2,22 @@
 
 # Jarvis Line
 
-**Hear when Codex or Claude Code finishes a task or needs your input.** Jarvis Line reads a short update through your chosen speakers or headset. Give each assistant a different voice and hear simultaneous replies one at a time.
+**Hear which coding assistant needs you without switching windows.** Give Codex and Claude Code different voices. Hear short summaries and the alerts you choose, one at a time.
 
-> “The build passed. I’m ready to publish when you approve.”
+**[Download for Mac · Apple silicon · v1.4.0](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/JarvisLine-macOS.dmg)** · [Mac setup and signing](apps/macos/JarvisLine/README.md#install-or-upgrade)
 
-**[Download for Windows x64](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/JarvisLine-Windows-x64-Setup.msi)** · [Portable ZIP](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/JarvisLine-windows-x86_64.zip) · **[Download for Mac](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/JarvisLine-macOS.dmg)** · [Linux CLI](#downloads-and-guides)
+[Windows x64 installer](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/JarvisLine-Windows-x64-Setup.msi) · [Windows portable ZIP](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/JarvisLine-windows-x86_64.zip) · [Linux CLI](#downloads-and-guides)
 
-<p align="center"><img src="docs/desktop-settings.png" width="824" alt="Jarvis Line 1.3.0 on Windows with English Piper, completion alerts and listening controls"></p>
+**Mac preview** · Two example chats, one playing and one queued. The screenshots below show the development build. The download above uses the [v1.4.0 interface](#released-v140).
+
+<p align="center"><img src="docs/desktop-settings.png" width="824" alt="Mac preview showing Codex speaking, one pending update, and the Stop speaking control"></p>
 
 ## Choose what you hear
 
-- **Choose a speech mode per assistant.** Hear only final replies from Codex while following Claude Code’s progress, or the other way around. Both keep subagent updates silent by default.
+- **Choose a speech mode per assistant.** Hear only final replies from Codex while following Claude Code’s progress, or the other way around. Subagents start muted. In **Assistants**, turn on **Include subagents** to select progress, final summaries, permission requests and questions separately in the **Main** and **Subagents** columns. Turning off subagents keeps their selections. Antigravity supports progress and final summaries only.
 - **Hear questions when you step away.** Turn on attention alerts for permission requests and questions. Review the request in your assistant and answer it there.
 - **Keep speech local.** Use an installed system voice immediately, or download English Piper or Kokoro after reviewing the model license. These voices work offline without a Jarvis account or API key.
-- **Keep the window closed.** Click the Jarvis Line icon beside the Windows clock or the waveform in the Mac menu bar to see the queue, test the voice or stop listening. Right-click for the native shortcut menu.
+- **Keep the window closed.** Click the Jarvis Line icon beside the Windows clock or in the Mac menu bar to see the queue, test the voice or stop listening. Right-click for the native shortcut menu.
 
 ## Stay focused
 
@@ -28,26 +30,39 @@ In a full-screen game or presentation, **Game mode** lets only enabled attention
 
 The shortcut stops the current line and pending speech. Jarvis keeps listening for new updates.
 
-<p align="center"><img src="docs/desktop-voice-light.png" width="65%" alt="Choose a playback device and local Piper voices for Codex and Claude Code in the light theme"> <img src="docs/windows-quick-panel.png" width="31%" alt="Windows quick panel with voice, queue and timed pause controls"></p>
+<p align="center"><img src="docs/desktop-voice-light.png" width="65%" alt="Mac preview of the Codex voice and the events it can read aloud"> <img src="docs/mac-quick-panel.png" width="31%" alt="Mac menu bar preview with the active assistant, queue and Stop speaking control"></p>
 
-**Make a busy project quieter.** Choose its folder in **Speech → Projects**, lower the volume or limit updates to completions. Filter repeated lines within a session. Open **Reliability** to see which rule let a line through or kept it silent. [Explore speech and playback controls](apps/desktop/README.md#speech-and-playback).
+**Choose a voice for each language.** In the development build, open **Assistants** and select an assistant tab. Keep a different voice, tone and short instruction for each assistant and language. [Set up a profile](apps/desktop/README.md#assistant-profiles).
 
-*Screenshots show the Windows app with sample settings. The same controls are available on Mac.*
+**Hear who is speaking.** In the development build, choose [Announce speaker and Announce project](apps/desktop/README.md#speaker-announcements) independently on each assistant tab. Hear either name on changes, on every update or never. Replies without a visible spoken summary stay silent.
+
+**Make a busy project quieter.** Choose its folder in **Settings → Projects** in the development build or **Speech → Playback → Projects** in v1.4.0. Lower the volume or limit updates to completions. Check **Activity** (**Reliability** in v1.4.0) for recent outcomes. [Explore speech and playback controls](apps/desktop/README.md#speech-and-playback).
+
+[Windows quick panel](docs/windows-quick-panel.png) · [How local speech and assistant instructions work](PRIVACY.md)
 
 ## Hear your first update
 
-1. **Install the app.** Run the Windows installer or extract the entire portable ZIP and open `JarvisLine.exe`. On Apple silicon, drag Jarvis Line from the DMG into Applications and open it there.
+### Released v1.4.0
+
+1. **Install the app.** On Apple silicon, drag Jarvis Line from the DMG into Applications and open it there. On Windows, run the installer or extract the entire portable ZIP and open `JarvisLine.exe`.
 2. **Choose a voice.** In **Setup Assistant**, select a voice and **Start listening after setup**. Review your choices and select **Apply setup**. You can play a sample from **General → Test voice**.
 3. **Connect an assistant.** Open **Integrations** and follow the row below for each assistant you use. Claude Code starts disabled.
-4. **Start a new local session.** Ask the assistant to run a test. When its reply includes `Jarvis line: The tests passed.`, you’ll hear “The tests passed.”
+4. **Copy instructions.** Paste the manual block into the file listed below.
+5. **Start a new local session.** Ask the assistant to run a test. When its reply includes `Jarvis line: The tests passed.`, you’ll hear “The tests passed.”
 
 | Assistant | Connection | Where to paste **Copy instructions** |
 | --- | --- | --- |
 | [Codex](docs/INSTRUCTIONS.md) | Select **Connect** and review both Jarvis commands in Codex under `/hooks`. If you use the [optional Codex plugin](docs/CODEX-PLUGIN.md), keep a single handler for each event. | Your project’s `AGENTS.md` or `~/.codex/AGENTS.md` |
 | [Claude Code](docs/CLAUDE-CODE.md) | Select **Connect** and confirm that you want to register the Claude hooks and enable speech. | Your project’s `CLAUDE.md` or `~/.claude/CLAUDE.md` |
-| [Antigravity](docs/ANTIGRAVITY.md) | On a Mac, select **Connect**. On Linux, run `jarvis-line install antigravity`. Windows does not include this connection yet. | Your project’s `AGENTS.md` |
 
-To hear a delegated task finish, turn on **Include subagents** for that assistant and select **Apply**. Global mute and quiet hours still apply to both assistants.
+### Development builds
+
+1. In [Setup Assistant](apps/desktop/README.md#first-launch), choose the assistant, language and voice. **Test voice…** lets you review a sample. Only **Play sample** plays it.
+2. Review the proposed connection, instructions and startup choice. Choose **Apply setup**. For Codex, select **Check approval** in the app and review `/hooks` in Codex if prompted. Approve only commands you trust. For Claude Code, review its permission prompts.
+3. When ready, choose **Start listening** if stopped. If speech is off, open **Settings**, turn on **Audio enabled**, review pending changes and choose **Apply** (or **Apply all** for multiple changes). Under **Assistants**, select your assistant and check its speech switch and **Final summaries**.
+4. In your current local chat, ask “What’s 2 + 2? Include the answer in your spoken summary.” Listen for the answer once. If the assistant still follows old rules, see [instruction modes](docs/INSTRUCTIONS.md). A sample only tests the voice. **Activity** shows which chat played or skipped a reply.
+
+[Antigravity](docs/ANTIGRAVITY.md) is available on `main` for macOS and Linux only. On Mac, choose **Assistants → Antigravity → Connect**. On Linux, run `jarvis-line install antigravity`. Copy the manual instructions into your project’s `AGENTS.md`. Antigravity supports progress and final summaries.
 
 ## Downloads and guides
 
@@ -55,8 +70,8 @@ To hear a delegated task finish, turn on **Include subagents** for that assistan
 
 | Platform | Download | Guide |
 | --- | --- | --- |
-| Windows x64 | [Installer](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/JarvisLine-Windows-x64-Setup.msi) · [Portable ZIP](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/JarvisLine-windows-x86_64.zip) | [Install and use the tray](apps/windows/README.md) |
 | macOS on Apple silicon | [DMG](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/JarvisLine-macOS.dmg) | [Install, signing and upgrades](apps/macos/JarvisLine/README.md) |
+| Windows x64 | [Installer](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/JarvisLine-Windows-x64-Setup.msi) · [Portable ZIP](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/JarvisLine-windows-x86_64.zip) | [Install and use the tray](apps/windows/README.md) |
 | Linux CLI preview | [x64](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/JarvisLine-linux-x86_64.tar.gz) · [ARM64](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/JarvisLine-linux-aarch64.tar.gz) | [Commands](docs/COMMANDS.md) · [Platform support](docs/SUPPORT-MATRIX.md#platforms) |
 
 [SHA-256 checksums](https://github.com/reitenji/jarvis-line/releases/download/v1.4.0/SHA256SUMS) · [Release notes](CHANGELOG.md) · [Shared desktop guide](apps/desktop/README.md)
@@ -69,6 +84,6 @@ For Mac and Windows portable starting with 1.2.0, and for installed Windows copi
 
 ## Help and project
 
-If **Test voice** plays but a session stays silent, check **General → Start listening**, that assistant’s settings under **Integrations**, and the instructions loaded by the new session. **Reliability** shows recent deliveries and the queue. Review a [support report](docs/COMMANDS.md#support-report) before [filing an issue](https://github.com/reitenji/jarvis-line/issues/new?template=bug_report.yml). Keep transcripts private.
+If the sample plays but a session stays silent, check the listener, the assistant connection and the instructions loaded by the new session. In v1.4.0, use **General**, **Integrations** and **Reliability**. In the development desktop, use **Overview**, **Assistants** and **Activity**. Review a [support report](docs/COMMANDS.md#support-report) before [filing an issue](https://github.com/reitenji/jarvis-line/issues/new?template=bug_report.yml). Keep transcripts private.
 
 [Voices and languages](docs/TTS.md) · [Settings](docs/CONFIGURATION.md) · [Native builds](docs/RUST-RUNTIME.md) · [Roadmap](ROADMAP.md) · [Discussions](https://github.com/reitenji/jarvis-line/discussions) · [Contributing](CONTRIBUTING.md) · [Privacy](PRIVACY.md) · [Security](SECURITY.md) · [MIT license](LICENSE)

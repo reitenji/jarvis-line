@@ -15,7 +15,7 @@ const TYPES: [&str; 4] = [
 const STATE: &str = ".jarvis_line_cleanup_state.json";
 
 pub(crate) fn cleanup_state() -> Result<Value> {
-    files::read(files::HOOKS, STATE)?
+    files::read(files::RUNTIME, STATE)?
         .map(bounded)
         .transpose()
         .map(Option::unwrap_or_default)
@@ -136,18 +136,7 @@ fn candidate(name: &str, generated: bool) -> Option<(usize, i64)> {
     ) {
         return Some((3, 3600));
     }
-    (name.ends_with(".tmp")
-        && [
-            ".jarvis_line_config.json.",
-            ".jarvis_line_audio_queue.json.",
-            ".jarvis_line_latest_messages.json.",
-            ".jarvis_line_state.json.",
-            ".jarvis_line_cleanup_state.json.",
-            ".jarvis_line_trace.jsonl.",
-        ]
-        .iter()
-        .any(|p| name.starts_with(p)))
-    .then_some((2, 3600))
+    jarvis_line_native::paths::runtime_write(name).then_some((2, 3600))
 }
 fn bytes(mut n: f64) -> String {
     for unit in ["B", "KB", "MB", "GB", "TB"] {
@@ -187,7 +176,7 @@ struct Lock {
 }
 impl Lock {
     fn acquire(now: i64) -> Result<Option<Self>> {
-        let hooks = files::directory(files::HOOKS, true)?;
+        let hooks = files::directory(files::RUNTIME, true)?;
         if unsafe { libc::mkdirat(hooks.as_raw_fd(), LOCK.as_ptr(), 0o700) } < 0 {
             let e = io::Error::last_os_error();
             if e.kind() != io::ErrorKind::AlreadyExists {
@@ -292,6 +281,8 @@ fn remove_file(d: &File, name: &CStr, orig: &libc::stat) -> Result<()> {
         if v.st_dev != orig.st_dev
             || v.st_ino != orig.st_ino
             || v.st_mode != orig.st_mode
+            || v.st_uid != orig.st_uid
+            || v.st_nlink != 1
             || v.st_size != orig.st_size
             || v.st_mtime != orig.st_mtime
             || v.st_mtime_nsec != orig.st_mtime_nsec
@@ -332,7 +323,17 @@ pub(super) fn run(args: &[OsString]) -> Result<u8> {
         None
     };
     let busy = delete && lock.is_none() && op_errors == 0;
-    for (path, generated) in [(".jarvis-line/tts/generated", true), (files::HOOKS, false)] {
+    use crate::location::{Area, Dirs};
+    let native = Dirs::current()
+        .and_then(|d| d.native())
+        .map_err(io::Error::other)?;
+    let locations = if native {
+        [Area::Runtime, Area::Logs]
+    } else {
+        [Area::OldAudio, Area::Legacy]
+    };
+    for path in locations {
+        let generated = path == Area::OldAudio;
         if delete && lock.is_none() {
             break;
         }
@@ -342,10 +343,18 @@ pub(super) fn run(args: &[OsString]) -> Result<u8> {
                 else {
                     return Ok(());
                 };
+                if native && k != 2 && ((path == Area::Logs) != (k == 1)) {
+                    return Ok(());
+                }
                 let outcome = (|| {
                     let m = stat(&d, name)?;
                     let expected = if k == 3 { libc::S_IFDIR } else { libc::S_IFREG };
-                    if m.st_mode & libc::S_IFMT != expected {
+                    if generated
+                        || (k == 2 && m.st_mode & 0o7777 != 0o600)
+                        || m.st_mode & libc::S_IFMT != expected
+                        || m.st_uid != unsafe { libc::geteuid() }
+                        || (k != 3 && (m.st_nlink != 1 || m.st_mode & 0o022 != 0))
+                    {
                         counts[k][4] += 1;
                         return Ok(());
                     }
@@ -389,6 +398,25 @@ pub(super) fn run(args: &[OsString]) -> Result<u8> {
                         errors.push(json!({"category":TYPES[k],"name":if generated{"generated"}else{"hooks"}}));
                     }
                 }
+            }
+        }
+    }
+    if !delete || lock.is_some() {
+        match crate::location::scratch::sweep(
+            &crate::location::active_path(Area::Runtime).map_err(io::Error::other)?,
+            delete,
+        ) {
+            Ok((n, size)) => {
+                counts[0][0] += n;
+                counts[0][1] = counts[0][1].saturating_add(size);
+                if delete {
+                    counts[0][2] += n;
+                    counts[0][3] = counts[0][3].saturating_add(size)
+                }
+            }
+            Err(_) => {
+                counts[0][5] += 1;
+                errors.push(json!({"category":"generated_audio","name":"private jobs"}));
             }
         }
     }

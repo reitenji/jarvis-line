@@ -26,7 +26,7 @@ rm -rf "$APP_DIR" "$DIST_DIR/JarvisLine.app"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 cp "$ROOT_DIR/Resources/Info.plist" "$APP_DIR/Contents/Info.plist"
-cp "$ROOT_DIR/Resources/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
+bash "$ROOT_DIR/scripts/compile-icon.sh" "$APP_DIR/Contents"
 cp "$ROOT_DIR/Resources/BrandMark.png" "$APP_DIR/Contents/Resources/BrandMark.png"
 cp "$BUILD_DIR/$CONFIGURATION/$PRODUCT_NAME" "$APP_DIR/Contents/MacOS/$PRODUCT_NAME"
 chmod +x "$APP_DIR/Contents/MacOS/$PRODUCT_NAME"

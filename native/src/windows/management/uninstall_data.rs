@@ -12,8 +12,8 @@ use std::{
 };
 
 const RECEIPT: &str = ".jarvis-line-owned-settings.json";
-const PRIMARY: &str = "jarvis_line_config.json";
-const BACKUP: &str = "jarvis_line_config.json.setup.bak";
+const PRIMARY: &str = "config.json";
+const BACKUP: &str = "config.json.setup.bak";
 const LIMIT: u64 = 32 * 1024 * 1024;
 
 fn document(f: &mut File) -> R<(Value, Vec<u8>)> {
@@ -36,8 +36,8 @@ fn fingerprint(f: &mut File) -> R<Value> {
     document(f).map(|(identity, _)| identity)
 }
 fn receipt(p: &Paths) -> R<(Option<Vec<u8>>, Value)> {
-    let data = io::read(&p.hooks().join(RECEIPT))?;
-    let folder = io::dir_id(&p.hooks())?;
+    let data = io::read(&p.settings_dir().join(RECEIPT))?;
+    let folder = io::dir_id(&p.settings_dir())?;
     let fresh = json!({"version":1,"directory":folder,"files":{}});
     let mark = match data.as_deref() {
         Some(b) => io::obj(b)?,
@@ -52,6 +52,23 @@ fn receipt(p: &Paths) -> R<(Option<Vec<u8>>, Value)> {
         return Err("Unrecognized settings ownership receipt.".into());
     }
     Ok((data, mark))
+}
+pub fn verified_settings(p: &Paths) -> R<Option<Vec<u8>>> {
+    if io::guard(&p.settings_dir(), false)?.is_none() {
+        return Ok(None);
+    }
+    let (_, m) = receipt(p)?;
+    let Some(mut f) = io::source(&p.primary())? else {
+        if m["files"].get(PRIMARY).is_some() {
+            return Err("Recorded settings disappeared".into());
+        }
+        return Ok(None);
+    };
+    let (stamp, b) = document(&mut f)?;
+    if m["files"].get(PRIMARY).is_some_and(|s| s != &stamp) {
+        return Err("Recorded settings changed".into());
+    }
+    Ok(Some(b))
 }
 pub struct Owner {
     original: Option<Vec<u8>>,
@@ -82,7 +99,7 @@ pub fn record_settings(
         let Some(bytes) = expected else {
             continue;
         };
-        let mut file = io::source(&p.hooks().join(name))?.ok_or("Settings disappeared")?;
+        let mut file = io::source(&p.settings_dir().join(name))?.ok_or("Settings disappeared")?;
         let stamp = fingerprint(&mut file)?;
         if stamp["sha256"] != hex::encode(Sha256::digest(bytes)) {
             return Err("Settings changed while recording ownership".into());
@@ -90,7 +107,7 @@ pub fn record_settings(
         owner.mark["files"][name] = stamp;
     }
     io::publish(
-        &p.hooks().join(RECEIPT),
+        &p.settings_dir().join(RECEIPT),
         owner.original.as_deref(),
         &io::bytes(&owner.mark),
     )
@@ -102,16 +119,18 @@ fn custom(p: &Paths, bytes: &[u8]) -> bool {
     if cfg["command"].as_array().is_some_and(|v| !v.is_empty()) {
         return true;
     }
-    for key in ["model_path", "voices_path", "piper_model_path"] {
-        if let Some(path) = cfg[key].as_str().filter(|s| !s.is_empty()) {
-            if !Path::new(path).starts_with(p.voices()) {
-                return true;
-            }
-        }
+    if crate::library::has_personal_models(&cfg, &p.voices())
+        || p.settings_dir()
+            .join("profiles.json")
+            .try_exists()
+            .unwrap_or(true)
+    {
+        return true;
     }
     let data = p.data();
     cfg.as_object().unwrap().keys().any(|key| {
-        data["contract"]["fields"].get(key).is_none()
+        !jarvis_line_native::integrations::is_activation_stamp(key, &cfg[key])
+            && data["contract"]["fields"].get(key).is_none()
             && data["patch_defaults"].get(key).is_none()
             && !data["presets"]
                 .as_object()
@@ -122,8 +141,7 @@ fn custom(p: &Paths, bytes: &[u8]) -> bool {
 }
 pub fn review(p: &Paths) -> R<Value> {
     let mut items = vec![];
-    let hooks = p.hooks();
-    let busy = runtime::data_in_use(&hooks).map_err(|e| e.to_string())?;
+    let busy = runtime::data_in_use(&p.runtime()?).map_err(|e| e.to_string())?;
     let cfg = p.effective()?;
     for id in ["piper", "kokoro"] {
         let row = models::row(p, id, &cfg)?;
@@ -143,10 +161,16 @@ pub fn review(p: &Paths) -> R<Value> {
     for (name, kind) in [
         (PRIMARY, "settings"),
         (BACKUP, "backup"),
+        ("jarvis_line_config.json", "legacy"),
         ("kokoro_tts_config.json", "legacy"),
         ("kokoro_tts_config.json.migrated.bak", "legacy"),
     ] {
-        let path = hooks.join(name);
+        let path = if kind == "legacy" {
+            p.hooks()
+        } else {
+            p.settings_dir()
+        }
+        .join(name);
         let file = match io::source(&path) {
             Ok(None) => continue,
             Ok(Some(f)) => Some(f),
@@ -155,6 +179,10 @@ pub fn review(p: &Paths) -> R<Value> {
         let verified = file.and_then(|mut f| document(&mut f).ok());
         let identity = verified.as_ref().map(|(id, _)| id);
         let eligible = !busy
+            && kind == "settings"
+            && marker["files"].get(BACKUP).is_none()
+            && !p.settings_dir().join(BACKUP).try_exists().unwrap_or(true)
+            && p.dirs().switch()?.is_none()
             && verified
                 .as_ref()
                 .is_some_and(|(id, bytes)| id == &marker["files"][name] && !custom(p, bytes));
@@ -163,7 +191,7 @@ pub fn review(p: &Paths) -> R<Value> {
         } else if eligible {
             "App-created settings verified."
         } else {
-            "Legacy, custom, modified or unverified settings are kept."
+            "Backups, personal settings and unverified files are kept."
         };
         items.push(json!({"kind":kind,"path":path,"identity":identity,"eligible":eligible,"detail":detail}));
     }
@@ -179,10 +207,12 @@ pub fn remove(p: &Paths, approved: &Value) -> R<Value> {
             "A review with eligible account data and explicit confirmation is required.".into(),
         );
     }
-    let hooks = p.hooks();
-    let _dir = io::guard(&hooks, true)?;
+    let hooks = p.settings_dir();
+    let _dir = io::guard_below(&hooks, true, Some(&hooks))?;
     let _settings = io::lock(&hooks.join(".jarvis-line-management.lock"))?;
-    let _idle = runtime::idle_data_lock(&hooks).map_err(|e| e.to_string())?;
+    let active = p.runtime()?;
+    let _active = io::guard_below(&active, true, Some(&hooks))?;
+    let _idle = runtime::idle_data_lock(&active).map_err(|e| e.to_string())?;
     let mut current = review(p)?;
     if current != *approved {
         return Err("The reviewed data changed. Review it again before removal.".into());
@@ -259,19 +289,67 @@ mod tests {
             .collect()
     }
     #[test]
+    fn cleanup_accepts_only_exact_nonnegative_internal_activation_stamps() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = paths(dir.path());
+        p.save(&json!({"tts":"system"}), None, false).unwrap();
+        let (saved, _) = p.raw().unwrap();
+        assert!(!custom(&p, &io::bytes(&saved)));
+        assert!(saved["integration_codex_delivery_since_ms"].is_i64());
+        assert_eq!(eligible(&review(&p).unwrap()), ["settings"]);
+
+        for source in jarvis_line_native::integrations::SOURCES {
+            for suffix in [
+                "enabled_since_ms",
+                "delivery_since_ms",
+                "subagents_since_ms",
+            ] {
+                let key = format!("integration_{source}_{suffix}");
+                let mut cfg = saved.clone();
+                cfg[&key] = 0.into();
+                assert!(!custom(&p, &io::bytes(&cfg)), "{key}");
+                for invalid in [json!(-1), json!("0"), json!(0.5), Value::Null] {
+                    cfg[&key] = invalid;
+                    assert!(custom(&p, &io::bytes(&cfg)), "{key}");
+                }
+            }
+        }
+
+        for key in [
+            "integration_other_delivery_since_ms",
+            "integration_codex_delivery_since_ms_personal",
+            "integration_codex_custom_since_ms",
+        ] {
+            let mut cfg = saved.clone();
+            cfg[key] = 0.into();
+            assert!(custom(&p, &io::bytes(&cfg)), "{key}");
+        }
+
+        // A valid-looking but externally altered stamp still fails receipt identity.
+        let plan = review(&p).unwrap();
+        let mut changed = saved;
+        changed["integration_codex_delivery_since_ms"] = 0.into();
+        fs::write(p.primary(), io::bytes(&changed)).unwrap();
+        assert!(review(&p).is_err());
+        assert!(remove(&p, &plan).is_err());
+        assert!(p.primary().exists());
+    }
+
+    #[test]
     fn reviewed_account_cleanup_rechecks_identity_and_keeps_foreign_files() {
         let dir = tempfile::tempdir().unwrap();
         let p = paths(dir.path());
         assert!(eligible(&review(&p).unwrap()).is_empty());
         assert!(!p.hooks().exists());
         p.save(&json!({"tts":"system"}), None, false).unwrap();
-        p.save(&json!({"volume":0.45}), None, true).unwrap();
+        p.save(&json!({"volume":0.45}), None, false).unwrap();
+        fs::create_dir_all(p.hooks()).unwrap();
+        fs::create_dir_all(p.runtime().unwrap()).unwrap();
         let foreign = p.hooks().join("hooks.json");
         fs::write(&foreign, b"foreign").unwrap();
-        fs::write(p.legacy(), br#"{"tts":"system"}"#).unwrap();
         let first = review(&p).unwrap();
-        assert_eq!(eligible(&first), ["settings", "backup"]);
-        let state = p.hooks().join(".jarvis_line_state.json");
+        assert_eq!(eligible(&first), ["settings"]);
+        let state = p.runtime().unwrap().join(".jarvis_line_state.json");
         fs::write(
             &state,
             json!({"__watcher__":{"pid":std::process::id()}}).to_string(),
@@ -280,23 +358,28 @@ mod tests {
         assert!(eligible(&review(&p).unwrap()).is_empty());
         assert!(remove(&p, &first).is_err());
         fs::remove_file(state).unwrap();
-        let preview = File::create(p.hooks().join(".jarvis_line_audio.lock")).unwrap();
+        let preview = File::create(p.runtime().unwrap().join(".jarvis_line_audio.lock")).unwrap();
         preview.try_lock().unwrap();
         assert!(remove(&p, &first).is_err());
         drop(preview);
         fs::write(p.primary(), br#"{"tts":"system","volume":0.19}"#).unwrap();
         assert!(remove(&p, &first).is_err());
-        let next = review(&p).unwrap();
-        assert_eq!(eligible(&next), ["backup"]);
-        assert_eq!(
-            remove(&p, &next).unwrap()["removed"]
-                .as_array()
-                .unwrap()
-                .len(),
-            1
-        );
-        assert!(p.primary().exists() && p.legacy().exists());
+        assert!(review(&p).is_err());
+        assert!(p.primary().exists());
         assert_eq!(fs::read(foreign).unwrap(), b"foreign");
+    }
+    #[test]
+    fn protected_setup_backup_is_never_an_uninstall_target() {
+        let d = tempfile::tempdir().unwrap();
+        let p = paths(d.path());
+        p.save(&json!({"tts":"system"}), None, false).unwrap();
+        let initial = fs::read(p.primary()).unwrap();
+        p.save(&json!({"volume":0.45}), None, true).unwrap();
+        let plan = review(&p).unwrap();
+        assert!(eligible(&plan).is_empty());
+        assert!(remove(&p, &plan).is_err());
+        assert_eq!(fs::read(p.settings_dir().join(BACKUP)).unwrap(), initial);
+        assert!(p.raw().is_ok());
     }
     #[test]
     fn old_custom_and_migrated_settings_do_not_become_app_owned() {
@@ -304,6 +387,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let p = paths(dir.path());
             fs::create_dir_all(p.hooks()).unwrap();
+            fs::create_dir_all(p.settings_dir()).unwrap();
             if origin == "legacy" || origin == "unmarked" {
                 let path = if origin == "legacy" {
                     p.legacy()
@@ -317,6 +401,9 @@ mod tests {
             } else {
                 json!({"tts":"system"})
             };
+            if origin == "legacy" {
+                crate::transition::migrate_fixture(&p.dirs()).unwrap();
+            }
             p.save(&edit, None, false).unwrap();
             let r = review(&p).unwrap();
             if origin == "app" {

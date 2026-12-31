@@ -1,6 +1,6 @@
 # Jarvis Line for Antigravity
 
-Jarvis Line can speak when Antigravity finishes a turn. The integration is part of the native runtime on macOS and Linux. The Mac app offers it in **Setup Assistant** and under **Integrations**. Windows does not include it yet.
+Available on `main` for macOS and Linux. The v1.4.0 downloads and Windows builds do not include this integration. The Mac development app offers it in **Setup Assistant** and **Integrations**.
 
 ## Connect Antigravity
 
@@ -14,7 +14,7 @@ Jarvis Line can speak when Antigravity finishes a turn. The integration is part 
    Installed or refreshed Antigravity Stop and PostInvocation hooks.
    ```
 
-2. Print the instruction block and paste it into your project’s `AGENTS.md`, which Antigravity reads. In the Mac app, use **Integrations → Antigravity → Copy instructions**.
+2. Print the instruction block and paste it into your project’s `AGENTS.md`, which Antigravity reads. In the Mac development app, use **Speech → Antigravity → View instructions → Copy instructions**.
 
    ```bash
    jarvis-line instructions print agents --language "English"

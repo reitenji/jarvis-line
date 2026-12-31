@@ -30,7 +30,7 @@ Look for `installed: true`, `enabled: true`, and the version from the checked-ou
 
 ## Connect the runtime
 
-1. Select a voice, start listening and add the [spoken-line instructions](INSTRUCTIONS.md) to `AGENTS.md` if needed. For permission announcements, enable attention alerts. The plugin finds the Mac app in `/Applications` or the Windows MSI installation in `%LOCALAPPDATA%\Programs\Jarvis Line`.
+1. Select a voice, start listening and choose [automatic or manual instructions](INSTRUCTIONS.md). Automatic mode requires the updated plugin dispatcher and runtime. For permission announcements, enable attention alerts. The plugin finds the Mac app in `/Applications` or the Windows MSI installation in `%LOCALAPPDATA%\Programs\Jarvis Line`.
 2. Open `/hooks` in Codex or **Settings → Hooks** on desktop. Review the `SessionStart` and `PermissionRequest` commands. The plugin uses `hooks/dispatch.ps1` on Windows and `hooks/dispatch.sh` on Mac. Trust the plugin commands for events without another handler. Leave any existing global hooks in place. Codex settings and managed policy still control whether hooks can run.
 3. Start a new local session. The session-start hook launches the existing watcher and respects its stopped state. Permission requests go to the opt-in notification handler through standard input. The plugin never approves or denies them. The watcher handles progress updates, final lines and Plan-mode notifications.
 
@@ -62,8 +62,7 @@ it. Managed policy takes precedence.
 
 Missing/incompatible runtime, unreadable configuration, or nonstandard
 `CODEX_HOME`? The plugin stays silent and normal approvals continue. The Codex watcher reads `~/.codex/sessions`. Plugin hooks do not log
-payloads, put them on the command line, send them to a service, or return
-runtime output to Codex. The runtime's own [privacy and TTS settings](../PRIVACY.md)
+payloads or put them on the command line. When you opt into Automatic mode the SessionStart adapter returns the spoken instructions to Codex as additional context. Permission hooks stay silent. The runtime's own [privacy and TTS settings](../PRIVACY.md)
 still apply. Do not share raw transcripts or hook input to troubleshoot.
 
 ## Support and removal

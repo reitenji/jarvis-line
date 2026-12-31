@@ -3,10 +3,12 @@
 use super::{
     fs::{Dir, R},
     hooks::cli,
+    storage,
+    transaction::Changes,
 };
 use jarvis_line_native::claude_settings;
 use serde_json::{json, Value};
-use std::{io, path::Path};
+use std::path::Path;
 const FILE: &str = "settings.json";
 const UNREADABLE: &str = "Could not read Claude Code settings.json; leaving it unchanged.";
 fn command(bin: &Path, event: &str) -> Value {
@@ -19,30 +21,27 @@ pub(super) fn installed(h: &Path, bin: &Path) -> R<bool> {
     let Some((raw, _)) = dir.read(FILE)? else {
         return Ok(false);
     };
-    Ok(serde_json::from_slice::<Value>(&raw)
-        .is_ok_and(|v| claude_settings::installed(&v, |e| command(bin, e))))
+    Ok(claude_settings::installed(&storage::object(&raw)?, |e| {
+        command(bin, e)
+    }))
 }
 
-pub(super) fn edit(h: &Path, bin: &Path, add: bool) -> R<usize> {
-    let directory = Dir::home(h)?.dir(".claude", add)?;
-    if let Some((dir, _)) = &directory {
-        Dir::lock(&dir.0)?;
+pub(super) fn preflight(h: &Path, bin: &Path) -> R<()> {
+    if let Some((dir, _)) = Dir::home(h)?.dir(".claude", false)? {
+        if let Some((bytes, _)) = dir.read(FILE)? {
+            let text = std::str::from_utf8(&bytes).map_err(|_| UNREADABLE)?;
+            claude_settings::splice(text, |e| command(bin, e), true)?;
+        }
     }
-    // The explicit disconnect also applies to a transcript-only integration.
-    // Hold the same directory lock across hook changes and setting persistence.
-    let enabled = jarvis_line_native::integrations::enabled(&super::load_config()?, "claude");
-    if !add && enabled {
-        super::patch_config(&json!({"integration_claude_enabled":false}))?;
-    }
-    let count = if let Some((dir, _)) = &directory {
-        edit_hooks(dir, bin, add)?
-    } else {
-        0
+    Ok(())
+}
+
+pub(super) fn stage(changes: &mut Changes, h: &Path, bin: &Path, add: bool) -> R<usize> {
+    let Some((dir, _)) = Dir::home(h)?.dir(".claude", add)? else {
+        return Ok(0);
     };
-    if add && !enabled {
-        super::patch_config(&json!({"integration_claude_enabled":true}))?;
-    }
-    Ok(count)
+    Dir::lock(&dir.0)?;
+    edit_hooks(changes, &dir, bin, add)
 }
 
 // Full app removal only owns hooks from this installation. An unrelated user's
@@ -61,11 +60,14 @@ pub(super) fn remove_for_uninstall(h: &Path, bin: &Path) -> R<usize> {
     if !claude_settings::has_owned(&doc, |e| command(bin, e)) {
         return Ok(0);
     }
-    edit_hooks(&dir, bin, false)
+    let mut changes = Changes::default();
+    let count = edit_hooks(&mut changes, &dir, bin, false)?;
+    changes.commit()?;
+    Ok(count)
 }
 
-fn edit_hooks(dir: &Dir, bin: &Path, add: bool) -> R<usize> {
-    let original = dir.read(FILE)?.map(|v| v.0);
+fn edit_hooks(changes: &mut Changes, dir: &Dir, bin: &Path, add: bool) -> R<usize> {
+    let (original, before_id) = storage::snapshot(dir, FILE)?;
     if original.is_none() && !add {
         return Ok(0);
     }
@@ -77,16 +79,13 @@ fn edit_hooks(dir: &Dir, bin: &Path, add: bool) -> R<usize> {
     let Some(next) = next else {
         return Ok(count);
     };
-    if dir.read(FILE)?.map(|v| v.0) != original {
-        return Err("Claude Code settings changed; retry.".into());
-    }
-    if let (true, Some(b)) = (add, &original) {
-        match dir.private("settings.json.jarvis-line.bak", b) {
-            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.to_string()),
-            _ => (),
-        }
-    }
-    dir.replace(FILE, next.as_bytes())?;
+    changes.hooks(
+        dir,
+        FILE,
+        before_id,
+        next.as_bytes(),
+        original.as_deref().filter(|_| add),
+    )?;
     Ok(count)
 }
 

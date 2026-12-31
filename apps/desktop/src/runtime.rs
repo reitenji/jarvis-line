@@ -13,8 +13,10 @@ use std::{
 };
 
 pub(crate) mod backup;
+mod codex_hooks;
 mod download;
 mod mac;
+mod profile_checks;
 pub(crate) use download::Transfer;
 mod settings;
 pub(crate) use settings::{local_voice, voice_field};
@@ -103,13 +105,6 @@ impl Assistant {
             Self::Antigravity => "antigravity",
         }
     }
-    /// Antigravity reads the shared AGENTS.md, like Codex.
-    pub fn instructions_target(self) -> &'static str {
-        match self {
-            Self::Antigravity => "agents",
-            other => other.id(),
-        }
-    }
     pub fn label(self) -> &'static str {
         match self {
             Self::Codex => "Codex",
@@ -126,7 +121,7 @@ pub enum Action {
     Inspect,
     ResumeUpdate,
     Listen(bool),
-    TestVoice,
+    PreviewVoice(Value),
     CheckUpdate,
     InstallUpdate(String),
     Maintenance,
@@ -134,6 +129,7 @@ pub enum Action {
     Recover(String),
     Storage(bool),
     VoiceOptions,
+    ProfileVoices,
     Library(Value),
     SaveVoice(Value),
     /// Dispatch only after a user explicitly accepts the selected model license.
@@ -142,11 +138,41 @@ pub enum Action {
     Save(Value),
     Setup(Value),
     Integrations,
-    SaveIntegrations(Value),
     Connect(Assistant, bool),
-    Instructions(Assistant, String),
+    Instructions(String),
+    CheckHooks,
     PluginSetup,
     File(String),
+}
+
+pub(crate) fn library_voice(row: &Value) -> Option<Value> {
+    if row["ready"] != true {
+        return None;
+    }
+    model_voice(row)
+}
+
+pub(crate) fn model_voice(row: &Value) -> Option<Value> {
+    let profile = &row["profile"];
+    match row["engine"].as_str() {
+        Some("piper") => Some(
+            json!({"tts":"piper","piper_model_path":row["model"],"piper_managed":row["managed"],"piper_length_scale":profile["piper_length_scale"]}),
+        ),
+        Some("kokoro") => Some(
+            json!({"tts":"kokoro","model_path":row["model"],"voices_path":row["bank"],"voice":profile["voice"],"lang":profile["lang"],"speed":profile["speed"]}),
+        ),
+        _ => None,
+    }
+}
+
+impl Action {
+    pub fn instruction_preview(agent: Assistant, cfg: &Value) -> String {
+        crate::speech_profiles::instruction_text(cfg, agent.id(), true)
+    }
+
+    pub fn instructions(agent: Assistant, cfg: &Value) -> Self {
+        Self::Instructions(Self::instruction_preview(agent, cfg))
+    }
 }
 
 fn resolve(exe: &Path, mut args: impl Iterator<Item = OsString>) -> Result<PathBuf> {
@@ -340,7 +366,6 @@ impl Runtime {
                     | RemoveVoice(_)
                     | Download(_)
                     | Connect(..)
-                    | SaveIntegrations(_)
                     | PluginSetup
             )
         {
@@ -350,18 +375,15 @@ impl Runtime {
             Inspect => self.inspect(),
             ResumeUpdate => self.simple(&["watcher", "--resume-after-update"]),
             Devices => self.json(&["audio", "devices", "--json"], None),
+            #[cfg(target_os = "macos")]
+            Interrupt(None) => self.json(&["watcher", "--stop-speaking"], None),
             Interrupt(minutes) => {
                 let changes = interruption(minutes, millis())?;
                 self.invoke(&["config", "patch"], Some(&changes))?;
                 Ok(changes)
             }
             Listen(start) => self.simple(&[if start { "start" } else { "stop" }]),
-            TestVoice => self.simple(&[
-                "tts",
-                "test",
-                "--text",
-                "Jarvis is ready. You will hear your updates here.",
-            ]),
+            PreviewVoice(draft) => self.json(&["voice", "library", "--stdin"], Some(&draft)),
             CheckUpdate => crate::updater::check(),
             InstallUpdate(tag) => {
                 if std::env::args_os().any(|a| a == "--runtime") {
@@ -382,7 +404,7 @@ impl Runtime {
                         .simple(&["watcher", "--rollback-update", &tag])
                         .is_err()
                 {
-                    return Err(format!("{error} Check listening in General."));
+                    return Err(format!("{error} Check listening in Overview."));
                 }
                 result
             }
@@ -392,7 +414,7 @@ impl Runtime {
             Recover(op) => {
                 if !matches!(
                     op.as_str(),
-                    "restart-runtime" | "prune-expired" | "test-tts"
+                    "restart-runtime" | "prune-expired"
                 ) {
                     return Err("Unknown recovery action.".into());
                 }
@@ -407,6 +429,50 @@ impl Runtime {
                 None,
             ),
             VoiceOptions => self.voices(),
+            ProfileVoices => {
+                let mut inventory = self.json(
+                    &["voice", "library", "--stdin"],
+                    Some(&json!({"op":"list"})),
+                )?;
+                if cfg!(windows) {
+                    let mut voices = self.json(&["voice", "preferences", "--json"], None)?;
+                    inventory["system"] = voices["options"]["system_voice"].take();
+                    inventory["languages"] = voices["system_languages"].take();
+                    inventory["voice_list_error"] = voices["voice_list_error"].is_string().into();
+                } else if let Some(voices) = mac::system_voices() {
+                    for (name, language) in &voices {
+                        inventory["languages"][name] = language.clone().into();
+                    }
+                    inventory["system"] = voices
+                        .into_iter()
+                        .map(|(name, _)| Value::from(name))
+                        .collect();
+                } else {
+                    inventory["voice_list_error"] = true.into();
+                }
+                let cfg = self.json(&["config", "get"], None)?;
+                let default = match cfg["tts"].as_str() {
+                    Some("system") => json!({"tts":"system","system_voice":cfg["system_voice"]}),
+                    Some("macos") => json!({"tts":"system","system_voice":cfg["macos_voice"]}),
+                    _ => inventory["items"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|r| r["active"] == true)
+                        .and_then(library_voice)
+                        .unwrap_or(Value::Null),
+                };
+                for agent in ["codex", "claude", "antigravity"] {
+                    let path = &cfg[format!("{agent}_piper_model")];
+                    inventory["initial"][agent] = if path.as_str().is_some_and(|s| !s.is_empty()) {
+                        json!({"tts":"piper","piper_model_path":path,"piper_managed":false,"piper_length_scale":cfg["piper_length_scale"].as_f64().unwrap_or(1.25)})
+                    } else {
+                        default.clone()
+                    };
+                }
+                inventory["account_rules"] = profile_checks::account_rules();
+                Ok(inventory)
+            }
             Library(request) => self.json(&["voice", "library", "--stdin"], Some(&request)),
             SaveVoice(input) => self.save_voice(&input),
             Download(_) => Err("A confirmed transfer is required.".into()),
@@ -423,33 +489,14 @@ impl Runtime {
                 self.setup(&request, &json!({}))
             }
             Integrations => self.integrations(),
-            SaveIntegrations(request) => {
-                let current = self.integrations()?;
-                let edits = settings::integration_edits(&request, &current)?;
-                if edits == json!({}) {
-                    return Ok(current);
-                }
-                self.json(
-                    &["integrations", "patch", "--stdin", "--json"],
-                    Some(&edits),
-                )
-            }
             Connect(agent, install) => {
                 self.simple(&[if install { "install" } else { "uninstall" }, agent.id()])?;
                 self.integrations()
             }
-            Instructions(agent, language) => self
-                .invoke(
-                    &[
-                        "instructions",
-                        "print",
-                        agent.instructions_target(),
-                        "--language",
-                        &language,
-                    ],
-                    None,
-                )
-                .map(|(s, _)| s.into()),
+            Instructions(text) => Ok(text.into()),
+            CheckHooks => Ok(codex_hooks::check(&self.0).unwrap_or_else(|| {
+                json!({"session":"unknown","summary":"Could not verify hook status. Open /hooks in Codex to review the commands."})
+            })),
             PluginSetup => self.plugin_setup(),
             File(key) => self.file(&key),
         }
@@ -715,9 +762,12 @@ impl Runtime {
             } else {
                 "jarvis_line_audio_worker.log"
             };
-            PathBuf::from(std::env::var_os("HOME").ok_or("Missing home folder.")?)
-                .join(".codex/hooks")
-                .join(name)
+            PathBuf::from(
+                self.json(&["storage", "paths", "--json"], None)?["active_logs"]
+                    .as_str()
+                    .ok_or("Missing log directory.")?,
+            )
+            .join(name)
         };
         if !path.is_absolute()
             || !matches!(

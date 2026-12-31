@@ -1,6 +1,8 @@
 #[cfg(unix)]
 mod auxiliary;
+mod codex_features;
 mod delivery;
+use jarvis_line_native::speech_profiles;
 mod desktop_settings;
 mod help;
 #[cfg(unix)]
@@ -9,14 +11,19 @@ mod instructions;
 #[cfg(unix)]
 mod legacy_voice;
 mod library;
+mod location;
 #[cfg(unix)]
 mod management;
 #[cfg(unix)]
 mod plugin_hook;
 #[cfg(unix)]
 mod queue_cli;
+mod runtime_log;
+#[cfg(windows)]
+use windows::io as managed_io;
 mod system_speech;
 mod transfer;
+mod transition;
 mod update_settings;
 #[cfg(unix)]
 mod voice_setup;
@@ -42,7 +49,45 @@ fn main() -> ExitCode {
     if let Some(code) = help::show(&args) {
         return code;
     }
+    let _retired = if matches!(
+        args.first().and_then(|v| v.to_str()),
+        Some("watch-sessions" | "watcher" | "audio-worker" | "tts" | "session-start" | "notify")
+    ) {
+        match location::retired_guard() {
+            Ok(files) => files,
+            Err(e) => return report(Err(e)),
+        }
+    } else {
+        Vec::new()
+    };
     match args.as_slice() {
+        [cmd, action, rest @ ..]
+            if cmd == "storage" && (action == "migrate" || action == "rollback") =>
+        {
+            return report(transition::run(action == "rollback", rest))
+        }
+        [cmd, action, flag] if cmd == "storage" && action == "paths" && flag == "--json" => {
+            return report(location::Dirs::current().and_then(|dirs| {
+                let mut paths = dirs.layout.describe();
+                let (_, source) = dirs.settings()?;
+                paths["active_config"] =
+                    serde_json::json!(source.unwrap_or_else(|| dirs.layout.settings()));
+                paths["cache"] = serde_json::json!(dirs.path(location::Area::Cache));
+                let native = dirs.native()?;
+                paths["active_runtime"] = serde_json::json!(dirs.path(if native {
+                    location::Area::Runtime
+                } else {
+                    location::Area::Legacy
+                }));
+                paths["active_logs"] = serde_json::json!(dirs.path(if native {
+                    location::Area::Logs
+                } else {
+                    location::Area::Legacy
+                }));
+                println!("{}", paths);
+                Ok(())
+            }))
+        }
         [cmd, sub, flag] if cmd == "voice" && sub == "library" && flag == "--stdin" => {
             return report(library::run())
         }
@@ -146,6 +191,7 @@ fn report(result: Result<(), String>) -> ExitCode {
 fn test_voice(render: bool, args: &[OsString]) -> Result<(), String> {
     use std::{fs, path::Path};
     let mut text = "Jarvis line test is ready.";
+    let mut assistant = None;
     let mut output = None;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -155,6 +201,16 @@ fn test_voice(render: bool, args: &[OsString]) -> Result<(), String> {
                     .next()
                     .and_then(|s| s.to_str())
                     .ok_or("missing UTF-8 text")?
+            }
+            Some("--assistant") if !render && assistant.is_none() => {
+                let id = iter
+                    .next()
+                    .and_then(|s| s.to_str())
+                    .ok_or("missing assistant")?;
+                if !jarvis_line_native::integrations::SOURCES.contains(&id) {
+                    return Err("unknown assistant".into());
+                }
+                assistant = Some(id);
             }
             Some("--output") if render => {
                 output = Some(Path::new(iter.next().ok_or("missing WAV path")?))
@@ -169,10 +225,17 @@ fn test_voice(render: bool, args: &[OsString]) -> Result<(), String> {
     use crate::windows::{load_config, runtime::test_speech};
     #[cfg(unix)]
     use crate::{management::load_config, worker::test_speech};
-    let cfg = load_config()?;
+    let mut cfg = load_config()?;
+    if let Some(agent) = assistant {
+        jarvis_line_native::integrations::rules::apply_output(
+            &mut cfg,
+            &serde_json::json!({"session_key":format!("{agent}:preview")}),
+        );
+    }
     if !render {
         return test_speech(&cfg, text);
     }
+    library::playback_check(&cfg, cfg["tts"].as_str().unwrap_or("kokoro"))?;
     let out = output.ok_or("tts render requires --output NEW.wav")?;
     let parent = out
         .parent()

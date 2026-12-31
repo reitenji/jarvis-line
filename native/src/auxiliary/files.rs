@@ -1,19 +1,13 @@
 use super::*;
 use std::ffi::{CStr, CString};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::PathBuf;
+use std::os::unix::fs::MetadataExt;
 
-pub(super) const HOOKS: &str = ".codex/hooks";
+use crate::location::Area;
+pub(super) use crate::location::Area::{Logs as LOGS, Runtime as RUNTIME};
 pub(super) const QUEUE: &str = "jarvis_line_audio_queue.json";
-pub(super) fn home() -> Result<PathBuf> {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .ok_or_else(|| io::Error::other("missing home"))
-}
 pub(super) fn open_at(dir: &File, name: &CStr, flags: i32) -> Result<File> {
     let fd = unsafe {
         libc::openat(
@@ -29,35 +23,10 @@ pub(super) fn open_at(dir: &File, name: &CStr, flags: i32) -> Result<File> {
         Ok(unsafe { File::from_raw_fd(fd) })
     }
 }
-pub(super) fn dir(relative: &str) -> Result<File> {
-    directory(relative, false)
+pub(super) fn dir(area: Area) -> Result<File> {
+    directory(area, false)
 }
-pub(super) fn directory(relative: &str, create: bool) -> Result<File> {
-    let mut dir = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(home()?)?;
-    for component in relative.split('/') {
-        let name = CString::new(component)?;
-        dir = match open_at(&dir, &name, libc::O_DIRECTORY | libc::O_RDONLY) {
-            Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
-                if unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o700) } < 0 {
-                    let e = io::Error::last_os_error();
-                    if e.kind() != io::ErrorKind::AlreadyExists {
-                        return Err(e);
-                    }
-                }
-                open_at(&dir, &name, libc::O_DIRECTORY | libc::O_RDONLY)?
-            }
-            r => r?,
-        };
-        let m = dir.metadata()?;
-        if m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o022 != 0 {
-            return Err(io::Error::other("unsafe directory"));
-        }
-    }
-    Ok(dir)
-}
+pub(super) use crate::location::handle as directory;
 fn regular(dir: &File, name: &str, flags: i32) -> Result<File> {
     let file = open_at(dir, &CString::new(name)?, flags)?;
     let m = file.metadata()?;
@@ -66,13 +35,13 @@ fn regular(dir: &File, name: &str, flags: i32) -> Result<File> {
     }
     Ok(file)
 }
-pub(super) fn read(directory: &str, name: &str) -> Result<Option<File>> {
+pub(super) fn read(directory: Area, name: &str) -> Result<Option<File>> {
     match dir(directory).and_then(|d| regular(&d, name, libc::O_RDONLY)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         r => r.map(Some),
     }
 }
-pub(super) fn object(directory: &str, name: &str) -> Result<Option<Value>> {
+pub(super) fn object(directory: Area, name: &str) -> Result<Option<Value>> {
     let Some(file) = read(directory, name)? else {
         return Ok(None);
     };
@@ -87,26 +56,11 @@ pub(super) fn object(directory: &str, name: &str) -> Result<Option<Value>> {
     }
     Ok(Some(serde_json::from_slice(&data).unwrap_or(Value::Null)))
 }
-#[cfg(target_os = "linux")]
 pub(super) fn config() -> Result<Value> {
     crate::management::load_config().map_err(io::Error::other)
 }
-#[cfg(not(target_os = "linux"))]
-pub(super) fn config() -> Result<Value> {
-    if cfg!(target_os = "macos") {
-        if let Some(v) = object("Library/Application Support/Jarvis Line", "config.json")? {
-            return Ok(v);
-        }
-    }
-    for name in ["jarvis_line_config.json", "kokoro_tts_config.json"] {
-        if let Some(v) = object(HOOKS, name)? {
-            return Ok(v);
-        }
-    }
-    Ok(json!({}))
-}
 pub(super) fn clear_trace() -> Result<()> {
-    let d = match dir(HOOKS) {
+    let d = match dir(RUNTIME) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         r => r?,
     };
@@ -114,6 +68,10 @@ pub(super) fn clear_trace() -> Result<()> {
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } < 0 {
         return Err(io::Error::last_os_error());
     }
+    let d = match dir(LOGS) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        r => r?,
+    };
     let name = c"jarvis_line_trace.jsonl";
     match regular(&d, "jarvis_line_trace.jsonl", libc::O_RDONLY) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -168,7 +126,8 @@ pub(super) fn replace(d: &File, name: &str, bytes: &[u8]) -> Result<()> {
     }
     let name = CString::new(name)?;
     let tmp = CString::new(format!(
-        ".jarvis-report.{}.{}.tmp",
+        "{}{:08x}{:024x}.tmp",
+        jarvis_line_native::paths::WRITE_PREFIX,
         std::process::id(),
         now_ms()
     ))?;
@@ -190,7 +149,7 @@ pub(super) fn replace(d: &File, name: &str, bytes: &[u8]) -> Result<()> {
     result
 }
 pub(super) fn prune(keep: impl Fn(&Value) -> bool) -> Result<usize> {
-    let d = match dir(HOOKS) {
+    let d = match dir(RUNTIME) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
         r => r?,
     };

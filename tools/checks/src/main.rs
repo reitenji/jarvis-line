@@ -87,5 +87,12 @@ mod tests {
     fn product_versions_match_and_unrelated_tag_is_rejected() {
         run(&["version".into()]).unwrap();
         assert!(run(&["version".into(), "v0.0.0-wrong".into()]).is_err());
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let info = plist::Value::from_file(root.join("apps/macos/JarvisLine/Resources/Info.plist")).unwrap();
+        let version = info.as_dictionary().unwrap()["CFBundleShortVersionString"].as_string().unwrap();
+        run(&["version".into(), format!("macos-v{version}")]).unwrap();
+        for tag in ["v1.4.0", "linux-v0.0.0", "windows-v0.0.0", "other-v1.5.0", "macos-v1.5.0-rc.1"] {
+            assert!(run(&["version".into(), tag.into()]).is_err());
+        }
     }
 }

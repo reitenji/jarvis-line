@@ -1,8 +1,21 @@
 # Codex instructions
 
-Jarvis Line uses Codex's `AGENTS.md` to ask for one short spoken update. Choose where Codex should read the block, then print it and paste it into that file.
+In the development build, choose **Assistants → Codex → View instructions**. The first setup proposes **Automatic**. Existing installations without a selected mode use **Manual**. To skip editing `AGENTS.md`, select **Automatic**, review the text, choose **Apply all**. The next eligible SessionStart can send the updated rules. Enable and trust the direct SessionStart hook or the updated Codex plugin. The hook passes the selected language, style and directions as session context. [Instruction modes and privacy](../apps/desktop/README.md#instruction-mode)
 
-On Windows or Mac, choose **Integrations → Codex → Copy instructions**. For [Claude Code](CLAUDE-CODE.md), choose the matching section and paste its block into `CLAUDE.md`. Each assistant has its own speech mode and **Include subagents** preference.
+In **Manual**, choose **Copy instructions** and paste the block into the file for your preferred scope. [Claude Code](CLAUDE-CODE.md) has its own setting. Existing file rules still apply in all modes.
+
+For speech, the assistant writes a visible one-sentence summary alongside the answer. It should describe what changed, a result, a blocker or the next step. The app skips replies without the marked line, even if an older setup allowed unmarked text. Permission and input alerts work independently.
+
+Choose **Assistants → Codex → Details → Check approval** to review registration and approval separately. A resumed chat can retain earlier instructions. The hook skips a matching profile on resume and sends new rules after a change. Keep using a chat that already produces the marked summary. If old language or style rules persist after a change, try a new chat.
+
+## Moving from Manual to Automatic
+
+1. Check that SessionStart is trusted. Choose **Start listening** if you previously stopped the listener.
+2. Select **Automatic** and choose **Apply all**. At the next session start, look for **instructions sent** under **Assistants → Codex → Details**.
+3. Back up the instruction file. Remove only the old spoken-line rules, including any fixed language, format and style requirements. Keep unrelated instructions such as an assistant name, coding conventions and commit rules. Review project files as well.
+4. Check the next marked reply for the selected language and style. To return to **Manual**, select it, apply the change and restore the speech block.
+
+**Stop listening** suppresses playback and new automatic instructions until you choose **Start listening**. It leaves hook approval and instruction files intact. Instructions already in a chat can still produce visible summaries. Starting again skips replies from the stopped interval.
 
 ## Choose Scope
 
@@ -17,7 +30,7 @@ Print the instruction and review the text before pasting it.
 jarvis-line instructions print codex --language "English"
 ```
 
-Install the Codex hooks with `jarvis-line install codex` or **Integrations → Codex → Connect** in the desktop app. Review the hooks in Codex, then start a new session to load the instructions.
+Install the Codex hooks with `jarvis-line install codex` or **Assistants → Codex → Connect** in the desktop app. Review the hooks in Codex, then start a new session to load the instructions.
 
 For a shorter instruction block, request the minimal style.
 
@@ -52,11 +65,10 @@ jarvis-line instructions print codex --language "Brazilian Portuguese"
 Default English instruction:
 
 ```markdown
+<!-- jarvis-line:begin -->
 ## Jarvis Line
 
-Jarvis Line is enabled for this agent.
-
-Every final assistant response must include exactly one spoken status line using this format:
+Add a spoken status line using this format:
 
 `Jarvis line: <one short spoken summary>`
 
@@ -65,13 +77,13 @@ Rules:
 - Include exactly one `Jarvis line: ...` line in every final response.
 - Include one `Jarvis line: ...` line in meaningful commentary/progress updates, such as starting work, changing approach, hitting a blocker, or verifying results.
 - Do not include more than one `Jarvis line: ...` line in a single commentary/progress message.
-- Keep each Jarvis line to one short natural sentence.
-- Use Jarvis lines only for status, completion, or the next action.
-- Do not include secrets, private data, raw logs, code, or long file contents in the Jarvis line.
+- Write one short, visible sentence summarizing the actual result, progress, blocker or next action. Avoid generic notices or copying the first sentence.
+- Place the spoken line on its own, outside code blocks and HTML comments.
+- Keep spoken content free of secrets, private data, raw logs, code, and long file contents.
 - Do not start normal messages with phrases like "Jarvis here" or similar persona announcements.
-- Keep normal user-facing text in the user's language unless there is a separate reason to switch.
-- If the response language differs from the Jarvis line language rule, only the Jarvis line is governed by this section.
+- Keep ordinary text in the user's language; the language rule above applies only to the spoken line.
 - Before sending any final response, verify that it includes exactly one `Jarvis line: ...` line.
+<!-- jarvis-line:end -->
 ```
 
 ## Language Choice

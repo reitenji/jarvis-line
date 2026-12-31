@@ -6,6 +6,14 @@ already applied, without creating files or starting a player. It caps output at
 Warm-up can discard the memory result: renders share at most one ONNX session,
 invalidate it on model replacement, and release it after `warm_tts: false`.
 
+Assistant playback and previews use the same level control for Piper, Kokoro
+and macOS system voices. With Boost Off, 100% matches the previous Strong
+setting at full volume. The slider applies linear gain from silence to that
+reference, so 50% is about 6 dB quieter. Normal and Strong multiply the gain by
+1.2 and 1.45 respectively. Peak limiting reduces the audible difference on
+loud passages. Manual exports without an assistant boost setting retain
+their original volume scale. Chimes use their own control.
+
 On macOS, Piper playback adds 750 ms of silence to the same audio stream when
 there has been no successful Piper playback in the last four seconds. This
 gives sleeping audio outputs time to wake without keeping them awake between

@@ -9,12 +9,12 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
 };
 
-// Only these two exact names, never a directory walk or a runtime lock.
+// Rotated logs are fixed names. Temporary writes have a separate narrow allowlist.
 const ROTATED: [&str; 2] = [
     "jarvis_line_watcher.log.1",
     "jarvis_line_audio_worker.log.1",
 ];
-fn rotated(path: &Path, delete: bool) -> Result<Option<u64>> {
+fn expired(path: &Path, delete: bool, age: u64) -> Result<Option<u64>> {
     let f = match OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES | if delete { DELETE } else { 0 })
         .share_mode(0)
@@ -26,7 +26,7 @@ fn rotated(path: &Path, delete: bool) -> Result<Option<u64>> {
     };
     managed::regular(&f).map_err(io::Error::other)?;
     let m = f.metadata()?;
-    if m.modified()?.elapsed().unwrap_or_default() <= Duration::from_secs(7 * 86400) {
+    if m.modified()?.elapsed().unwrap_or_default() <= Duration::from_secs(age) {
         return Ok(None);
     }
     if delete {
@@ -46,13 +46,15 @@ fn rotated(path: &Path, delete: bool) -> Result<Option<u64>> {
     }
     Ok(Some(m.len()))
 }
-pub(super) fn sweep(dir: &Path, delete: bool) -> Result<Value> {
+pub(super) fn sweep(dir: &Path, logs: &Path, delete: bool) -> Result<Value> {
     let mut counts = json!({"eligible_files":0,"eligible_bytes":0,"removed_files":0,"removed_bytes":0,"skipped_files":0,"error_count":0});
     let mut categories =
         json!({"generated_audio":counts,"runtime_temp":counts,"stale_locks":counts});
     let mut errors = vec![];
     let mut ts = None;
     let mut busy = false;
+    let mut audio = (0, 0);
+    let mut writes = (0u64, 0u64);
     if let Some(_guard) = managed::guard(dir, false).map_err(io::Error::other)? {
         let _lock = if delete {
             Some(managed::lock(&dir.join(".jarvis_line_cleanup.lock")).map_err(io::Error::other)?)
@@ -74,8 +76,12 @@ pub(super) fn sweep(dir: &Path, delete: bool) -> Result<Value> {
         if !busy {
             let mut n = 0u64;
             let mut bytes = 0u64;
+            let _logs = managed::guard(logs, false).map_err(io::Error::other)?;
             for name in ROTATED {
-                match rotated(&dir.join(name), delete) {
+                if _logs.is_none() {
+                    break;
+                }
+                match expired(&logs.join(name), delete, 7 * 86400) {
                     Ok(Some(size)) => {
                         n += 1;
                         bytes = bytes.saturating_add(size);
@@ -84,6 +90,31 @@ pub(super) fn sweep(dir: &Path, delete: bool) -> Result<Value> {
                     Err(_) => errors.push(json!({"category":"rotated_logs","name":name})),
                 }
             }
+            for folder in
+                std::iter::once(dir).chain((logs != dir && _logs.is_some()).then_some(logs))
+            {
+                for entry in std::fs::read_dir(folder)? {
+                    let entry = entry?;
+                    if !entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(jarvis_line_native::paths::runtime_write)
+                    {
+                        continue;
+                    }
+                    match expired(&entry.path(), delete, 3600) {
+                        Ok(Some(bytes)) => {
+                            writes.0 += 1;
+                            writes.1 = writes.1.saturating_add(bytes)
+                        }
+                        Ok(None) => (),
+                        Err(_) => {
+                            errors.push(json!({"category":"runtime_temp","name":"private write"}))
+                        }
+                    }
+                }
+            }
+            audio = crate::location::scratch::sweep(dir, delete).map_err(io::Error::other)?;
             counts["eligible_files"] = n.into();
             counts["eligible_bytes"] = bytes.into();
             counts["error_count"] = errors.len().into();
@@ -102,12 +133,34 @@ pub(super) fn sweep(dir: &Path, delete: bool) -> Result<Value> {
     }
     categories["rotated_logs"] = counts.clone();
     let mut out = counts;
+    for (kind, (n, bytes)) in [("generated_audio", audio), ("runtime_temp", writes)] {
+        for (k, count) in [
+            ("eligible_files", n),
+            ("eligible_bytes", bytes),
+            ("removed_files", if delete { n } else { 0 }),
+            ("removed_bytes", if delete { bytes } else { 0 }),
+        ] {
+            categories[kind][k] = count.into();
+            out[k] = out[k]
+                .as_u64()
+                .unwrap_or_default()
+                .saturating_add(count)
+                .into();
+        }
+        let errors = errors.iter().filter(|e| e["category"] == kind).count() as u64;
+        categories[kind]["error_count"] = errors.into();
+        categories["rotated_logs"]["error_count"] = categories["rotated_logs"]["error_count"]
+            .as_u64()
+            .unwrap_or_default()
+            .saturating_sub(errors)
+            .into();
+    }
     out["categories"] = categories;
     out["errors"] = errors.into();
     out["mode"] = if delete { "run" } else { "status" }.into();
     out["already_running"] = busy.into();
     out["last_success_at"] = json!(ts);
-    out["scope"] = "rotated_logs".into();
+    out["scope"] = "rotated_logs_private_writes_and_jobs".into();
     Ok(out)
 }
 pub(super) fn run(rest: &[OsString]) -> Result<u8> {
@@ -117,12 +170,16 @@ pub(super) fn run(rest: &[OsString]) -> Result<u8> {
         ["run"] => true,
         _ => return Err(invalid("expected status or run")),
     };
-    let out = sweep(&files::hooks()?, delete)?;
+    let out = sweep(
+        &files::hooks()?,
+        &crate::location::active_path(files::LOGS).map_err(io::Error::other)?,
+        delete,
+    )?;
     if a.flag("--json") {
         println!("{out}");
     } else {
         println!(
-            "Rotated logs older than seven days: {} eligible, {} removed, {} errors.",
+            "Old rotated logs, abandoned writes and audio jobs. {} eligible, {} removed, {} errors.",
             out["eligible_files"], out["removed_files"], out["error_count"]
         );
         if out["already_running"] == true {
@@ -136,6 +193,26 @@ pub(super) fn run(rest: &[OsString]) -> Result<u8> {
 mod tests {
     use super::*;
     use std::{fs, time::SystemTime};
+    #[test]
+    fn only_expired_runtime_writes_are_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let logs = tempfile::tempdir().unwrap();
+        let user = root.path().join(".jl-write-notes.tmp");
+        fs::write(&user, b"user").unwrap();
+        for dir in [root.path(), logs.path()] {
+            let tmp = crate::runtime_log::temporary(dir).unwrap();
+            tmp.as_file()
+                .set_modified(SystemTime::now() - Duration::from_secs(3700))
+                .unwrap();
+            tmp.keep().unwrap();
+        }
+        assert_eq!(
+            sweep(root.path(), logs.path(), true).unwrap()["categories"]["runtime_temp"]
+                ["removed_files"],
+            2
+        );
+        assert_eq!(fs::read(user).unwrap(), b"user");
+    }
     #[test]
     fn removes_only_old_single_link_rotated_logs() {
         let dir = tempfile::tempdir().unwrap();
@@ -152,14 +229,14 @@ mod tests {
             .unwrap()
             .set_modified(SystemTime::now() - Duration::from_secs(8 * 86400))
             .unwrap();
-        assert_eq!(sweep(root, false).unwrap()["eligible_bytes"], 5);
+        assert_eq!(sweep(root, root, false).unwrap()["eligible_bytes"], 5);
         let other = root.join("keep");
         fs::hard_link(&old, &other).unwrap();
-        assert_eq!(sweep(root, true).unwrap()["error_count"], 1);
+        assert_eq!(sweep(root, root, true).unwrap()["error_count"], 1);
         assert!(old.exists() && other.exists());
         fs::remove_file(other).unwrap();
-        assert_eq!(sweep(root, true).unwrap()["removed_files"], 1);
+        assert_eq!(sweep(root, root, true).unwrap()["removed_files"], 1);
         assert!(!old.exists() && fresh.exists() && active.exists());
-        assert!(sweep(root, false).unwrap()["last_success_at"].is_number());
+        assert!(sweep(root, root, false).unwrap()["last_success_at"].is_number());
     }
 }

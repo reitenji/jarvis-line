@@ -71,8 +71,8 @@ fn perform(
     if !update_on && !cleanup_on {
         return Ok(idle());
     }
-    let dir = p.hooks();
-    let _guard = managed::guard(&dir, false)
+    let dir = p.runtime().map_err(io::Error::other)?;
+    let _guard = managed::guard(&dir, true)
         .map_err(io::Error::other)?
         .ok_or_else(|| io::Error::other("Profile disappeared"))?;
     // A manual check can wait for the bounded eight-second release request.
@@ -172,7 +172,7 @@ pub(super) fn manual() -> Result<Value> {
 pub(super) fn tick() -> Result<u8> {
     let p = Paths::load().map_err(io::Error::other)?;
     let result = perform(&p, false, now(), update::release, |dir| {
-        let v = cleanup::sweep(dir, true)?;
+        let v = cleanup::sweep(dir, &p.logs().map_err(io::Error::other)?, true)?;
         if v["already_running"] == true || v["error_count"] != 0 {
             return Err(io::Error::other("Cleanup unavailable"));
         }
@@ -219,12 +219,12 @@ mod tests {
         };
         assert!(tick(false, 1000)["release"].is_null());
         assert!(!p.hooks().exists());
-        std::fs::create_dir_all(p.hooks()).unwrap();
+        std::fs::create_dir_all(p.settings_dir()).unwrap();
         let cfg = |v: Value| std::fs::write(p.primary(), v.to_string()).unwrap();
         cfg(json!({"update_check_enabled":false,"cleanup_enabled":false}));
         tick(false, 1000);
         assert_eq!((checks.get(), sweeps.get()), (0, 0));
-        assert_eq!(std::fs::read_dir(p.hooks()).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(p.settings_dir()).unwrap().count(), 1);
         cfg(json!({"update_check_interval_hours":1,"cleanup_interval_hours":168}));
         assert_eq!(tick(false, 1000)["release"]["available"], true);
         assert_eq!(tick(true, 1002)["release"]["latest"], "42.0.0");
@@ -242,7 +242,7 @@ mod tests {
         tick(false, 9000);
         assert_eq!((checks.get(), sweeps.get()), (4, 1));
         std::fs::write(
-            p.hooks().join(".jarvis_line_cleanup_state.json"),
+            p.runtime().unwrap().join(".jarvis_line_cleanup_state.json"),
             br#"{"last_success_ts":605500}"#,
         )
         .unwrap();
@@ -257,9 +257,11 @@ mod tests {
             home: tmp.path().join("home"),
             local: tmp.path().join("local"),
         };
-        std::fs::create_dir_all(p.hooks()).unwrap();
+        std::fs::create_dir_all(p.settings_dir()).unwrap();
         std::fs::write(p.primary(), b"{}").unwrap();
-        let _held = managed::lock(&p.hooks().join(".jarvis_line_maintenance.lock")).unwrap();
+        std::fs::create_dir_all(p.runtime().unwrap()).unwrap();
+        let _held =
+            managed::lock(&p.runtime().unwrap().join(".jarvis_line_maintenance.lock")).unwrap();
         let idle = perform(
             &p,
             false,
@@ -269,6 +271,10 @@ mod tests {
         )
         .unwrap();
         assert!(idle["release"].is_null());
-        assert!(!p.hooks().join(".jarvis_line_maintenance.json").exists());
+        assert!(!p
+            .runtime()
+            .unwrap()
+            .join(".jarvis_line_maintenance.json")
+            .exists());
     }
 }

@@ -287,10 +287,14 @@ fn speak_with(backend: &str, cfg: &Value, text: &str, g: &Guard) -> SpeechResult
                 )));
             }
             if cfg["command_mode"] == "file" {
-                let wav = tempfile::Builder::new()
+                let work = super::super::AudioJob::new()?;
+                let mut wav = tempfile::Builder::new()
+                    .prefix("jarvis_")
                     .suffix(".wav")
-                    .tempfile()?
-                    .into_temp_path();
+                    .tempfile_in(work.path())?;
+                work.track(wav.as_file(), wav.path())?;
+                wav.disable_cleanup(true);
+                let wav = wav.into_temp_path();
                 child(
                     custom_command(cfg, "command", text, &wav)?,
                     None,
@@ -333,27 +337,35 @@ fn speak_with(backend: &str, cfg: &Value, text: &str, g: &Guard) -> SpeechResult
             }
             let mut selected = cfg.clone();
             selected["tts"] = backend.into();
-            let wav = jarvis_line_native::voices::synthesize_wav(&selected, text)
-                .map_err(|_| io::Error::other("offline synthesis failed"))?;
+            let check = || {
+                super::super::playback_check(cfg, backend)
+                    .map_err(|_| SpeechError::Terminal(invalid("model_unavailable")))
+            };
+            let strict = check()?;
+            let wav =
+                jarvis_line_native::voices::synthesize_wav(&selected, text).map_err(|_| {
+                    if strict {
+                        SpeechError::Terminal(invalid("model_unavailable"))
+                    } else {
+                        SpeechError::BeforePlayback(io::Error::other("offline synthesis failed"))
+                    }
+                })?;
+            if strict {
+                check()?;
+            }
             play_bytes(cfg, &wav, g)
         }
         _ => Err(invalid("unsupported Windows speech provider").into()),
     }
 }
-pub(super) fn chime(cfg: &Value, g: &Guard) -> io::Result<()> {
+pub(super) fn chime(cfg: &Value, tone: &str, g: &Guard) -> io::Result<()> {
     let vol = number(cfg, "final_chime_volume", 1.)?.clamp(0., 1.);
     if vol == 0. {
         return Ok(());
     }
     audio_output::available(cfg).map_err(io::Error::other)?;
-    let mut bytes = vec![0; 44 + 8640 * 2];
-    let len = unsafe {
-        jarvis_line_native::chime::jarvis_line_chime_wav(vol, bytes.as_mut_ptr(), bytes.len())
-    };
-    if len == 0 {
-        return Err(invalid("could not render chime"));
-    }
-    play_bytes(cfg, &bytes[..len], g).map_err(Into::into)
+    let bytes = jarvis_line_native::chime::render(tone, vol);
+    play_bytes(cfg, &bytes, g).map_err(Into::into)
 }
 fn selected_output(cfg: &Value) -> Result<&str, SpeechError> {
     audio_output::selected(cfg).map_err(|e| SpeechError::Terminal(invalid(e)))

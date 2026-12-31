@@ -10,25 +10,25 @@ pub(super) fn conversational(v: &Value) -> bool {
     matches!(v["type"].as_str(), Some("assistant" | "user"))
 }
 
-// Models sometimes wrap the marker line in Markdown emphasis, code or a quote.
 pub(super) fn speak(phase: &str, body: &str, cfg: &Value) -> Option<Action> {
-    let decoration = |c: char| c.is_whitespace() || "*_`>".contains(c);
-    let plain: Vec<&str> = body
-        .lines()
-        .map(|l| l.trim_start_matches(decoration))
-        .collect();
-    let line = select(&plain.join("\n"), cfg)?;
-    let line = line.trim_matches(|c: char| c.is_whitespace() || "*_`".contains(c));
-    (!line.is_empty()).then(|| Action::Speak {
+    select(body, cfg).map(|line| Action::Speak {
         phase: phase.into(),
-        line: line.into(),
+        line,
         kind: None,
         token: None,
     })
 }
 
+pub(super) fn sidechain(v: &Value) -> bool {
+    v["isSidechain"] == true
+}
+
+pub(super) fn hook_child(p: &Value) -> bool {
+    sidechain(p) || !p["agent_id"].is_null()
+}
+
 pub(super) fn action(v: &Value, cfg: &Value) -> Option<Action> {
-    if v["isSidechain"] == true && !jarvis_line_native::integrations::subagents(cfg, "claude") {
+    if sidechain(v) && !jarvis_line_native::integrations::subagents(cfg, "claude") {
         return None;
     }
     let m = &v["message"];
@@ -59,7 +59,7 @@ pub(super) fn action(v: &Value, cfg: &Value) -> Option<Action> {
                 }
                 return Some(Action::Speak {
                     phase: "attention".into(),
-                    line: attention::input(cfg, q),
+                    line: attention::input(cfg, "claude", q),
                     kind: Some("input_required"),
                     token: token(&b["id"]),
                 });
@@ -81,21 +81,28 @@ pub(super) fn action(v: &Value, cfg: &Value) -> Option<Action> {
 }
 
 pub(super) fn hook_action(p: &Value, event: &str, cfg: &Value) -> Option<Action> {
+    let child = hook_child(p);
     if !jarvis_line_native::integrations::enabled(cfg, "claude")
-        || (!p["agent_id"].is_null() && !jarvis_line_native::integrations::subagents(cfg, "claude"))
-        || !super::events::hook_current(cfg, "claude", !p["agent_id"].is_null(), p)
+        || (child && !jarvis_line_native::integrations::subagents(cfg, "claude"))
+        || !super::events::hook_current(cfg, "claude", child, p)
     {
         return None;
     }
     match event {
         "Stop" => speak("final", p["last_assistant_message"].as_str()?, cfg),
-        "PermissionRequest"
-            if cfg["attention_enabled"] == true && cfg["speech_enabled"] != false =>
-        {
-            let (line, kind) = match p["tool_name"].as_str().unwrap_or("") {
+        "PermissionRequest" if cfg["speech_enabled"] != false => {
+            let kind = match p["tool_name"].as_str().unwrap_or("") {
                 "AskUserQuestion" => return None,
-                "ExitPlanMode" => (attention::input(cfg, &json!({})), "input_required"),
-                _ => (attention::permission(cfg, p), "permission_request"),
+                "ExitPlanMode" => "input_required",
+                _ => "permission_request",
+            };
+            if !jarvis_line_native::integrations::request_enabled(cfg, "claude", kind, child) {
+                return None;
+            }
+            let line = if kind == "input_required" {
+                attention::input(cfg, "claude", &json!({}))
+            } else {
+                attention::permission(cfg, "claude", p)
             };
             Some(Action::Speak {
                 phase: "attention".into(),
@@ -122,6 +129,30 @@ mod tests {
     fn reply(stop: &str, text: &str) -> Value {
         json!({"type":"assistant","isSidechain":false,"message":{"role":"assistant","model":"claude-x",
             "content":[{"type":"text","text":text}],"stop_reason":stop}})
+    }
+
+    #[test]
+    fn hook_preserves_sidechain_without_an_agent_id() {
+        let p = json!({"isSidechain":true,"last_assistant_message":"Jarvis line: Done."});
+        let mut cfg = json!({"integration_claude_enabled":true});
+        assert!(hook_action(&p, "Stop", &cfg).is_none());
+        cfg["integration_claude_subagents"] = true.into();
+        assert!(hook_action(&p, "Stop", &cfg).is_some());
+    }
+
+    #[test]
+    fn hook_separates_plan_questions_from_permission_requests() {
+        let mut cfg = json!({"integration_claude_enabled":true,
+            "integration_claude_speak_mode":"requests_only", "integration_claude_request_kind":"input_required"});
+        let request = |tool: &str, cfg: &Value| {
+            hook_action(&json!({"tool_name": tool}), "PermissionRequest", cfg).is_some()
+        };
+        assert!(request("ExitPlanMode", &cfg));
+        assert!(!request("Bash", &cfg));
+        cfg["integration_claude_request_kind"] = "permission_request".into();
+        assert!(request("Bash", &cfg));
+        assert!(!request("ExitPlanMode", &cfg));
+        assert!(!request("AskUserQuestion", &cfg));
     }
 
     #[test]

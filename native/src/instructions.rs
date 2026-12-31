@@ -117,6 +117,15 @@ pub fn command(args: &[OsString]) -> Result<(), String> {
             _ => return Err(format!("invalid instructions option: {key}")),
         }
     }
+    // Validate synchronized configuration before touching the instruction file.
+    let saved = sync.then(crate::management::load_config).transpose()?;
+    let explicit_language = values.iter().any(|key| key == "--language");
+    if action == "install" && !explicit_language {
+        if let Some(previous) = saved.as_ref().and_then(|cfg| cfg["line_language"].as_str()) {
+            language = previous;
+            values.extend([OsString::from("--language"), OsString::from(previous)]);
+        }
+    }
     let snippet = snippet(&values).ok_or("invalid target, style or full language name")?;
     let path = path.unwrap_or_else(|| {
         Path::new(match target {
@@ -160,15 +169,18 @@ pub fn command(args: &[OsString]) -> Result<(), String> {
             },
             path.display()
         );
+        // Re-running install with no language choice must not reset an existing profile.
+        if !changed && !apply_tts && !explicit_language {
+            return Ok(());
+        }
     }
-    if sync {
+    if let Some(cfg) = saved.as_ref() {
         let language = match language.to_ascii_lowercase().as_str() {
             "english" => "English",
             "turkish" => "Turkish",
             _ => language,
         };
         let mut patch = serde_json::json!({"line_language":language});
-        let cfg = crate::management::load_config()?;
         if language == "English" && (apply_tts || cfg["tts"] == "kokoro") {
             patch["lang"] = "en-gb".into();
         }

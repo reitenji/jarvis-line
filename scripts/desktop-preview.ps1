@@ -63,7 +63,7 @@ if ($IsWindows) {
     [void][IO.Directory]::CreateDirectory("$app/Contents/MacOS")
     [void][IO.Directory]::CreateDirectory($resources)
     Copy-Item -LiteralPath "$mac/Resources/Info.plist" -Destination $plist
-    Copy-Item -LiteralPath "$mac/Resources/AppIcon.icns" -Destination $resources
+    /bin/bash "$mac/scripts/compile-icon.sh" "$app/Contents"
     plutil -replace CFBundleIdentifier -string 'dev.jarvisline.gpui.preview' $plist
     plutil -replace CFBundleName -string 'Jarvis Line Preview' $plist
     plutil -replace CFBundleShortVersionString -string ($version.Split('-')[0]) $plist

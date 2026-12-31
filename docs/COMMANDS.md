@@ -9,9 +9,8 @@ Use the CLI bundled with your desktop app. On Mac, replace `jarvis-line` with
 In Windows PowerShell, use `& "$env:LOCALAPPDATA\Programs\Jarvis Line\bin\jarvis-line.exe"`
 for the MSI installation or `.\bin\jarvis-line.exe` from the extracted portable folder.
 
-Examples showing settings under `~/.codex/hooks/` refer to Windows or legacy
-installs; Linux now uses the XDG config directory. See [Configuration](CONFIGURATION.md)
-for each platform's active config and model paths.
+The storage examples use the development CLI on macOS. See [Storage](STORAGE.md)
+for Windows and Linux paths. The v1.4.0 downloads predate the `storage` commands.
 
 ## `help`
 
@@ -131,6 +130,8 @@ jarvis-line setup apply --stdin --json < plan.json
 }
 ```
 
+The development desktop adds two optional fields together to the version 1 request. For example, `"profile_voice": {"tts":"system","system_voice":"Yelda"}` pairs with `"instruction_mode":"automatic"` for a Turkish Codex profile. The engine must match `tts`. Automatic and Off require global scope. Antigravity requires Manual. Reapplying a profile preserves existing global playback preferences and other assistants. The desktop checks model selections against the local library. Omitting both fields keeps the original global setup behavior.
+
 Setup plan input is limited to `65,536` UTF-8 bytes, rejects unknown fields,
 and validates backend compatibility before config or network mutation. Failure
 responses remain versioned JSON on stdout with a non-zero exit code. The machine
@@ -166,7 +167,7 @@ jarvis-line doctor
 
 ```text
 Jarvis Line doctor
-[OK] config - ~/.codex/hooks/jarvis_line_config.json
+[OK] config - ~/Library/Application Support/Jarvis Line/config.json
 [OK] Codex hooks.json - ~/.codex/hooks.json
 [OK] watcher process - pid=12345
 [OK] audio worker process - pid=12346
@@ -180,7 +181,7 @@ Next: Jarvis Line is healthy. Use `jarvis-line tts test` to test speech.
 jarvis-line audio devices --json
 ```
 
-List local playback devices without playing a test tone. The `devices` array contains an `id` and display `name` for each endpoint on Windows or macOS. Linux returns an empty array. Use **Voice → Output device** to save a selection. An empty `output_device` follows the system default. If an explicit device is missing, Jarvis skips playback to avoid sending speech to other speakers.
+List local playback devices without playing a test tone. The `devices` array contains an `id` and display `name` for each endpoint on Windows or macOS. Linux returns an empty array. Use **Settings → Output device** to save a selection. An empty `output_device` follows the system default. If an explicit device is missing, Jarvis skips playback to avoid sending speech to other speakers.
 
 ## `status`
 
@@ -264,16 +265,11 @@ successful deletion. The `errors` field contains at most 50 redacted error
 names. Human-readable output says `Cleanup already running; no action taken.`
 for the safe no-op.
 
-Windows cleanup covers eligible rotated logs only. On Mac and Linux,
-cleanup considers fixed Jarvis Line locations with generated audio older than
-10 minutes for a manual run, recognized temporary artifacts older than one
-hour, rotated logs older than seven days, and stale locks only when their owner
-is proven dead. It skips symlinks, unknown names, nested content, and active
-or changed entries. Configuration, hook definitions, queue/state/cache files,
-current logs and trace, Kokoro models and voices, custom TTS/output paths,
-support reports, and other user files are excluded. For the rare failed lock
-recovery, cleanup uses a bounded fixed quarantine; manual intervention is only
-needed if that recovery cannot complete.
+Cleanup considers verified, abandoned private audio jobs after ten minutes,
+recognized temporary writes after an hour and rotated logs after seven days.
+It skips active files, changed entries, links and unrecognized content.
+Settings, snapshots, backups, voices, retained exports and old model directories
+stay in place. See [retention](STORAGE.md#retention) for details.
 
 ## `update`
 
@@ -316,11 +312,7 @@ The CLI commands `update apply` and `update install` print manual upgrade instru
 jarvis-line start
 ```
 
-```text
-Config written: ~/.codex/hooks/jarvis_line_config.json
-Started Jarvis Line runtime.
-Next: run `jarvis-line doctor` to verify the runtime.
-```
+Run `jarvis-line status` to check the listener. Use `jarvis-line storage paths --json` to inspect the active settings and runtime paths. Starting the listener does not migrate settings.
 
 ## `stop`
 
@@ -328,10 +320,7 @@ Next: run `jarvis-line doctor` to verify the runtime.
 jarvis-line stop
 ```
 
-```text
-Stop requested. New launches are disabled.
-Next: run `jarvis-line start` to start it again.
-```
+Use `jarvis-line status` to confirm shutdown before migrating or updating.
 
 The watcher and worker exit cooperatively. Audio that already started may
 finish. If an unresponsive or pre-upgrade process is still alive, the CLI
@@ -346,12 +335,7 @@ application/process or log out and back in before starting the new runtime.
 jarvis-line restart
 ```
 
-```text
-Stop requested. New launches are disabled.
-Selected TTS: kokoro
-Config written: ~/.codex/hooks/jarvis_line_config.json
-Watcher launch: OK
-```
+This requests a restart using the current settings. For a storage transition, stop the runtime and follow the [reviewed procedure](STORAGE.md#switch-an-existing-installation).
 
 ## `queue`
 
@@ -371,7 +355,7 @@ jarvis-line logs tail watcher --lines 40
 ```
 
 ```text
-==> ~/.codex/hooks/jarvis_line_watcher.log <==
+==> ~/Library/Logs/Jarvis Line/jarvis_line_watcher.log <==
 1715520000.123 watcher-start
 1715520001.456 queued-audio phase=final message_id=...
 ```
@@ -466,6 +450,14 @@ versioned result containing `ok`, `changed`, a safe summary, and a fresh
 snapshot. Full queue clearing remains the separate explicit `queue clear`
 command.
 
+## `notify`
+
+The development runtime accepts a [Codex Stop](https://learn.chatgpt.com/docs/hooks) event on standard input. A custom Stop hook can run `jarvis-line notify` with the absolute path to the CLI. It must pass the original JSON on standard input. A valid session ID and a marked summary in `last_assistant_message` are required. Empty or unmarked Stop messages leave the queue unchanged.
+
+On macOS and Linux, a legacy completion notification without an answer no longer replays the last cached summary. Keep the watcher running or send a fresh marked answer. Explicit progress phases are ignored by this command.
+
+Direct setup and the bundled plugin still register SessionStart and PermissionRequest. Stop is optional. The watcher continues to handle progress and completions. Stop and the watcher share the same delivery checks and duplicate window. Leave duplicate filtering enabled when using both.
+
 ## `emit`
 
 To test a Codex status update manually, submit a spoken event.
@@ -495,7 +487,7 @@ jarvis-line emit \
 Queued Jarvis Line event for codex.
 ```
 
-Attention events are accepted only when `attention_enabled` is true. A valid
+Attention events require enabled request alerts or the assistant’s `requests_only` mode. A valid
 event still exits `0` when speech, quiet-time, or runtime policy intentionally
 skips playback.
 
@@ -584,7 +576,7 @@ Patch only the settings you want to change. This example keeps Codex completions
 echo '{"codex":{"speak_mode":"final_only","subagents":false},"claude":{"speak_mode":"commentary_and_final"}}' | jarvis-line integrations patch --stdin --json
 ```
 
-`enabled` and `subagents` take booleans. `speak_mode` accepts `inherit`, `final_only`, `commentary_and_final` or `off`. `registered` is read-only. A patch returns the resulting state of both assistants. It leaves the hook registrations alone. See [assistant settings](CONFIGURATION.md#assistant-settings).
+`enabled` and `subagents` take booleans. `speak_mode` accepts `inherit`, `final_only`, `commentary_only`, `commentary_and_final`, `requests_only` or `off`. Codex and Claude Code can report requests. `registered` is read-only. A patch returns the resulting state of both assistants. It leaves the hook registrations alone. See [assistant settings](CONFIGURATION.md#assistant-settings).
 
 ## `install`
 
@@ -599,7 +591,7 @@ jarvis-line install codex
 Installed or refreshed Codex SessionStart and PermissionRequest hooks.
 ```
 
-For [Antigravity](ANTIGRAVITY.md) on macOS and Linux, run `jarvis-line install antigravity` and paste the `agents` instruction block into `AGENTS.md`.
+For [Antigravity](ANTIGRAVITY.md) on macOS and Linux from `main`, run `jarvis-line install antigravity` and paste the `agents` instruction block into `AGENTS.md`. This command is unavailable in v1.4.0 and on Windows.
 
 For [Claude Code](CLAUDE-CODE.md), register its hooks and opt in to spoken updates. Review the printed block and paste it into `CLAUDE.md`.
 
@@ -614,15 +606,20 @@ Start a new local session after changing hooks or instructions. Use `jarvis-line
 
 Remove Claude Code hooks and disable transcript speech for Claude Code with `jarvis-line uninstall claude`. This leaves Codex settings in place.
 
-Use **Voice → Voice options** on either desktop to remove an eligible download. On macOS, the bundled CLI also offers explicit app-data cleanup. Review the list first. The last command requests removal of all eligible app-managed data, including settings and models.
+Use **Speech → Voice Library → Installed → Manage** to remove an eligible
+download. On macOS the bundled CLI also provides a confirmed cleanup step
+before removing the app. Review the list before running cleanup.
 
 ```bash
 jarvis-line voice list --json
-jarvis-line voice uninstall piper --yes --json
 jarvis-line voice uninstall-app --yes --json
 ```
 
-The list reports which app-managed voices are removable. Check the `ok` flag and `detail` in the result, then quit the Mac app and move it to Trash. Unmanaged CLI installs, custom model paths and agent instructions are preserved. On Windows, use [Windows Settings or the portable removal steps](../apps/windows/README.md#remove-jarvis-line).
+The default keeps settings, backups, personal voices and downloads.
+Add `--remove-voices` only to remove verified, unused official downloads.
+For a single eligible download use `jarvis-line voice uninstall piper --yes --json`.
+Check `ok` and `detail` before moving the Mac app to Trash. On Windows use
+[Windows Settings or the portable removal steps](../apps/windows/README.md#remove-jarvis-line).
 
 To disconnect the standalone Codex integration only:
 
@@ -634,16 +631,18 @@ jarvis-line uninstall codex
 Removed 1 Codex hook(s).
 ```
 
-## `migrate-config`
+## `storage`
 
 ```bash
-jarvis-line migrate-config
+jarvis-line storage paths --json
+jarvis-line storage migrate --preview
 ```
 
-```text
-Wrote migrated config: ~/.codex/hooks/jarvis_line_config.json
-Next: run `jarvis-line doctor`.
-```
+Inspect the active settings, runtime and log locations. Stop the listener and
+close every manager before a transition. Follow the [storage guide](STORAGE.md)
+to review and apply a specific proof. To switch the runtime back, start with
+`jarvis-line storage rollback --preview`. Both operations keep speech disabled.
+The old command to remove legacy settings is retired.
 
 ## `config`
 
@@ -662,6 +661,30 @@ jarvis-line config set final_chime_volume 0.6
 ```text
 Set final_chime_volume = 0.6
 ```
+
+### Recover a changed volume device number
+
+Development CLI on macOS and Linux only. Use this only after a known volume remount where the settings directory and files kept their original inodes. Quit writers and back up the entire settings directory, including hidden files, before applying a repair.
+
+1. Run `jarvis-line config recover-ownership --check`. This reads the existing ownership record, directory and recorded files. It checks ownership, permissions, inode identities and file hashes. A successful check prints a proof and a proposed backup name without writing either file.
+2. Review that result. Only for the same confirmed remount, run `jarvis-line config recover-ownership --apply <proof>` with the returned proof. The CLI rechecks the evidence, backs up the exact old record and updates only the recorded device numbers. Keep the backup private.
+3. Reopen Settings and confirm that a saved preference survives a restart. If either command fails, stop and inspect the original backup and any concurrent edits. Never delete or regenerate the ownership record to force a save.
+
+An existing link to the exact primary settings path can coexist with ordinary saves. The app retains a previously recorded file only when its identity and contents still match. A link never proves ownership. If a competing legacy file or a changed link is detected, preserve both locations and review them before retrying.
+
+In-place repair still refuses legacy settings links and files, including a separate legacy profile file. On Mac, use the isolated import below for portable preferences. If its destination is occupied, leave that copy intact. A separately reviewed backup can be imported in a fresh private staging area. Recheck project mute rules and select local models again while speech and connections are off.
+
+### Preview an isolated settings import on Mac
+
+Development CLI only. Use this when the original file cannot be proven to belong to the app. The active configuration and its ownership record stay in place. This flow has no activation step.
+
+1. Run `jarvis-line config import-preferences --preview` to read only the primary `~/Library/Application Support/Jarvis Line/config.json`. Review the source, target, counts by category, excluded items and safety overrides. The preview prints a local proof without printing preference values. Keep the proof private. No directory is created.
+2. Only after reviewing the preview and verifying a separate backup, use `jarvis-line config import-preferences --stage <proof>` to create an **inactive** copy in `~/Library/Application Support/Jarvis Line Import`. A changed source or existing destination stops the operation. Review a new preview if the source changed.
+3. Leave the active directory and old hooks alone. To cancel, leave the inactive copy unused. Never merge the two directories, overwrite an existing file or transplant a receipt. An interruption can leave an ignored private staging directory. Inspect it separately before cleanup.
+
+The reader requires a private, unlinked regular file (0600, at most 64 KiB) in the user's private app directory (0700). It rejects ambiguous JSON, invalid preference values and redirected paths. It never reads a fallback through legacy links. Only the new file receives a new ownership record. The new directory appears in one no-overwrite rename.
+
+The copy can retain language, style, selected system voices, per-assistant speech options, volume and quiet hours. It starts with system TTS and disables speech, connections, scheduled cleanup and updates. Local model paths, external commands, custom instructions, project rules, named backup profiles, hook registrations and trust choices stay out. Select local voices again before any separately authorized activation.
 
 ## `instructions`
 
@@ -697,6 +720,7 @@ require this export.
 
 ```bash
 jarvis-line tts test --text "Jarvis line test is ready."
+jarvis-line tts test --assistant codex --text "Testing the saved Codex voice."
 ```
 
 This tests the selected voice on the actual output device; terminal output

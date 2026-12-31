@@ -71,7 +71,7 @@ fn external_workflow_actions_are_pinned_and_no_step_uses_the_old_cli() {
 
 #[cfg(unix)]
 #[test]
-fn shell_adapter_only_forwards_input_to_a_marked_permission_hook() {
+fn shell_adapter_only_forwards_events_to_a_marked_runtime() {
     use std::{
         io::Write,
         os::unix::fs::PermissionsExt,
@@ -110,7 +110,7 @@ fn shell_adapter_only_forwards_input_to_a_marked_permission_hook() {
         fs::read_to_string(home.join("args")).unwrap(),
         "plugin-hook\nSessionStart\n"
     );
-    assert_eq!(fs::read(home.join("input")).unwrap(), b"");
+    assert_eq!(fs::read(home.join("input")).unwrap(), b"private fixture");
     fire("PermissionRequest");
     assert_eq!(
         fs::read_to_string(home.join("args")).unwrap(),
@@ -210,7 +210,11 @@ fn windows_adapter_only_dispatches_to_a_marked_runtime() {
     fire("SessionStart", None);
     assert_eq!(
         fs::read(&install_receipt).unwrap(),
-        b"plugin-hook\n--if-unclaimed\nSessionStart\n\n"
+        [
+            b"plugin-hook\n--if-unclaimed\nSessionStart\n\n".as_slice(),
+            input
+        ]
+        .concat()
     );
     fs::remove_file(&install_receipt).unwrap();
 

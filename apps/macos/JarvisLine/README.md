@@ -12,23 +12,35 @@ To upgrade from an earlier interface, stop listening and quit the old app before
 
 ## Setup Assistant
 
+In the [development build](../../desktop/README.md#first-launch), pick an assistant, language and voice. Open **Test voice** and review or edit the sample before choosing **Play sample**. Under **Playback**, **Speech for all assistants** controls previews and live updates. Review pending changes before choosing **Apply all**. **Connections → Speak updates** controls live speech for one assistant. Review the proposed connection, automatic instructions and startup before applying. In Codex, review `/hooks` and approve only commands you trust. Return to **Overview** and choose **Check again**. With listening on, start a new chat and ask for a spoken summary of 2 + 2. If you use the Codex plugin, turn off direct hooks in **Advanced settings**.
+
+In the development build, use **Overview** for the listener, **Assistants** for voices and events, **Voice Library → My voices** for model files and **Activity** for the queue and recent outcomes. See the [desktop controls](../../desktop/README.md#everyday-controls) for error copying and keyboard shortcuts.
+
+After upgrading, open **Overview → Review voices** to see which [previous models](../../../docs/STORAGE.md#voices-from-an-earlier-version) were verified and copied to `~/Library/Application Support/Jarvis Line/Voices/`. Earlier versions retain their originals. Choose **Got it** to dismiss the notice. You can reopen it under **My voices → Earlier versions**.
+
+For v1.4.0, follow these steps.
+
 1. Open **General → Setup Assistant**. Choose an installed system voice or review the license to download English Piper or Kokoro. Choose your assistant. Select **Start listening after setup**, review your choices and choose **Apply setup**.
 2. Check **Integrations**. If you skipped direct registration during setup, choose **Connect** for the assistant you use. Review both Codex commands under `/hooks`, or confirm account-wide access for Claude Code. If you use the [optional Codex plugin](../../../docs/CODEX-PLUGIN.md), leave direct Codex hooks off.
-3. Choose **Copy instructions** under the assistant you use. Paste the block into [`AGENTS.md`](../../../docs/INSTRUCTIONS.md) or [`CLAUDE.md`](../../../docs/CLAUDE-CODE.md) and start a new local session.
+3. Choose **View instructions**. For manual setup, choose **Copy instructions** under the assistant you use. Paste the block into [`AGENTS.md`](../../../docs/INSTRUCTIONS.md) or [`CLAUDE.md`](../../../docs/CLAUDE-CODE.md) and start a new local session.
 
 ## Everyday controls
 
 Click the waveform to check the queue, test your voice or stop listening. Right-click to open the native menu. **General → Show in Dock** controls the Dock icon. Closing Settings keeps the menu bar controls available.
 
-**Speech** sets the global speech mode, volume of the completion chime, quiet hours and attention alerts. Under **Integrations**, each assistant has its own speech mode and **Include subagents** switch. Both switches start off. Use **Voice → Voice options** for the system voice, local downloads and fallback playback. [All desktop controls](../../desktop/README.md#everyday-controls)
+Under **Speech**, choose an assistant to set its voice, language, speaking style, volume and **Include subagents**. In the development build, **When to speak** has separate switches for progress, final summaries, permission requests and questions in Codex and Claude Code. Use **Playback** for shared controls and **Voice Library** for downloads, local files and engine settings. [All desktop controls](../../desktop/README.md#everyday-controls)
+
+To follow your Mac’s voice, choose **Speech → your assistant → Voice and model → Read & Speak (Default)**, then **Apply** and **Test voice**. This leaves the voice name unset so macOS can use the voice selected in **System Settings → Accessibility → Read & Speak**, including a Siri voice when available. All assistants using this default share the Mac’s voice. You can’t assign a different Siri voice to each assistant. Set the Mac’s speech language to match the assistant. Choosing a named voice such as Yelda overrides the default for that profile.
+
+The picker puts installed Mac voices for the profile language first. Other system voices remain available. After you [add Mac voices](https://support.apple.com/guide/mac-help/mchlp2290/mac), return to **Speech** and choose **Refresh**.
 
 ### Stop or pause speech
 
-Use **Command + Option + J** to stop speaking while the manager is running. The menu bar panel can pause speech for 15, 30 or 60 minutes. Choose an output device under **Voice** and follow the system appearance under **Advanced**. [Speech and playback settings](../../desktop/README.md#speech-and-playback)
+Use **Command + Option + J** to stop speaking while the manager is running. The menu bar panel can pause speech for 15, 30 or 60 minutes. Choose an output device under **Speech → Playback** and follow the system appearance under **Advanced**. [Speech and playback settings](../../desktop/README.md#speech-and-playback)
 
 ## When nothing speaks
 
-- If the voice test is silent, check **Voice → Output device** and volume. Jarvis skips playback when your chosen device is unavailable. Reconnect it or select **System default** and choose **Apply**.
+- If the voice test is silent, check **Speech → Playback → Output device** and volume. Jarvis skips playback when your chosen device is unavailable. Reconnect it or select **System default** and choose **Apply**.
 - If the test plays but a session is silent, check listening status, any active pause, the assistant’s speech switch, its mode and the instruction file loaded by the new session. Open **Reliability** for recent deliveries.
 - The DMG keeps your shell path unchanged. Use the bundled CLI to check the installed runtime.
 
@@ -42,7 +54,7 @@ CLI="/Applications/Jarvis Line.app/Contents/Resources/runtime/bin/jarvis-line"
 
 Settings and profiles live under `~/Library/Application Support/Jarvis Line/`. App-managed models are in its `Voices/Piper` and `Voices/Kokoro` directories. **Reliability → Review storage** estimates the space occupied by eligible old runtime files.
 
-To remove a downloaded voice, choose another active voice first and open **Voice → Voice options**. To remove the app, disconnect its hooks, stop listening and quit the manager. Move the app to Trash. This leaves settings and models in place. See [CLI cleanup](../../../docs/COMMANDS.md#uninstall) for optional app-managed data removal before deleting the bundle. A [separately installed Codex plugin](../../../docs/CODEX-PLUGIN.md#support-and-removal) has its own removal command.
+To remove a downloaded voice, choose another active voice first and open **Speech → Voice Library → Installed → Manage**. To remove the app, disconnect its hooks, stop listening and quit the manager. Move the app to Trash. This leaves settings and models in place. See [CLI cleanup](../../../docs/COMMANDS.md#uninstall) for optional app-managed data removal before deleting the bundle. A [separately installed Codex plugin](../../../docs/CODEX-PLUGIN.md#support-and-removal) has its own removal command.
 
 ## Build a DMG
 
