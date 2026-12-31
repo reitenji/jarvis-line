@@ -30,8 +30,10 @@ if ($IsMacOS) {
     $flags += @('--features', 'gpui_platform/runtime_shaders')
 }
 cargo test @flags
-# Test GPUI keyboard delivery and themes without opening the packaged app.
-cargo test @flags --features visual-tests --bin JarvisLine -- ui::fixtures
+# GPUI only records selector bounds with debug assertions. Keep the binary and
+# packaged-runtime checks in release mode, but run the full UI suite in test mode.
+$visualFlags = $flags | Where-Object { $_ -ne '--release' }
+cargo test @visualFlags --features visual-tests --bin JarvisLine -- ui::fixtures
 cargo build @flags --bins
 
 $metadata = cargo metadata --format-version 1 --locked --no-deps --manifest-path $desktop | ConvertFrom-Json

@@ -4,7 +4,9 @@ Jarvis Line can speak when Claude Code finishes a turn or needs your input. The 
 
 ## Connect Claude Code
 
-On Windows and macOS, choose **Integrations → Claude Code → Connect** and confirm the account-wide connection. In the development build open **Speech → Claude Code → View instructions** and choose [**Automatic**](../apps/desktop/README.md#instruction-mode) to supply speech directions through SessionStart. Choose **Apply**. For **Manual**, copy the block into your project’s `CLAUDE.md` or `~/.claude/CLAUDE.md`. Start a new local session. You can also connect during [Setup Assistant](../apps/desktop/README.md#first-launch).
+On Mac 1.5.0, choose **Assistants → Claude Code → Connect** and confirm the account-wide connection. In v1.4.0 on Windows or Mac, use **Integrations → Claude Code → Connect**.
+
+In Mac 1.5.0, open **Assistants → Claude Code → Instructions** and choose [**Automatic**](../apps/desktop/README.md#instruction-mode) to supply speech directions through SessionStart. Choose **Apply**. For **Manual**, copy the block into your project’s `CLAUDE.md` or `~/.claude/CLAUDE.md`. Start a new local session. You can also connect during [Setup Assistant](../apps/desktop/README.md#first-launch).
 
 ### Command line
 

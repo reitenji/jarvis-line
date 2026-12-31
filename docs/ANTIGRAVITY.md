@@ -1,10 +1,10 @@
 # Jarvis Line for Antigravity
 
-Available on `main` for macOS and Linux. The v1.4.0 downloads and Windows builds do not include this integration. The Mac development app offers it in **Setup Assistant** and **Integrations**.
+Available in macOS 1.5.0 and Linux source builds. The v1.4.0 downloads and Windows builds do not include this integration.
 
 ## Connect Antigravity
 
-1. Install the hooks. This also turns on Antigravity speech.
+1. On Mac, choose **Assistants → Antigravity → Connect** and confirm the account-wide change. Alternatively, run the command below. Connecting enables Antigravity speech.
 
    ```bash
    jarvis-line install antigravity
@@ -14,7 +14,7 @@ Available on `main` for macOS and Linux. The v1.4.0 downloads and Windows builds
    Installed or refreshed Antigravity Stop and PostInvocation hooks.
    ```
 
-2. Print the instruction block and paste it into your project’s `AGENTS.md`, which Antigravity reads. In the Mac development app, use **Speech → Antigravity → View instructions → Copy instructions**.
+2. Print the instruction block and paste it into your project’s `AGENTS.md`, which Antigravity reads. On Mac, use **Assistants → Antigravity → Instructions → Copy instructions**. Antigravity requires manual instructions.
 
    ```bash
    jarvis-line instructions print agents --language "English"
