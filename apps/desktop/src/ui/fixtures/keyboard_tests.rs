@@ -2141,7 +2141,7 @@ mod connections {
     #[test]
     fn assistant_tabs_keep_speech_and_connection_controls_scoped() {
         let (mut cx, win) = window(true);
-        for agent in [Assistant::Codex, Assistant::Claude, Assistant::Antigravity] {
+        for agent in crate::ui::profiles::assistants() {
             let id = agent.id();
             tab_to(&mut cx, win, "tab", &format!("tab-{id}"));
             press(&mut cx, win, "enter");
@@ -4987,10 +4987,9 @@ fn language_step_can_be_revisited_without_closing_or_applying() {
 #[cfg(debug_assertions)]
 #[test]
 fn connection_toggle_stays_under_pointer_and_second_click_only_closes_details() {
-    use crate::runtime::Assistant;
     use gpui::{VisualTestContext, px, size};
     for (width, height) in [(824., 696.), (640., 440.), (700., 565.)] {
-        for agent in [Assistant::Codex, Assistant::Claude, Assistant::Antigravity] {
+        for agent in crate::ui::profiles::assistants() {
             let mut cx = TestAppContext::single();
             cx.update(|app| app.set_reduce_motion(true));
             let win = cx.open_window(size(px(width), px(height)), |_, _| {

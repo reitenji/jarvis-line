@@ -1062,7 +1062,8 @@ impl Desktop {
             .border_t_1()
             .border_color(rgb(p.line))
             .px(px(pad - 7.))
-            .py(px(if tight { 6. } else { 9. }))
+            // Keep click targets in place as the opening snapshot becomes live.
+            .py(px(6.))
             .debug_selector(|| "tray-actions".into())
             .when(self.reflow, |r| r.flex_wrap())
             .child(
