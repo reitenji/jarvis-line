@@ -1,4 +1,5 @@
 #![cfg(unix)]
+mod support;
 use serde_json::{json, Value};
 use std::{
     fs::{self, File},
@@ -97,7 +98,10 @@ fn status_formats_jobs_without_creating_or_changing_state() {
 
 #[test]
 fn clear_uses_a_stable_nonblocking_lock_and_atomically_replaces_the_queue() {
-    let q = Queue::new();
+    let mut q = Queue::new();
+    let runtime = support::layout(q.home.path()).runtime;
+    q.path = runtime.join("jarvis_line_audio_queue.json");
+    q.lock = runtime.join(".jarvis_line.lock");
     // Verify that private modes do not depend on a restrictive caller umask.
     let mut c = q.command("clear");
     unsafe {
@@ -111,7 +115,9 @@ fn clear_uses_a_stable_nonblocking_lock_and_atomically_replaces_the_queue() {
     assert_eq!(q.path.metadata().unwrap().mode() & 0o777, 0o600);
     let cancelled =
         json!({"claimed":SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis()});
-    q.write(json!({"jobs":[{"phase":"final"}],"obsolete_key":true,"watch_handoff":{"offset":123},"attention_cancellations":cancelled}));
+    let claim = json!([cancelled["claimed"], "e0ff32dac83d15acc3324ffa9ec94aa2"]);
+    q.write(json!({"jobs":[{"phase":"final"}],"obsolete_key":true,"watch_handoff":{"offset":123},"attention_cancellations":cancelled,
+        "recent_claims":[claim,[1,"e0ff32dac83d15acc3324ffa9ec94aa2"],[cancelled["claimed"],"private"]]}));
     let lock = File::open(&q.lock).unwrap();
     lock.try_lock().unwrap();
     let mut old = File::open(&q.path).unwrap();
@@ -142,7 +148,7 @@ fn clear_uses_a_stable_nonblocking_lock_and_atomically_replaces_the_queue() {
     let value: Value = serde_json::from_slice(&bytes).unwrap();
     let ts = value["updated_ts_ms"].as_u64().unwrap();
     assert!((start..=now()).contains(&ts));
-    let expected = json!({"jobs":[],"updated_ts_ms":ts,"watch_handoff":{"offset":123},"attention_cancellations":cancelled});
+    let expected = json!({"jobs":[],"updated_ts_ms":ts,"watch_handoff":{"offset":123},"attention_cancellations":cancelled,"recent_claims":[claim]});
     assert_eq!(
         bytes,
         format!("{}\n", serde_json::to_string_pretty(&expected).unwrap()).as_bytes()

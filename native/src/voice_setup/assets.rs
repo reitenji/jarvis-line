@@ -88,10 +88,29 @@ fn download(s: &Asset, out: &mut File) -> io::Result<()> {
     Ok(())
 }
 pub fn voices(support: &File, create: bool) -> io::Result<File> {
-    let (d, new) = ensure(support, "Voices", create)?;
-    if new {
-        mark(&d, "Voices")?
+    if let Some(d) = opt(child(support, "Voices".as_ref()))? {
+        return Ok(d);
     }
+    if !create {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    // Never leave an unmarked Voices root if the first copy is interrupted.
+    let tmp = temp_name();
+    let d = make(support, &tmp)?;
+    let result = (|| {
+        mark(&d, "Voices")?;
+        d.sync_all()?;
+        same(support, tmp.as_ref(), &d)?;
+        publish(support, &tmp, "Voices", false)
+    })();
+    if let Err(e) = result {
+        discard(support, tmp.as_ref(), &d, d.metadata()?.dev())?;
+        if e.kind() != io::ErrorKind::AlreadyExists {
+            return Err(e);
+        }
+        return child(support, "Voices".as_ref());
+    }
+    support.sync_all()?;
     Ok(d)
 }
 pub fn layout(root: &File, v: &Voice) -> io::Result<Option<File>> {
@@ -161,7 +180,39 @@ pub(super) fn install_with(
     let voices = voices(support, true)?;
     let _voices_lock = exclusive(&voices)?;
     same(support, "Voices".as_ref(), &voices)?;
-    let prior = opt(child(&voices, v.label.as_ref()))?;
+    install_locked(&voices, v, force, reuse, fetch, None)
+}
+
+// The caller holds the Voices lock through publication and receipt commit.
+// A migration can neither repair an occupied slot nor fall back to download.
+pub(crate) fn copy_previous(
+    voices: &File,
+    v: &Voice,
+    paths: &[PathBuf; 2],
+    check: impl Fn() -> io::Result<()>,
+) -> io::Result<()> {
+    install_locked(
+        voices,
+        v,
+        false,
+        paths,
+        |_, _| Err(bad("Previous files changed")),
+        Some(&check),
+    )
+}
+
+fn install_locked(
+    voices: &File,
+    v: &Voice,
+    force: bool,
+    reuse: &[PathBuf],
+    fetch: impl Fn(&Asset, &mut File) -> io::Result<()>,
+    migration: Option<&dyn Fn() -> io::Result<()>>,
+) -> io::Result<()> {
+    let prior = opt(child(voices, v.label.as_ref()))?;
+    if migration.is_some() && prior.is_some() {
+        return Err(bad("The managed voice folder is occupied"));
+    }
     let _prior_lock = prior.as_ref().map(exclusive).transpose()?;
     let models = prior.as_ref().map(|r| layout(r, v)).transpose()?.flatten();
     let before = models.as_ref().map(snapshot).transpose()?;
@@ -181,9 +232,10 @@ pub(super) fn install_with(
     if old.iter().all(Option::is_some) {
         return Ok(());
     }
+    crate::location::space_at(voices, v.assets.iter().map(|a| a.bytes).sum()).map_err(bad)?;
     // A fresh installation publishes one voice directory. Repair swaps only
     // models, preserving a previously installed legacy venv and its markers.
-    let parent = prior.as_ref().unwrap_or(&voices);
+    let parent = prior.as_ref().unwrap_or(voices);
     let tmp = temp_name();
     let staged = make(parent, &tmp)?;
     let dev = staged.metadata()?.dev();
@@ -216,7 +268,16 @@ pub(super) fn install_with(
         files.sync_all()?;
         staged.sync_all()?;
         if let Some(p) = &prior {
-            same(&voices, v.label.as_ref(), p)?;
+            same(voices, v.label.as_ref(), p)?;
+        }
+        if let Some(check) = migration {
+            check()?;
+            marked(voices, "Voices")?;
+            same(&staged, "models".as_ref(), &files)?;
+            layout(&staged, v)?.ok_or_else(|| bad("Missing staged model pair"))?;
+            for asset in v.assets {
+                verified(regular(&files, asset.name.as_ref())?, asset)?;
+            }
         }
         same(parent, tmp.as_ref(), &staged)?;
         if let Some(m) = &models {

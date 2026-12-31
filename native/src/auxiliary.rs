@@ -13,8 +13,7 @@ mod snapshot;
 mod update;
 
 pub(crate) use cleanup::cleanup_state;
-#[cfg(target_os = "macos")]
-pub(crate) use snapshot::macos_process_running;
+pub(crate) use snapshot::process_running;
 
 fn execute(command: &str, args: &[OsString], bin_dir: &Path) -> Result<u8> {
     match command {

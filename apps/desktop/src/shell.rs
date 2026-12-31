@@ -23,7 +23,7 @@ mod platform;
 #[path = "shell/macos.rs"]
 mod platform;
 #[cfg(all(feature = "visual-tests", target_os = "macos"))]
-pub(crate) use platform::start_policy;
+pub(crate) use platform::{glass_backdrop, start_policy};
 
 enum Request {
     Playback(Option<u32>),
@@ -172,7 +172,7 @@ pub fn run() {
                     }
                     Request::Toggle(rect) => toggle(rect, cx),
                     Request::Settings(source) => cx.defer(move |cx| show_settings(source, cx)),
-                    Request::Test => dispatch(Action::TestVoice, cx),
+                    Request::Test => preview(cx),
                     Request::Listen => {
                         if let Some(on) = cx.global::<Shell>().listening {
                             dispatch(Action::Listen(!on), cx);
@@ -199,59 +199,137 @@ pub fn refresh_tray(cx: &mut App) {
     dispatch(Action::Inspect, cx);
 }
 
-pub fn sync_panel(data: &serde_json::Value, cx: &mut App) {
+pub fn panel_open(cx: &App) -> bool {
+    cx.try_global::<Shell>()
+        .is_some_and(|shell| shell.panel.is_some())
+}
+
+pub fn settings_editing(cx: &App) -> bool {
+    cx.try_global::<Shell>()
+        .is_some_and(|shell| shell.desktop.read(cx).editing_settings())
+}
+
+pub fn settings_open(cx: &App) -> bool {
+    cx.try_global::<Shell>()
+        .is_some_and(|shell| shell.settings.is_some())
+}
+
+pub fn sync_panel(data: &serde_json::Value, settings: &Desktop, cx: &mut App) {
     if let Some(handle) = cx
         .try_global::<Shell>()
         .and_then(|s| s.panel)
         .and_then(|p| p.downcast::<Desktop>())
     {
-        let _ = handle.update(cx, |view, _, cx| view.sync_snapshot(data.clone(), cx));
+        let _ = handle.update(cx, |view, _, cx| {
+            view.sync_panel_context(settings);
+            view.sync_snapshot(data.clone(), cx)
+        });
     }
 }
 
-fn marker_active(path: &std::path::Path) -> bool {
-    path.symlink_metadata().is_ok_and(|m| {
-        m.is_file()
-            && m.len() == 4
-            && m.modified()
-                .ok()
-                .and_then(|t| t.elapsed().ok())
-                .is_some_and(|age| age < Duration::from_secs(90))
-    })
+// Never infer an active speaker from the newest entry in Activity. Accept
+// a chat only while its worker owns the lock on this exact marker.
+pub(crate) fn playback(path: &std::path::Path) -> Option<crate::playback_marker::Playback> {
+    use crate::playback_marker::Playback;
+    use std::io::Read;
+    let meta = path.symlink_metadata().ok()?;
+    if !meta.is_file()
+        || !(4..=32).contains(&meta.len())
+        || meta.modified().ok()?.elapsed().ok()? >= Duration::from_secs(90)
+    {
+        return None;
+    }
+    let mut opts = std::fs::File::options();
+    opts.read(true);
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Darwin O_NOFOLLOW | O_NONBLOCK. Never follow a swapped link or block on a FIFO.
+        opts.custom_flags(0x100 | 0x4);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let mut file = opts.open(path).ok()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        let opened = file.metadata().ok()?;
+        if !opened.is_file() || opened.file_attributes() & 0x400 != 0 || opened.len() != meta.len()
+        {
+            return None;
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let opened = file.metadata().ok()?;
+        if opened.nlink() != 1 || (meta.dev(), meta.ino()) != (opened.dev(), opened.ino()) {
+            return None;
+        }
+    }
+    let mut data = [0; 32];
+    file.read_exact(&mut data[..meta.len() as usize]).ok()?;
+    let active = Playback::parse(&data[..meta.len() as usize])?;
+    if matches!(active, Playback::Chat(..)) {
+        #[cfg(windows)]
+        let lease = file.try_lock();
+        #[cfg(unix)]
+        let lease = file.try_lock_shared();
+        if !matches!(lease, Err(std::fs::TryLockError::WouldBlock)) {
+            return None;
+        }
+    }
+    Some(active)
 }
 
 fn schedule_refresh(cx: &App) {
     // The audio worker owns this short-lived marker. Never start a CLI process
-    // to animate the waveform. No filesystem polling while both views are closed.
-    if let Some(marker) = std::env::home_dir().map(|p| p.join(".codex/hooks/.jarvis-speaking")) {
-        cx.spawn(async move |cx| {
-            loop {
-                let open = cx.update(|cx| {
-                    let s = cx.global::<Shell>();
-                    s.panel.is_some() || s.settings.is_some()
-                });
-                if open {
-                    let path = marker.clone();
-                    let active = cx
-                        .background_spawn(async move { marker_active(&path) })
-                        .await;
-                    cx.update(|cx| {
-                        let s = cx.global::<Shell>();
-                        let desktop = s.desktop.clone();
-                        let panel = s.panel.and_then(|w| w.downcast::<Desktop>());
-                        desktop.update(cx, |view, cx| view.set_speaking(active, cx));
-                        if let Some(panel) = panel {
-                            let _ = panel.update(cx, |view, _, cx| view.set_speaking(active, cx));
+    // to animate the waveform. Only opt-in ducking checks playback with both views closed.
+    cx.spawn(async move |cx| {
+        loop {
+            let marker = cx.update(|cx| {
+                #[cfg(target_os = "macos")]
+                if cx.global::<Shell>().desktop.read(cx).ducking.needs_poll() {
+                    let desktop = cx.global::<Shell>().desktop.clone();
+                    desktop.update(cx, |view, cx| {
+                        if view.ducking.poll() {
+                            cx.notify();
                         }
                     });
                 }
-                cx.background_executor()
-                    .timer(Duration::from_millis(if open { 160 } else { 1000 }))
-                    .await;
+                let s = cx.global::<Shell>();
+                if s.panel.is_some() || s.settings.is_some() {
+                    s.desktop.read(cx).speaking_marker()
+                } else {
+                    None
+                }
+            });
+            let open = marker.is_some();
+            if let Some(path) = marker {
+                let check = path.clone();
+                let active = cx.background_spawn(async move { playback(&check) }).await;
+                cx.update(|cx| {
+                    let s = cx.global::<Shell>();
+                    let desktop = s.desktop.clone();
+                    let panel = s.panel.and_then(|w| w.downcast::<Desktop>());
+                    if desktop.read(cx).speaking_marker().as_ref() != Some(&path) {
+                        return;
+                    }
+                    desktop.update(cx, |view, cx| view.set_playback(active, cx));
+                    if let Some(panel) = panel {
+                        let _ = panel.update(cx, |view, _, cx| view.set_playback(active, cx));
+                    }
+                });
             }
-        })
-        .detach();
-    }
+            cx.background_executor()
+                .timer(Duration::from_millis(if open { 160 } else { 1000 }))
+                .await;
+        }
+    })
+    .detach();
     cx.spawn(async |cx| {
         let mut last = Instant::now();
         loop {
@@ -287,10 +365,26 @@ fn schedule_refresh(cx: &App) {
     .detach();
 }
 
+pub fn preview(cx: &mut App) {
+    cx.defer(|cx| {
+        show_settings(SettingsSource::Tray, cx);
+        let desktop = cx.global::<Shell>().desktop.clone();
+        desktop.update(cx, |view, cx| view.review_default(cx));
+    });
+}
+
 pub fn settings(cx: &mut App) {
     // A panel click comes from inside a GPUI window update. Release that
     // borrow before removing the popup and activating Settings.
     cx.defer(|cx| show_settings(SettingsSource::Tray, cx));
+}
+
+pub fn settings_page(page: crate::ui::Page, cx: &mut App) {
+    cx.defer(move |cx| {
+        show_settings(SettingsSource::Tray, cx);
+        let desktop = cx.global::<Shell>().desktop.clone();
+        desktop.update(cx, |view, cx| view.open_from_tray(page, cx));
+    });
 }
 
 fn settings_min_size(available: Size<Pixels>) -> Size<Pixels> {
@@ -332,18 +426,24 @@ fn show_settings(source: SettingsSource, cx: &mut App) {
     });
     let bounds = Bounds::centered(display_id, size(px(824.), px(696.)), cx);
     let options = WindowOptions {
+        #[cfg(target_os = "macos")]
+        window_background: gpui::WindowBackgroundAppearance::Blurred,
+        #[cfg(windows)]
+        window_background: gpui::WindowBackgroundAppearance::MicaBackdrop,
         titlebar: Some(TitlebarOptions {
             title: Some("Jarvis Line".into()),
-            appears_transparent: cfg!(windows),
-            ..Default::default()
+            appears_transparent: true,
+            traffic_light_position: Some(gpui::point(px(16.), px(11.))),
         }),
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         display_id,
         window_min_size: Some(settings_min_size(bounds.size)),
-        is_minimizable: !cfg!(windows),
+        is_minimizable: true,
         ..Default::default()
     };
     let task = cx.open_window(options, |window, cx| {
+        #[cfg(target_os = "macos")]
+        platform::glass_backdrop(window, false);
         let shell = cx.global_mut::<Shell>();
         shell.settings = Some(window.window_handle());
         let desktop = shell.desktop.clone();
@@ -403,6 +503,39 @@ fn toggle(rect: tray_icon::Rect, cx: &mut App) {
         return;
     }
     shell.panel_opening = true;
+    let panel = cx.new(|cx| {
+        let mut panel = Desktop::new(true, cx);
+        panel.sync_panel_context(cx.global::<Shell>().desktop.read(cx));
+        panel
+    });
+    #[cfg(target_os = "macos")]
+    {
+        // Coalesce a fast inspection with the first frame. If the runtime
+        // is slow, show the safe opening state instead of blocking the tray.
+        let (ready, wait) = async_channel::bounded::<()>(1);
+        let subscription = cx.observe(&panel, move |view, cx| {
+            if !view.read(cx).inspecting() {
+                ready.close();
+            }
+        });
+        let deadline = cx.background_executor().timer(Duration::from_millis(200));
+        let signal = wait.clone();
+        let timeout = cx.spawn(async move |_| {
+            deadline.await;
+            wait.close();
+        });
+        cx.spawn(async move |cx| {
+            let _ = signal.recv().await;
+            drop((subscription, timeout));
+            cx.update(|cx| open_panel(rect, panel, cx));
+        })
+        .detach();
+    }
+    #[cfg(not(target_os = "macos"))]
+    open_panel(rect, panel, cx);
+}
+
+fn open_panel(rect: tray_icon::Rect, panel: Entity<Desktop>, cx: &mut App) {
     let tray = cx
         .global::<Shell>()
         .tray
@@ -410,6 +543,12 @@ fn toggle(rect: tray_icon::Rect, cx: &mut App) {
         .expect("tray event requires a tray");
     let (display_id, bounds) = placement::panel(&tray.icon, rect, cx);
     let options = WindowOptions {
+        #[cfg(target_os = "macos")]
+        window_background: gpui::WindowBackgroundAppearance::Blurred,
+        // On macOS, prepaint queues the content-sized resize. Keep the
+        // provisional frame offscreen until that resize has been queued.
+        #[cfg(target_os = "macos")]
+        show: false,
         kind: WindowKind::PopUp,
         titlebar: None,
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -420,8 +559,10 @@ fn toggle(rect: tray_icon::Rect, cx: &mut App) {
         ..Default::default()
     };
     let task = cx.open_window(options, |window, cx| {
+        #[cfg(target_os = "macos")]
+        platform::glass_backdrop(window, true);
         cx.global_mut::<Shell>().panel = Some(window.window_handle());
-        cx.new(|cx| {
+        panel.update(cx, |_, cx| {
             cx.observe_window_activation(window, |_, window, cx| {
                 if !window.is_window_active() {
                     cx.global_mut::<Shell>().blurred = Some(Instant::now());
@@ -429,11 +570,15 @@ fn toggle(rect: tray_icon::Rect, cx: &mut App) {
                 }
             })
             .detach();
-            Desktop::new(true, cx)
-        })
+        });
+        panel
     });
     cx.spawn(async move |cx| {
         let result = task.await;
+        #[cfg(target_os = "macos")]
+        if let Ok(handle) = &result {
+            let _ = handle.update(cx, |_, window, _| window.activate_window());
+        }
         cx.update(|cx| cx.global_mut::<Shell>().panel_opening = false);
         if let Err(error) = result {
             eprintln!("Unable to open the Jarvis Line quick panel: {error}");
@@ -479,7 +624,7 @@ pub fn report_runtime_error(action: &Action, cx: &App) {
     let label = match action {
         Action::Listen(true) => "Start failed · Open settings",
         Action::Listen(false) => "Stop failed · Open settings",
-        Action::TestVoice => "Voice test failed · Open settings",
+        Action::PreviewVoice(_) => "Voice test failed · Open settings",
         Action::Inspect => "Runtime unavailable · Open settings",
         _ => "Action failed · Open settings",
     };
@@ -532,7 +677,7 @@ impl Tray {
             &MenuItem::with_id("snooze60", "Pause for 1 hour", true, None),
             &MenuItem::with_id("resume", "Resume speech", true, None),
             &PredefinedMenuItem::separator(),
-            &MenuItem::with_id("test", "Test voice", true, None),
+            &MenuItem::with_id("test", "Review voice sample…", true, None),
             &PredefinedMenuItem::separator(),
             &MenuItem::with_id("quit", "Quit manager", true, None),
         ])?;
@@ -542,7 +687,7 @@ impl Tray {
             .with_menu_on_left_click(false)
             .with_menu_on_right_click(true);
         #[cfg(target_os = "macos")]
-        let builder = builder.with_icon_templated(waveform()?);
+        let builder = builder.with_icon_templated(tray_mark()?);
         #[cfg(windows)]
         // GPUI loads resource 1 for the window and taskbar. Use that same
         // multi-resolution application icon for the notification area.
@@ -583,26 +728,28 @@ impl Tray {
     }
 }
 
-// Keep the Mac menu bar's original template waveform for system tinting.
+// Use a separate monochrome silhouette for macOS menu bar tinting.
 #[cfg(target_os = "macos")]
-fn waveform() -> Result<Icon, tray_icon::BadIcon> {
-    let mut rgba = Vec::with_capacity(32 * 32 * 4);
-    for y in 0..32 {
-        for x in 0..32 {
-            let distance = [4., 8., 13., 7., 4.]
-                .iter()
-                .enumerate()
-                .map(|(i, &half_height)| {
-                    let dx = x as f32 + 0.5 - (4. + 6. * i as f32);
-                    let dy = ((y as f32 + 0.5 - 16.).abs() - half_height).max(0.);
-                    dx.hypot(dy)
-                })
-                .fold(f32::INFINITY, f32::min);
-            let alpha = (255. * (2.4 - distance).clamp(0., 1.)) as u8;
-            rgba.extend([76, 183, 248, alpha]);
-        }
-    }
-    Icon::from_rgba_with_scale(rgba, 32, 32, 2.)
+fn tray_mark() -> Result<Icon, tray_icon::BadIcon> {
+    let bytes = include_bytes!("../../macos/JarvisLine/Resources/TrayMark.png");
+    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+        .expect("valid embedded menu bar icon")
+        .into_rgba8();
+    Icon::from_rgba_with_scale(image.into_raw(), 32, 32, 2.)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn template_mark_fits_the_16_point_menu_bar_slot() {
+    let pixels = image::load_from_memory(include_bytes!(
+        "../../macos/JarvisLine/Resources/TrayMark.png"
+    ))
+    .unwrap()
+    .into_rgba8();
+    assert_eq!(pixels.dimensions(), (32, 32));
+    assert!(pixels.pixels().any(|p| p[3] == 255));
+    assert!(pixels.pixels().any(|p| p[3] == 0));
+    assert!(pixels.pixels().all(|p| p.0[0..3] == [0, 0, 0]));
 }
 
 #[cfg(test)]
@@ -611,13 +758,13 @@ mod tests {
     fn waveform_only_detects_a_fresh_worker_marker() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join(".jarvis-speaking");
-        assert!(!super::marker_active(&p));
+        assert!(!super::playback(&p).is_some());
         std::fs::write(&p, b"JL1\n").unwrap();
-        assert!(super::marker_active(&p));
+        assert!(super::playback(&p).is_some());
         let file = std::fs::File::options().write(true).open(&p).unwrap();
         file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(120))
             .unwrap();
-        assert!(!super::marker_active(&p));
+        assert!(!super::playback(&p).is_some());
     }
     use super::*;
 
@@ -653,4 +800,30 @@ mod tests {
         assert_eq!(listen_label(Some(false)), ("Start listening", true));
         assert_eq!(listen_label(None), ("Runtime unavailable", false));
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn stale_chat_marker_without_active_lock_is_not_speaking() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(".jarvis-speaking");
+    std::fs::write(&path, b"oops").unwrap();
+    assert_eq!(playback(&path), None);
+    let bytes = b"JL2 codex 123456789abc\n";
+    std::fs::write(&path, bytes).unwrap();
+    assert_eq!(playback(&path), None);
+    let lease = std::fs::File::open(&path).unwrap();
+    lease.try_lock().unwrap();
+    assert_eq!(
+        playback(&path),
+        Some(crate::playback_marker::Playback::Chat(
+            "Codex",
+            *b"123456789abc"
+        ))
+    );
+    drop(lease);
+    assert_eq!(playback(&path), None);
+    let link = temp.path().join("link");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    assert_eq!(playback(&link), None);
 }

@@ -24,10 +24,7 @@ pub(super) fn clauses(
     text: &str,
 ) -> Result<(Vec<String>, ort::environment::Environment)> {
     let mut guard = ESPEAK.lock().map_err(|_| "eSpeak lock poisoned")?;
-    if lang.is_empty()
-        || lang.len() > 64
-        || !lang.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    {
+    if !super::valid_espeak_tag(lang) {
         return Err("invalid eSpeak language tag".into());
     }
     // eSpeak 1.52's voice names do not always match its advertised language tags.

@@ -1,5 +1,6 @@
 //! Unix stdin hook entry point. Hook errors must never alter provider decisions.
 use super::{claude_events, events, launch_for, Store};
+use jarvis_line_native::integrations::{self, rules};
 use serde_json::Value;
 use std::{
     io::{self, Read},
@@ -27,16 +28,15 @@ pub(super) fn hook(store: &Store, bin: &Path, event: &str) -> io::Result<()> {
     let Ok(p) = serde_json::from_slice::<Value>(&bytes) else {
         return Ok(());
     };
-    let Some(key) = jarvis_line_native::integrations::claude_hook_key(&p) else {
+    let Some(key) = integrations::claude_hook_key(&p) else {
         return Ok(());
     };
     if p["hook_event_name"] != event {
         return Ok(());
     }
-    let cfg = store.config()?;
-    if !jarvis_line_native::integrations::enabled(&cfg, "claude")
-        || (!p["agent_id"].is_null()
-            && !jarvis_line_native::integrations::subagents(&cfg, "claude"))
+    let cfg = super::update::listening_config(store, rules::runtime_cutoff(&store.state()?))?;
+    if !integrations::enabled(&cfg, "claude")
+        || (claude_events::hook_child(&p) && !integrations::subagents(&cfg, "claude"))
     {
         return Ok(());
     }
@@ -55,6 +55,9 @@ pub(super) fn hook(store: &Store, bin: &Path, event: &str) -> io::Result<()> {
     }
     if matches!(event, "SessionStart" | "Stop") {
         launch_for(store, bin, false, p["session_id"].as_str())?;
+    }
+    if event == "SessionStart" {
+        super::session::send(store, &cfg, "claude", &p)?;
     }
     Ok(())
 }

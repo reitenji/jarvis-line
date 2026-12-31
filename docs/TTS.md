@@ -67,8 +67,8 @@ If you already keep your models elsewhere, point to those files instead:
 
 ```bash
 jarvis-line kokoro configure \
-  --model-path ~/.jarvis-line/tts/kokoro-models/kokoro-v1.0.onnx \
-  --voices-path ~/.jarvis-line/tts/kokoro-models/voices-v1.0.bin
+  --model-path ~/Models/Kokoro/kokoro-v1.0.onnx \
+  --voices-path ~/Models/Kokoro/voices-v1.0.bin
 ```
 
 ## System TTS
@@ -83,7 +83,7 @@ Platform behavior:
 
 - macOS: `say`
 - Windows: PowerShell `System.Speech.Synthesis.SpeechSynthesizer`
-- Linux: `spd-say`, `espeak-ng`, or `espeak`
+- Linux requires an executable `/usr/bin/espeak-ng` or `/usr/bin/espeak` and working audio output.
 
 System TTS supports:
 
@@ -104,6 +104,8 @@ This lets macOS choose its default system voice instead of forcing a specific vo
 ## macOS Read & Speak Voices
 
 On macOS, the `system` backend uses the same default voice that macOS uses for **Read & Speak** when `system_voice` is `null`. This is the best option when you want Jarvis Line to speak a language that is different from your macOS UI language.
+
+In the desktop app, choose **Speech → your assistant → Voice and model → Read & Speak (Default)** and apply the change. This stores an explicit null voice for this profile even when another system voice is set for manual playback. The app omits the `-v` argument to `say`.
 
 To choose the macOS default speech language and voice:
 

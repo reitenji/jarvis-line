@@ -5,7 +5,7 @@ mod claude;
 #[path = "management/extra.rs"]
 mod extra;
 #[path = "management/fs.rs"]
-mod fs;
+pub(crate) mod fs;
 #[path = "management/health.rs"]
 mod health;
 #[path = "management/hooks.rs"]
@@ -13,10 +13,12 @@ mod hooks;
 #[path = "management/setup.rs"]
 mod setup;
 #[path = "management/storage.rs"]
-mod storage;
+pub(crate) mod storage;
 #[cfg(all(test, target_os = "macos"))]
 #[path = "../tests/management/storage.rs"]
 mod storage_tests;
+#[path = "management/transaction.rs"]
+pub(crate) mod transaction;
 #[path = "management/uninstall.rs"]
 mod uninstall;
 use fs::R;
@@ -57,19 +59,32 @@ pub(crate) fn save_library(raw: &Value, updated: &Value) -> R<()> {
 
 pub fn load_config() -> Result<Value, String> {
     let home = storage::home()?;
-    let (raw, _) = storage::read(&home, true)?;
+    effective_config(&home).map(|(v, _)| v)
+}
+
+fn effective_config(home: &Path) -> R<(Value, bool)> {
+    let (raw, source) = storage::read(home, true)?;
     let backend = raw["tts"].as_str().unwrap_or("kokoro");
-    let mut config = storage::catalog(&home)?["presets"]
-        .get(backend)
-        .cloned()
-        .unwrap_or_else(|| json!({}));
+    let mut config = storage::preset(home, backend)?;
     config
         .as_object_mut()
         .unwrap()
         .extend(raw.as_object().unwrap().clone());
-    crate::legacy_voice::apply(&home, &mut config);
+    // Missing legacy preferences inherit defaults, malformed explicit consent does not.
+    if raw.get("speech_enabled").is_some_and(|v| !v.is_boolean()) {
+        config["speech_enabled"] = false.into();
+    }
+    crate::legacy_voice::apply(home, &mut config);
+    if config["tts"] == "piper"
+        && config["piper_model_path"].is_null()
+        && config["piper_managed"] != true
+        && !crate::location::Dirs::at(home).managed_models()?
+    {
+        config["piper_model_path"] =
+            json!(home.join(".jarvis-line/tts/piper-models/en_GB-jarvis-high.onnx"));
+    }
     crate::update_settings::effective(&mut config);
-    Ok(config)
+    Ok((config, source.is_some()))
 }
 pub fn patch_config(edits: &Value) -> Result<(), String> {
     crate::update_settings::validate_edit(edits)?;
@@ -244,9 +259,25 @@ fn set(key: &str, s: &str) -> R<i32> {
 fn config(args: &[&str]) -> Option<R<i32>> {
     match args {
         ["set", key, value] => return Some(set(key, value)),
+        #[cfg(target_os = "macos")]
+        ["import-preferences", "--preview"] | ["import-preferences", "--stage", _] => {
+            return Some((|| {
+                show(&storage::import::run(
+                    &storage::home()?,
+                    args.get(2).copied(),
+                )?);
+                Ok(0)
+            })())
+        }
+        ["recover-ownership", "--check"] | ["recover-ownership", "--apply", _] => {
+            return Some((|| {
+                show(&storage::recover(&storage::home()?, args.get(2).copied())?);
+                Ok(0)
+            })())
+        }
         ["patch"] => {
             return Some((|| {
-                let v = storage::object(&input(65536)?)?;
+                let v = jarvis_line_native::paths::settings_object(&input(65536)?)?;
                 patch_config(&v)?;
                 Ok(0)
             })())
@@ -360,9 +391,9 @@ pub fn run(args: &[OsString], bin_dir: &Path) -> Option<ExitCode> {
             }
         }
         ["voice", "uninstall-app", flags @ ..]
-            if flags
-                .iter()
-                .all(|f| matches!(*f, "--json" | "--yes" | "--keep-voices")) =>
+            if flags.iter().all(|f| {
+                matches!(*f, "--json" | "--yes" | "--keep-voices" | "--remove-voices")
+            }) =>
         {
             storage::home().map(|h| uninstall::run(&h, bin_dir, flags))
         }
@@ -384,7 +415,7 @@ pub fn run(args: &[OsString], bin_dir: &Path) -> Option<ExitCode> {
             storage::home().and_then(|h| health::runtime(&h, bin_dir, mode, true))
         }
         [op @ ("install" | "uninstall"), "codex"] => (|| {
-            let count = hooks::connect(&storage::home()?, bin_dir, *op == "install")?;
+            let count = hooks::connect(&storage::home()?, bin_dir, "codex", *op == "install")?;
             if *op == "install" {
                 println!("Installed or refreshed Codex SessionStart and PermissionRequest hooks.")
             } else {
@@ -393,7 +424,8 @@ pub fn run(args: &[OsString], bin_dir: &Path) -> Option<ExitCode> {
             Ok(0)
         })(),
         [op @ ("install" | "uninstall"), "antigravity"] => (|| {
-            let count = antigravity::edit(&storage::home()?, bin_dir, *op == "install")?;
+            let count =
+                hooks::connect(&storage::home()?, bin_dir, "antigravity", *op == "install")?;
             if *op == "install" {
                 println!("Installed or refreshed Antigravity Stop and PostInvocation hooks.")
             } else {
@@ -402,7 +434,7 @@ pub fn run(args: &[OsString], bin_dir: &Path) -> Option<ExitCode> {
             Ok(0)
         })(),
         [op @ ("install" | "uninstall"), "claude"] => (|| {
-            let count = claude::edit(&storage::home()?, bin_dir, *op == "install")?;
+            let count = hooks::connect(&storage::home()?, bin_dir, "claude", *op == "install")?;
             if *op == "install" {
                 println!("Installed or refreshed Claude Code SessionStart, Stop and PermissionRequest hooks.")
             } else {

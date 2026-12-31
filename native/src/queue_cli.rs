@@ -1,17 +1,14 @@
 use serde_json::Value;
-use std::env;
 use std::ffi::{CStr, CString, OsString};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, BufReader, ErrorKind, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::PathBuf;
+use std::os::unix::fs::MetadataExt;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const QUEUE: &CStr = c"jarvis_line_audio_queue.json";
 const LOCK: &CStr = c".jarvis_line.lock";
-const DIR: libc::c_int = libc::O_RDONLY | libc::O_DIRECTORY;
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, message)
@@ -27,33 +24,7 @@ pub(crate) fn open_at(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result
 }
 
 fn hooks_dir(create: bool) -> io::Result<File> {
-    let home = env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .ok_or_else(|| invalid("HOME must be an absolute directory"))?;
-    let mut dir = OpenOptions::new()
-        .read(true)
-        .custom_flags(DIR | libc::O_NOFOLLOW)
-        .open(home)?;
-    for name in [c".codex", c"hooks"] {
-        dir = match open_at(&dir, name, DIR) {
-            Err(e) if create && e.kind() == ErrorKind::NotFound => {
-                if unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o700) } < 0 {
-                    let e = io::Error::last_os_error();
-                    if e.kind() != ErrorKind::AlreadyExists {
-                        return Err(e);
-                    }
-                }
-                open_at(&dir, name, DIR)?
-            }
-            result => result?,
-        };
-        let meta = dir.metadata()?;
-        if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
-            return Err(invalid("unsafe queue directory ownership or permissions"));
-        }
-    }
-    Ok(dir)
+    crate::location::handle(crate::location::Area::Runtime, create)
 }
 
 fn regular(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
@@ -137,30 +108,24 @@ fn status() -> io::Result<()> {
 }
 
 fn replace_queue(dir: &File) -> io::Result<()> {
-    let mut empty = serde_json::json!({});
-    match regular(dir, QUEUE, libc::O_RDONLY) {
+    let previous = match regular(dir, QUEUE, libc::O_RDONLY) {
         Ok(f) => {
             let mut bytes = Vec::new();
             f.take(16 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
             if bytes.len() > 16 * 1024 * 1024 {
                 return Err(invalid("oversized queue"));
             }
-            if let Ok(Value::Object(mut queue)) = serde_json::from_slice(&bytes) {
-                for key in ["watch_handoff", "attention_cancellations"] {
-                    if let Some(value) = queue.remove(key) {
-                        empty[key] = value;
-                    }
-                }
-            }
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
         }
-        Err(e) if e.kind() == ErrorKind::NotFound => (),
+        Err(e) if e.kind() == ErrorKind::NotFound => Value::Null,
         Err(e) => return Err(e),
     };
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?;
     let name = CString::new(format!(
-        ".jarvis_line_audio_queue.json.{}.{}.tmp",
+        "{}{:08x}{:024x}.tmp",
+        jarvis_line_native::paths::WRITE_PREFIX,
         std::process::id(),
         now.as_nanos()
     ))
@@ -168,8 +133,7 @@ fn replace_queue(dir: &File) -> io::Result<()> {
     let mut tmp = open_at(dir, &name, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?;
     let fd = dir.as_raw_fd();
     let result = (|| {
-        empty["jobs"] = serde_json::json!([]);
-        empty["updated_ts_ms"] = serde_json::json!(now.as_millis());
+        let empty = crate::worker::jobs::cleared(previous, now.as_millis() as i64);
         serde_json::to_writer_pretty(&mut tmp, &empty)?;
         tmp.write_all(b"\n")?;
         tmp.sync_all()?;

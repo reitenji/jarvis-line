@@ -53,13 +53,28 @@ fn xdg_config_migrates_active_legacy_and_never_follows_redirected_storage() {
         e.run(&["config", "get", "max_spoken_chars"]).stdout,
         b"79\n"
     );
+    let original = fs::read(&legacy).unwrap();
+    assert!(!e
+        .run(&["config", "set", "max_spoken_chars", "81"])
+        .status
+        .success());
+    let review: Value =
+        serde_json::from_slice(&e.run(&["storage", "migrate", "--preview"]).stdout).unwrap();
+    let out = e.run(&[
+        "storage",
+        "migrate",
+        "--apply",
+        review["proof"].as_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{out:?}");
     let set = e.run(&["config", "set", "max_spoken_chars", "81"]);
     assert!(set.status.success(), "{set:?}");
     let p = e.config.join("jarvis-line/config.json");
     let v: Value = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
     assert_eq!(v["custom_sentinel"], "kept");
     assert_eq!(v["max_spoken_chars"], 81);
-    assert_eq!(fs::read_link(legacy).unwrap(), p);
+    assert!(!legacy.is_symlink());
+    assert_eq!(fs::read(legacy).unwrap(), original);
     assert!(!e.home.join("Library").exists());
     let outside = e._tmp.path().join("other");
     fs::create_dir(&outside).unwrap();
@@ -174,10 +189,13 @@ fn two_chats_deliver_once_via_xdg_config_with_an_empty_path() {
         fs::write(path, b"").unwrap();
     }
     let state = || {
-        fs::read(e.home.join(".codex/hooks/.jarvis_line_state.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .unwrap_or(Value::Null)
+        fs::read(
+            e.home
+                .join(".local/state/jarvis-line/Runtime/.jarvis_line_state.json"),
+        )
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .unwrap_or(Value::Null)
     };
     let append = |i: usize, phase: &str, line: &str| {
         let record = json!({"type":"response_item","payload":{"type":"message","role":"assistant","phase":phase,
@@ -221,6 +239,7 @@ fn two_chats_deliver_once_via_xdg_config_with_an_empty_path() {
     wait(|| heard().len() >= 3);
     wait(|| state()["__audio_worker__"].is_null());
     assert_eq!(heard(), ["After restart.", "First café.", "Second."]);
+    assert!(!e.home.join(".codex/hooks/.jarvis_line_state.json").exists());
 }
 
 #[test]

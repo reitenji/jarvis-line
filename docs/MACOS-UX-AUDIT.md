@@ -32,6 +32,8 @@ These are actual SwiftUI views rendered through AppKit NSHostingView into an uno
 
 ## Storage and uninstall boundaries
 
+This section records the earlier Swift installer. The [current development CLI](COMMANDS.md#uninstall) keeps settings and personal voices. Removing unused official downloads requires an explicit choice.
+
 - The installer submits a reviewed plan through the bundled helper: setup apply with stdin, JSON and managed mode. Review is separate from optional restart, voice playback and Codex connection. Model downloads belong under ~/Library/Application Support/Jarvis Line/Voices. Swift never enumerates or deletes arbitrary paths.
 - Individual removal uses voice list and voice uninstall with a confirmed model ID. If that managed voice is active, switch to System and apply before removing. The helper rechecks ownership and activity; a displayed path is not deletion authority.
 - Whole-app removal verifies the running bundle and on-disk signature at exactly /Applications/Jarvis Line.app or ~/Applications/Jarvis Line.app, rejects redirected/temporary locations, and checks the running code against the disk signature hash. It repeats verification after cleanup, immediately before FileManager.trashItem. The helper owns cooperative runtime retirement, exact app-hook disconnection and selective storage cleanup. Custom commands, foreign hooks and legacy/shared files are not blanket-deleted.

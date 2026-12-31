@@ -31,6 +31,13 @@ pub unsafe extern "C" fn jarvis_line_chime_wav(
         return 0;
     }
 
+    let wav = render("rise", volume);
+    // The caller owns the destination; no Rust allocation crosses the ABI.
+    unsafe { out.copy_from_nonoverlapping(wav.as_ptr(), WAV_SIZE) };
+    WAV_SIZE
+}
+
+pub fn render(name: &str, volume: f64) -> [u8; WAV_SIZE] {
     let mut wav = [0u8; WAV_SIZE];
     wav[..4].copy_from_slice(b"RIFF");
     wav[4..8].copy_from_slice(&((WAV_SIZE - 8) as u32).to_le_bytes());
@@ -47,13 +54,16 @@ pub unsafe extern "C" fn jarvis_line_chime_wav(
 
     for (i, frame) in wav[44..].as_chunks_mut::<2>().0.iter_mut().enumerate() {
         let time = i as f64 / f64::from(SAMPLE_RATE);
-        let signal = 0.72 * tone(time, 0.0, 0.22, 523.25) + 0.72 * tone(time, 0.095, 0.235, 659.25);
+        let signal = match name {
+            "glass" => tone(time, 0., 0.35, 880.) + 0.18 * tone(time, 0., 0.19, 1760.),
+            "tap" => tone(time, 0., 0.10, 440.) + 0.26 * tone(time, 0., 0.06, 660.),
+            "drop" => 0.72 * tone(time, 0., 0.18, 740.) + 0.72 * tone(time, 0.10, 0.24, 494.),
+            _ => 0.72 * tone(time, 0.0, 0.22, 523.25) + 0.72 * tone(time, 0.095, 0.235, 659.25),
+        };
         let sample = (signal * 0.12 * volume).clamp(-1.0, 1.0);
         frame.copy_from_slice(&((sample * 32767.0).round_ties_even() as i16).to_le_bytes());
     }
-    // The caller owns the destination; no Rust allocation crosses the ABI.
-    unsafe { out.copy_from_nonoverlapping(wav.as_ptr(), WAV_SIZE) };
-    WAV_SIZE
+    wav
 }
 
 #[cfg(test)]
@@ -77,5 +87,17 @@ mod tests {
             }
         }
         assert!(out.iter().all(|&byte| byte == 0xa5));
+    }
+}
+
+#[test]
+fn notification_tones_are_distinct_bounded_and_silent_when_muted() {
+    let mut outputs = std::collections::HashSet::new();
+    for tone in crate::speech_profiles::TONES {
+        let wav = render(tone, 1.);
+        assert_eq!(&wav[..4], b"RIFF");
+        assert!(wav[44..].iter().any(|&b| b != 0));
+        assert!(render(tone, 0.)[44..].iter().all(|&b| b == 0));
+        assert!(outputs.insert(wav.to_vec()));
     }
 }

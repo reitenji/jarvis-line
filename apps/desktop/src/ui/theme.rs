@@ -1,6 +1,6 @@
 //! Window-local colors. A pending preference previews in Settings without
 //! changing the appearance of a separate tray popup or the operating system.
-use gpui::{Background, WindowAppearance, linear_color_stop, linear_gradient, rgb};
+use gpui::{Rgba, WindowAppearance, rgb, rgba};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Palette {
@@ -23,60 +23,61 @@ pub(super) struct Palette {
     pub amber: u32,
     pub paused: u32,
     pub red: u32,
-    summary_start: u32,
+    pub brass: u32,
+    summary_fill: u32,
 }
 
+// Use graphite and porcelain for the surfaces, blue for actions and
+// brass for orientation so playback, warnings and failures stay distinct.
 const DARK: Palette = Palette {
-    ink: 0xf6f7fb,
-    muted: 0xc0c4ce,
-    bg: 0x202126,
-    sidebar: 0x191a1f,
-    panel: 0x2b2c32,
-    line: 0x3b3d44,
-    surface: 0x404249,
-    outline: 0x51545c,
-    hover: 0x51535d,
-    accent: 0x83c3ff,
-    primary: 0x096cde,
-    primary_hover: 0x1375e7,
-    selected: 0x294a70,
-    track: 0x626671,
-    green: 0x72e6ac,
-    success: 0x19382f,
-    amber: 0xffca75,
-    paused: 0x47371f,
-    red: 0xff9d9b,
-    summary_start: 0x233f61,
+    ink: 0xf8faff,
+    muted: 0xc8d5ea,
+    bg: 0x101820,
+    sidebar: 0x060e21,
+    panel: 0x192632,
+    line: 0x324353,
+    surface: 0x26394c,
+    outline: 0x455d71,
+    hover: 0x304c70,
+    accent: 0x81d9ff,
+    primary: 0x1672dc,
+    primary_hover: 0x396dca,
+    selected: 0x184d88,
+    track: 0x838e95,
+    green: 0x66f0c1,
+    success: 0x113f38,
+    amber: 0xffd085,
+    paused: 0x49331b,
+    red: 0xffbdb7,
+    brass: super::signal::BRASS,
+    summary_fill: 0x1d334f,
 };
 const LIGHT: Palette = Palette {
-    ink: 0x191a20,
-    muted: 0x515665,
-    bg: 0xf6f6f8,
-    sidebar: 0xeaecef,
+    ink: 0x10253a,
+    muted: 0x273d54,
+    bg: 0xf5f7f9,
+    sidebar: 0xf4f9ff,
     panel: 0xffffff,
-    line: 0xdedfe4,
-    surface: 0xffffff,
-    outline: 0xd2d4dc,
-    hover: 0xefeff4,
-    accent: 0x0057ba,
-    primary: 0x0067d9,
-    primary_hover: 0x005bbf,
-    selected: 0xd5e8ff,
-    track: 0xb2b6c1,
-    green: 0x116642,
-    success: 0xd7f4e5,
-    amber: 0x855000,
-    paused: 0xffebc7,
-    red: 0xb3262b,
-    summary_start: 0xd7ebff,
+    line: 0xdbe2e9,
+    surface: 0xebf0f6,
+    outline: 0xc6d2df,
+    hover: 0xdbeafb,
+    accent: 0x003971,
+    primary: 0x005ebc,
+    primary_hover: 0x0355b9,
+    selected: 0xc5e1ff,
+    track: 0x717c83,
+    green: 0x006344,
+    success: 0xcff6e7,
+    amber: 0x8a4000,
+    paused: 0xffebc8,
+    red: 0x77192d,
+    brass: 0x573910,
+    summary_fill: 0xdfeeff,
 };
 
-pub(super) fn gradient(degrees: f32, from: u32, to: u32) -> Background {
-    linear_gradient(
-        degrees,
-        linear_color_stop(rgb(from), 0.),
-        linear_color_stop(rgb(to), 1.),
-    )
+pub(super) fn rail() -> Rgba {
+    rgba(0x09192edb)
 }
 
 impl Default for Palette {
@@ -97,8 +98,15 @@ impl Palette {
         }
     }
 
-    pub(super) fn summary(self) -> Background {
-        gradient(108., self.summary_start, self.panel)
+    pub(super) fn dark(self) -> bool {
+        self == DARK
+    }
+    // The pane behind text stays opaque. Only window chrome admits the backdrop.
+    pub(super) fn chrome(self) -> Rgba {
+        rgba((self.bg << 8) | 0xe6)
+    }
+    pub(super) fn summary(self) -> Rgba {
+        rgb(self.summary_fill)
     }
 }
 
@@ -106,6 +114,89 @@ impl Palette {
 mod tests {
     use super::*;
     use WindowAppearance::*;
+
+    #[test]
+    fn status_text_actions_and_switches_keep_contrast_in_both_themes() {
+        fn luminance(rgb: u32) -> f64 {
+            let linear = |channel: u32| {
+                let s = (channel & 255) as f64 / 255.;
+                if s <= 0.04045 {
+                    s / 12.92
+                } else {
+                    ((s + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(rgb >> 16) + 0.7152 * linear(rgb >> 8) + 0.0722 * linear(rgb)
+        }
+        let check = |fg, bg, limit| {
+            let (a, b) = (luminance(fg), luminance(bg));
+            let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+            assert!(ratio >= limit, "{fg:06x} on {bg:06x} gives {ratio:.2}");
+        };
+        let rail = rail();
+        for backdrop in [0., 1.] {
+            let mix = |v: f32| ((v * rail.a + backdrop * (1. - rail.a)) * 255.).round() as u32;
+            let bg = mix(rail.r) << 16 | mix(rail.g) << 8 | mix(rail.b);
+            check(super::super::signal::BRIGHT, bg, 3.);
+            check(0xc6d5e9, bg, 4.5);
+        }
+        for p in [LIGHT, DARK] {
+            for (fg, bg) in [
+                (0xffffff, p.primary),
+                (0xffffff, p.primary_hover),
+                (p.green, p.success),
+                (p.amber, p.paused),
+                (p.red, p.sidebar),
+                (p.muted, p.panel),
+                (p.accent, p.selected),
+                (p.brass, p.sidebar),
+                (p.muted, p.surface),
+                (p.muted, p.summary_fill),
+                (p.ink, p.hover),
+                (p.ink, p.selected),
+                (p.muted, p.sidebar),
+                (p.accent, p.hover),
+                (p.red, p.panel),
+            ] {
+                check(fg, bg, 4.5);
+            }
+            // Check the extremes behind the system material as well as the palette.
+            let chrome = p.chrome();
+            for backdrop in [0., 1.] {
+                let mix =
+                    |c: f32| ((c * chrome.a + backdrop * (1. - chrome.a)) * 255.).round() as u32;
+                let bg = mix(chrome.r) << 16 | mix(chrome.g) << 8 | mix(chrome.b);
+                for text in [p.ink, p.muted, p.brass, p.red, p.accent] {
+                    check(text, bg, 4.5);
+                }
+            }
+            check(p.track, p.panel, 3.);
+            check(p.primary, p.panel, 3.);
+            check(p.primary_hover, p.panel, 3.);
+            check(p.accent, p.panel, 3.);
+            use crate::ui::signal::*;
+            for bg in [FACE, EDGE] {
+                for ink in [BRIGHT, LABEL, FOREGROUND, ERROR_TEXT, BRASS] {
+                    check(ink, bg, 4.5);
+                }
+            }
+            for ink in [OUTPUT_ERROR, UNKNOWN, LISTENING, BUTTON_EDGE] {
+                check(ink, FACE, 3.);
+            }
+            for bg in [BUTTON_HOVER, BUTTON_PRESSED] {
+                check(FACE, bg, 4.5);
+            }
+            check(0xffffff, p.track, 3.);
+        }
+    }
+
+    #[test]
+    fn chrome_keeps_backdrop_visible_and_text_legible() {
+        for p in [DARK, LIGHT] {
+            let alpha = p.chrome().a;
+            assert!((0.89..=0.91).contains(&alpha));
+        }
+    }
 
     #[test]
     fn system_tracks_both_standard_and_vibrant_appearances() {

@@ -5,42 +5,61 @@ pub enum Page {
     #[default]
     General,
     Speech,
-    Voice,
     Updates,
     Reliability,
     Advanced,
-    Integrations,
     Setup,
     Review,
     Complete,
+    Settings,
+    Sound,
+    Focus,
     Models,
     Library,
     Storage,
 }
 
 impl Page {
-    pub const NAV: [Self; 7] = [
+    pub const NAV: [Self; 6] = [
         Self::General,
         Self::Speech,
-        Self::Voice,
+        Self::Library,
+        Self::Reliability,
+        Self::Updates,
+        Self::Settings,
+    ];
+    pub const SETTINGS_NAV: [Self; 5] = [
+        Self::General,
+        Self::Settings,
+        Self::Sound,
+        Self::Focus,
+        Self::Advanced,
+    ];
+    // Preserve the numbered shortcuts from the previous sidebar.
+    pub const SHORTCUTS: [Self; 8] = [
+        Self::General,
+        Self::Speech,
         Self::Updates,
         Self::Reliability,
         Self::Advanced,
-        Self::Integrations,
+        Self::Speech,
+        Self::Settings,
+        Self::Library,
     ];
     pub fn name(self) -> &'static str {
         match self {
-            Self::General => "General",
-            Self::Speech => "Speech",
-            Self::Voice => "Voice",
+            Self::General => "Overview",
+            Self::Speech => "Assistants",
             Self::Updates => "Updates",
-            Self::Reliability => "Reliability",
+            Self::Reliability => "Activity",
             Self::Advanced => "Advanced",
-            Self::Integrations => "Integrations",
             Self::Setup => "Setup Assistant",
             Self::Review => "Review setup",
             Self::Complete => "Connect your session",
-            Self::Models => "Voice options",
+            Self::Settings => "Settings",
+            Self::Sound => "Sound",
+            Self::Focus => "Focus & Projects",
+            Self::Models => "Engine settings",
             Self::Library => "Voice Library",
             Self::Storage => "Storage review",
         }
@@ -48,7 +67,8 @@ impl Page {
     pub fn parent(self) -> Self {
         match self {
             Self::Setup | Self::Review | Self::Complete => Self::General,
-            Self::Models | Self::Library => Self::Voice,
+            Self::Sound | Self::Focus | Self::Advanced => Self::Settings,
+            Self::Models => Self::Library,
             Self::Storage => Self::Reliability,
             _ => self,
         }
@@ -72,9 +92,14 @@ fn merge(old: &Value, draft: &Value, incoming: &Value) -> (Value, Value) {
     {
         let mut result = c.clone();
         let mut baseline = c.clone();
+        let pending: Vec<_> =
+            crate::runtime::Assistant::pending_event_fields(old, draft, incoming).collect();
         for (key, value) in b {
             let prior = a.get(key).unwrap_or(&Value::Null);
-            if value != prior {
+            if pending.contains(key) {
+                baseline.insert(key.clone(), prior.clone());
+                result.insert(key.clone(), value.clone());
+            } else if value != prior {
                 let (before, edit) = merge(prior, value, &incoming[key]);
                 baseline.insert(key.clone(), before);
                 result.insert(key.clone(), edit);
@@ -109,6 +134,44 @@ impl Draft {
 }
 
 pub fn value_label(key: &str, value: &Value) -> String {
+    if key.ends_with("_max_spoken_chars") {
+        return if value == 0 {
+            "Unlimited".into()
+        } else {
+            value_label("max_spoken_chars", value)
+        };
+    }
+    if key == "profile_language" && value.is_null() {
+        return "English".into();
+    }
+    if key == "style" && value.is_null() {
+        return "Natural".into();
+    }
+    if key == "voice" && (value.is_null() || value.is_object()) {
+        let name = |field: &str| {
+            std::path::Path::new(value[field].as_str().unwrap_or_default())
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+        };
+        let label = match value["tts"].as_str() {
+            Some("system") if cfg!(target_os = "macos") && value["system_voice"].is_null() => {
+                "Read & Speak (Default)".into()
+            }
+            Some("system") => format!(
+                "System · {}",
+                value["system_voice"].as_str().unwrap_or("Default")
+            ),
+            Some("piper") => format!("Piper · {}", name("piper_model_path")),
+            Some("kokoro") => format!(
+                "Kokoro · {} · {}",
+                name("model_path"),
+                value["voice"].as_str().unwrap_or_default()
+            ),
+            _ => "Use existing voice".into(),
+        };
+        return label;
+    }
     if key == "output_device" {
         return value["name"]
             .as_str()
@@ -163,12 +226,26 @@ pub fn value_label(key: &str, value: &Value) -> String {
         "en-us" if key == "lang" => "English (US)",
         "command" => "Custom command",
         "inherit" => "Use global mode",
-        "codex" if key == "agent_target" => "Codex",
-        "claude" if key == "agent_target" => "Claude Code",
-        "antigravity" if key == "agent_target" => "Antigravity",
-        "final_only" => "Completions only",
-        "commentary_and_final" => "Progress and completions",
+        "codex" if matches!(key, "agent_target" | "copy_from") => "Codex",
+        "claude" if matches!(key, "agent_target" | "copy_from") => "Claude Code",
+        "antigravity" if matches!(key, "agent_target" | "copy_from") => "Antigravity",
+        "manual" if key.ends_with("instruction_mode") => "Manual",
+        "automatic" if key.ends_with("instruction_mode") => "Automatic",
+        "on_change" if key.ends_with("_announce_speaker") || key.ends_with("_announce_project") => {
+            "On change"
+        }
+        "every_update"
+            if key.ends_with("_announce_speaker") || key.ends_with("_announce_project") =>
+        {
+            "Every update"
+        }
+        "requests_only" => "Requests only",
+        "commentary_only" => "Progress only",
+        "final_only" => "Final summaries only",
+        "commentary_and_final" => "Progress and final summaries",
         "off" => "Off",
+        "normal" if key.ends_with("voice_boost") => "Normal",
+        "strong" if key.ends_with("voice_boost") => "Strong",
         "bm_george" => "George",
         "bm_lewis" => "Lewis",
         "bm_george:70,bm_lewis:30" => "George + Lewis",
@@ -185,6 +262,13 @@ pub fn setup_defaults(current: &Value) -> Value {
         form[key] = current[key].clone();
     }
     form["before"] = form.clone();
+    for key in [
+        "speech_profiles",
+        "integration_codex_instruction_mode",
+        "integration_claude_instruction_mode",
+    ] {
+        form["before"][key] = current[key].clone();
+    }
     form["agent_target"] = json!("codex");
     form["instruction_scope"] = json!("global");
     for key in [
@@ -200,6 +284,9 @@ pub fn setup_defaults(current: &Value) -> Value {
 }
 
 pub fn setup_request(form: &Value, missing: Option<&str>, accepted: bool) -> Result<Value, String> {
+    if form.get("voice").is_some_and(|v| !v.is_object()) {
+        return Err("Wait for voices to load or refresh Setup Assistant.".into());
+    }
     if form["instruction_scope"] == "project"
         && form["project_path"].as_str().is_none_or(str::is_empty)
     {
@@ -223,7 +310,7 @@ pub fn release_text(result: &Value) -> String {
     };
     if crate::updater::newer(tag) {
         format!("Version {tag} available")
-    } else if tag == env!("CARGO_PKG_VERSION") {
+    } else if tag == env!("JARVIS_VERSION") {
         "Up to date".into()
     } else {
         "Ahead of the public release".into()
@@ -233,6 +320,33 @@ pub fn release_text(result: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refresh_keeps_dirty_speech_switches_together_until_the_whole_group_matches() {
+        for agent in ["codex", "claude"] {
+            let mode = format!("integration_{agent}_speak_mode");
+            let kind = format!("integration_{agent}_request_kind");
+            let mut before = json!({"speak_mode":"final_only","attention_enabled":true});
+            crate::desktop_settings::populate(&mut before, &json!({}));
+            let mut form = Draft::default();
+            form.refresh(&before);
+            form.values[&kind] = "input_required".into();
+            let mut live = form.values.clone();
+            live[&mode] = "commentary_and_final".into();
+            live["desktop_theme"] = "dark".into();
+            form.refresh(&live);
+            assert!(form.dirty());
+            assert_eq!(form.before[&kind], "both");
+            assert_eq!(form.values[&kind], "input_required");
+            assert_eq!(form.before[&mode], "final_only");
+            assert_eq!(form.values[&mode], "final_only");
+            assert_eq!(form.values["desktop_theme"], "dark");
+            live[&mode] = "final_only".into();
+            form.refresh(&live);
+            assert!(!form.dirty());
+        }
+    }
+
     #[test]
     fn external_changes_and_unsaved_nested_preferences_survive_refresh() {
         let mut form = Draft::default();
@@ -304,7 +418,7 @@ mod tests {
     #[test]
     fn update_status_labels_public_version_separately_from_local_build() {
         assert_eq!(
-            release_text(&json!({"latest":env!("CARGO_PKG_VERSION"),"available":false})),
+            release_text(&json!({"latest":env!("JARVIS_VERSION"),"available":false})),
             "Up to date"
         );
         assert_eq!(

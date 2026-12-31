@@ -71,6 +71,9 @@ fn phase<'a>(v: &'a Value, default: &'a str) -> Result<&'a str, ()> {
 // Ok(None) is a definitive no-op; Err asks Python to use the original record.
 fn project(event: &Value) -> Result<Option<Value>, ()> {
     let payload = &event["payload"];
+    if crate::integrations::codex_agent_input(payload) {
+        return Ok(None);
+    }
     let kind = payload["type"].as_str();
     let message = match event["type"].as_str() {
         Some("turn_context") if payload.is_object() => {
@@ -125,6 +128,9 @@ fn project(event: &Value) -> Result<Option<Value>, ()> {
     let Some(message) = message else {
         return Ok(None);
     };
+    if crate::integrations::codex_agent_input(message) {
+        return Ok(None);
+    }
     if !(message["type"].is_null()
         || matches!(message["type"].as_str(), Some("message" | "agent_message")))
         || !(message["role"].is_null() || message["role"] == "assistant")
@@ -138,6 +144,18 @@ fn project(event: &Value) -> Result<Option<Value>, ()> {
     Ok(Some(
         json!({"phase":phase(&message["phase"], "final")?, "line":selected(&text)?}),
     ))
+}
+
+#[test]
+fn forwarded_agent_input_is_not_an_assistant_output() {
+    let mail = json!({"type":"response_item","payload":{"type":"agent_message","author":"/root/helper","recipient":"/root",
+        "content":[{"type":"input_text","text":"Jarvis line: Internal only."}]}});
+    assert_eq!(project(&mail), Ok(None));
+    let direct = json!({"type":"event_msg","payload":{"type":"agent_message","phase":"commentary","message":"Jarvis line: Working."}});
+    assert_eq!(
+        project(&direct),
+        Ok(Some(json!({"phase":"commentary","line":"Working."})))
+    );
 }
 
 /// Returns JSON byte count, zero to ignore, or -1 to use the Python decoder.

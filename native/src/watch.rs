@@ -3,10 +3,17 @@ mod antigravity;
 mod attention;
 mod claude;
 mod claude_events;
-use jarvis_line_native::integrations::{self, CodexOrigin};
+use jarvis_line_native::integrations::{
+    self,
+    rules::{apply_runtime_cutoff, runtime_cutoff, stopped},
+    CodexOrigin,
+};
 use std::io::{Seek, SeekFrom};
+#[cfg(test)]
+mod event_tests;
 mod events;
 mod retention;
+pub(crate) mod session;
 mod store;
 mod update;
 use crate::worker::jobs;
@@ -25,6 +32,10 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 use store::{invalid, nonce, now, Store, QUEUE, STATE};
 
+pub(crate) fn resume_pending(state: &Value) -> bool {
+    update::pending(state, None, now())
+}
+
 const WATCH: &str = "__watcher__";
 const AUDIO: &str = "__audio_worker__";
 const WINDOW: i64 = 8 * 3600 * 1000;
@@ -35,29 +46,7 @@ pub(crate) fn digest(parts: &[&str], chars: usize) -> String {
 }
 
 fn live(record: &Value) -> bool {
-    let Some(pid) = record["pid"]
-        .as_i64()
-        .and_then(|p| i32::try_from(p).ok())
-        .filter(|p| *p > 0)
-    else {
-        return false;
-    };
-    #[cfg(target_os = "linux")]
-    if std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
-        s.rsplit_once(')')
-            .is_some_and(|(_, rest)| rest.starts_with(" Z") || rest.starts_with(" X"))
-    }) {
-        return false;
-    }
-    unsafe {
-        libc::kill(pid, 0) == 0 || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-    }
-}
-fn stopped(s: &Value) -> bool {
-    !matches!(
-        s["__runtime__"]["stopped"],
-        Value::Null | Value::Bool(false)
-    )
+    crate::auxiliary::process_running(&record["pid"])
 }
 fn owned(s: &Value, id: &str) -> bool {
     s[WATCH]["pid"] == std::process::id()
@@ -138,7 +127,9 @@ fn is_claude(store: &Store, p: &Path) -> bool {
         .is_ok_and(|base| p.starts_with(base))
 }
 fn candidates(store: &Store, s: &Value, only: Option<&str>) -> Vec<PathBuf> {
-    let cfg = store.config().unwrap_or_default();
+    let Ok(cfg) = store.config() else {
+        return Vec::new();
+    };
     scan_candidates(store, s, only, &cfg, &mut |_, _| {})
 }
 fn scan_candidates(
@@ -318,6 +309,7 @@ struct Session {
     dirty: bool,
     claude: bool,
     claude_cwd: Option<PathBuf>,
+    claude_role: Option<&'static str>,
     origin: CodexOrigin,
     initial_end: u64,
 }
@@ -329,7 +321,7 @@ impl Session {
         read_existing: bool,
         single: bool,
         claude: bool,
-    ) -> io::Result<(Self, Option<Action>)> {
+    ) -> io::Result<(Self, Option<(Value, Action)>)> {
         let mut f = read_file(path)?;
         let m = f.metadata()?;
         let key = source_key(path, if claude { "claude" } else { "codex" });
@@ -338,10 +330,10 @@ impl Session {
         let mut recover = None;
         let mut recovered_offset = None;
         let mut recovered_event = None;
-        let offset = if old["dev"] == m.dev()
+        let resume = old["dev"] == m.dev()
             && old["ino"] == m.ino()
-            && old["offset"].as_u64().is_some_and(|v| v <= m.len())
-        {
+            && old["offset"].as_u64().is_some_and(|v| v <= m.len());
+        let offset = if resume {
             old["offset"].as_u64().unwrap()
         } else if read_existing {
             0
@@ -422,6 +414,11 @@ impl Session {
             }
             f.seek(SeekFrom::Start(offset))?;
             origin = CodexOrigin::from_file(&mut f)?;
+            if resume {
+                origin.restore_summary(old);
+            } else if let (Some(v), Some(a)) = (&recovered_event, &recover) {
+                events::accepts_output(&mut origin, v, a);
+            }
         }
         let claude_cwd = if claude {
             f.seek(SeekFrom::Start(offset))?;
@@ -433,17 +430,28 @@ impl Session {
             path.parent()
                 .and_then(Path::file_name)
                 .is_some_and(|v| v == "subagents")
+                || recovered_event
+                    .as_ref()
+                    .is_some_and(claude_events::sidechain)
         } else {
             origin.is_child()
         };
         let since = integrations::active_since(cfg, if claude { "claude" } else { "codex" }, child);
-        if since > 0 && recovered_event.is_some_and(|v| !events::fresh(&v, since)) {
+        let claude_role = recovered_event
+            .as_ref()
+            .and_then(integrations::rules::speakers::role);
+        if since > 0
+            && recovered_event
+                .as_ref()
+                .is_some_and(|v| !events::fresh(v, since))
+        {
             recover = None;
         }
         let session = Self {
             initial_end: m.len(),
             origin,
             claude_cwd,
+            claude_role,
             tail: Tail::from_offset(f, offset),
             key,
             mark,
@@ -453,28 +461,36 @@ impl Session {
             claude,
         };
         session.checkpoint(s);
-        Ok((session, recover))
+        Ok((session, recovered_event.zip(recover)))
+    }
+    fn child(&self, record: &Value) -> bool {
+        self.origin.is_child()
+            || self.key.contains("/agent:")
+            || self.claude && claude_events::sidechain(record)
     }
     fn publish(
         &self,
         store: &Store,
         bin: &Path,
         state: &mut Value,
-        action: Action,
+        (record, action): (Value, Action),
         cfg: &Value,
         observed_ms: i64,
     ) -> io::Result<bool> {
         let cwd = self.claude_cwd.as_deref().or(self.origin.cwd());
         let project = integrations::rules::project(cfg, cwd);
-        let child = self.origin.is_child() || self.key.contains("/agent:");
-        let origin = events::Origin::record(&self.mark, child, project, observed_ms).in_folder(cwd);
+        let child = self.child(&record);
+        let origin = events::Origin::record(&self.mark, child, project, observed_ms)
+            .in_folder(cwd)
+            .with_role(self.origin.role().or(self.claude_role));
         events::finish(store, bin, state, &self.key, action, cfg, origin)
     }
     fn checkpoint(&self, s: &mut Value) {
         // A restart re-reads only the incomplete suffix, never a delivered record.
         let pos = self.tail.offset() - self.tail.pending() as u64;
-        s["__watch_offsets__"][&self.mark] =
-            json!({"dev":self.dev,"ino":self.ino,"offset":pos,"updated_ts_ms":now()});
+        let checkpoint = &mut s["__watch_offsets__"][&self.mark];
+        *checkpoint = json!({"dev":self.dev,"ino":self.ino,"offset":pos,"updated_ts_ms":now()});
+        self.origin.checkpoint_summary(checkpoint);
     }
 }
 fn active(s: &Value, id: &str) -> bool {
@@ -526,7 +542,8 @@ fn supervise(
     let mut handles = BTreeMap::<PathBuf, Session>::new();
     let mut refresh = None;
     let mut catalog = Catalog::default();
-    let mut heartbeat = None;
+    let mut maintenance = None;
+    let mut last_heartbeat = None;
     let mut warm = jarvis_line_native::voices::WarmVoice::default();
     let mut cfg = store.config()?;
     loop {
@@ -536,7 +553,7 @@ fn supervise(
             if !active(&snap, id) {
                 break;
             }
-            cfg = store.config()?;
+            cfg = update::listening_config(store, runtime_cutoff(&snap))?;
             crate::legacy_voice::apply(&store.home, &mut cfg);
             let paths = match file {
                 Some(p) => vec![p.canonicalize()?],
@@ -558,6 +575,7 @@ fn supervise(
                 if !active(&s, id) {
                     break;
                 }
+                apply_runtime_cutoff(&mut cfg, runtime_cutoff(&s));
                 let claude = is_claude(store, &p);
                 let (mut h, recover) =
                     match Session::open(&p, &mut s, &cfg, read_existing, file.is_some(), claude) {
@@ -587,28 +605,39 @@ fn supervise(
             }
             refresh = Some(Instant::now());
         }
-        if heartbeat.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(1)) {
+        if maintenance.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(1)) {
             while unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) } > 0 {}
             let _lock = store.lock()?;
             let mut s = store.state()?;
             if !active(&s, id) {
                 break;
             }
-            s[WATCH]["heartbeat_ts_ms"] = now().into();
-            outstanding.retain(|_, ts| *ts >= now() - 30_000);
+            // Stay well below the 30-second owner timeout. Dirty checkpoints
+            // and queue recovery still run on the one-second maintenance tick.
+            let mut persist =
+                last_heartbeat.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(5));
+            let ts = now();
+            outstanding.retain(|_, updated| *updated >= ts - 30_000);
             for h in handles.values_mut().filter(|h| h.dirty) {
                 h.checkpoint(&mut s);
                 h.dirty = false;
+                persist = true;
             }
             if let Some(offsets) = s["__watch_offsets__"].as_object_mut() {
+                let count = offsets.len();
                 let attached: std::collections::HashSet<_> =
                     handles.values().map(|h| h.mark.as_str()).collect();
                 offsets.retain(|k, v| {
                     attached.contains(k.as_str())
-                        || v["updated_ts_ms"].as_i64().unwrap_or(0) >= now() - WINDOW
+                        || v["updated_ts_ms"].as_i64().unwrap_or(0) >= ts - WINDOW
                 });
+                persist |= offsets.len() != count;
             }
-            store.save(STATE, &s)?;
+            if persist {
+                s[WATCH]["heartbeat_ts_ms"] = ts.into();
+                store.save(STATE, &s)?;
+                last_heartbeat = Some(Instant::now());
+            }
             if warm.changed(&cfg)
                 || (cfg["speech_enabled"] != false
                     && store.load(QUEUE)?["jobs"]
@@ -617,7 +646,7 @@ fn supervise(
             {
                 let _ = spawn(store, &mut s, bin, AUDIO);
             }
-            heartbeat = Some(Instant::now());
+            maintenance = Some(Instant::now());
         }
         let mut broken = Vec::new();
         for (p, h) in &mut handles {
@@ -626,13 +655,21 @@ fn supervise(
             let backfill = h.tail.offset() - (h.tail.pending() as u64) < h.initial_end;
             match h.tail.poll(|line| {
                 if let Ok(v) = serde_json::from_slice(line) {
-                    let accepted =
-                        claude || h.origin.accepts(&v, integrations::subagents(&cfg, "codex"));
+                    // Reject copied history here. Apply the child toggle with the
+                    // live config below, not the previous directory scan's copy.
+                    let accepted = claude || h.origin.accepts(&v, true);
                     if accepted {
                         let action = if claude {
                             if let Some(path) = integrations::rules::cwd(&v) {
                                 h.claude_cwd = Some(path.into());
                             }
+                            // Only a dedicated agent transcript can carry a role across records.
+                            let role = integrations::rules::speakers::role(&v);
+                            h.claude_role = if h.key.contains("/agent:") {
+                                role.or(h.claude_role)
+                            } else {
+                                role
+                            };
                             claude_events::action(&v, &cfg)
                         } else {
                             action(&v, &cfg)
@@ -669,9 +706,16 @@ fn supervise(
             // Config may have changed between directory refreshes. Fence admission
             // against a mute or a delayed write from before reactivation.
             let observed_ms = now();
-            let live_cfg = store.config()?;
+            let mut live_cfg = store.config()?;
+            let _lock = store.lock()?;
+            let mut s = store.state()?;
+            if !active(&s, id) {
+                return Ok(());
+            }
+            // Stop Speaking can move the cutoff while this watcher stays alive.
+            apply_runtime_cutoff(&mut live_cfg, runtime_cutoff(&s));
             let source = if claude { "claude" } else { "codex" };
-            let child = h.origin.is_child() || h.key.contains("/agent:");
+            let child = h.child(&record);
             let since = integrations::transcript_since(&live_cfg, source, child, observed_ms);
             if !integrations::enabled(&live_cfg, source)
                 || child && !integrations::subagents(&live_cfg, source)
@@ -679,6 +723,9 @@ fn supervise(
                     && (backfill || !record["timestamp"].is_null())
                     && !events::fresh(&record, since)
             {
+                continue;
+            }
+            if !claude && !events::accepts_output(&mut h.origin, &record, &a) {
                 continue;
             }
             if let Some(key) = cancellation {
@@ -692,14 +739,9 @@ fn supervise(
                 } => Some(digest(&[&h.key, "input_required", t], 24)),
                 _ => None,
             };
-            let _lock = store.lock()?;
-            let mut s = store.state()?;
-            if !active(&s, id) {
-                return Ok(());
-            }
             h.checkpoint(&mut s);
             h.dirty = false;
-            if h.publish(store, bin, &mut s, a, &live_cfg, observed_ms)? {
+            if h.publish(store, bin, &mut s, (record, a), &live_cfg, observed_ms)? {
                 if let Some(input) = input {
                     outstanding.insert(input, now());
                 }
@@ -736,7 +778,7 @@ fn stop(store: &Store, target: Option<&str>) -> io::Result<()> {
 fn launch(store: &Store, bin: &Path, explicit: bool) -> io::Result<()> {
     launch_for(store, bin, explicit, None)
 }
-// A Claude Code hook names its session before the transcript file exists.
+// SessionStart can arrive before the first transcript exists.
 fn launch_for(store: &Store, bin: &Path, explicit: bool, session: Option<&str>) -> io::Result<()> {
     launch_checked(store, bin, explicit, session, None)
 }
@@ -748,6 +790,7 @@ fn launch_checked(
     session: Option<&str>,
     restore: Option<&[&str]>,
 ) -> io::Result<()> {
+    let cfg = store.config()?;
     let deadline = Instant::now() + Duration::from_secs(6);
     loop {
         let lock = store.lock()?;
@@ -757,7 +800,8 @@ fn launch_checked(
                 return Ok(());
             }
         }
-        if stopped(&s) {
+        let resuming = stopped(&s);
+        if resuming {
             if !explicit {
                 return Ok(());
             }
@@ -772,7 +816,12 @@ fn launch_checked(
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             }
-            update::enable(&mut s);
+            if restore.is_some() {
+                // The version and the rollback target were checked under this lock.
+                update::enable(&mut s, now());
+            } else {
+                update::enable_manual(&mut s, now());
+            }
         }
         let thread = std::env::var("CODEX_THREAD_ID").ok();
         if let Some(t) = session.or(thread.as_deref()) {
@@ -787,9 +836,17 @@ fn launch_checked(
                 ids[t] = now().into();
             }
         }
+        if resuming {
+            // Publish consent and the new owner together. A failed spawn must leave
+            // the previous stop or update handoff intact for the next session.
+            return spawn(store, &mut s, bin, WATCH);
+        }
         store.save(STATE, &s)?;
         drop(lock);
-        if session.is_none() && candidates(store, &s, None).is_empty() {
+        if !explicit
+            && session.is_none()
+            && scan_candidates(store, &s, None, &cfg, &mut |_, _| {}).is_empty()
+        {
             store.log("launch-skip", "");
             return Ok(());
         }
@@ -803,6 +860,7 @@ pub fn run(args: &[OsString], bin_dir: &Path) -> Option<ExitCode> {
     let mode = match words.as_slice() {
         ["start"] | ["start", "--test"] => "start",
         ["stop"] => "stop",
+        ["watcher", "--stop-speaking"] => "stop-speaking",
         ["watcher", "--pause-for-update", _] => "pause-update",
         ["watcher", "--resume-after-update"] | ["watcher", "--rollback-update", _] => {
             "restore-update"
@@ -858,12 +916,13 @@ pub fn run(args: &[OsString], bin_dir: &Path) -> Option<ExitCode> {
             "emit" => events::emit(&store, bin_dir, &words[1..]),
             "start" | "restart" => {
                 if mode == "restart" {
-                    stop(&store, None)?;
+                    // A running listener hands pending work to the same version.
+                    stop(&store, Some(env!("JARVIS_VERSION")))?;
                 }
                 launch(&store, bin_dir, true)?;
                 if words.get(1) == Some(&"--test")
                     && !Command::new(bin_dir.join("jarvis-line"))
-                        .args(["tts", "test", "--text", "Jarvis line setup is ready."])
+                        .args(["tts", "test", "--text", "This is a voice preview."])
                         .status()?
                         .success()
                 {
@@ -872,8 +931,30 @@ pub fn run(args: &[OsString], bin_dir: &Path) -> Option<ExitCode> {
                 Ok(())
             }
             "stop" => stop(&store, None),
+            "stop-speaking" => {
+                // Transient playback control never writes or claims user settings.
+                let _lock = store.lock()?;
+                let mut state = store.state()?;
+                let cutoff = now().max(runtime_cutoff(&state));
+                state["__runtime__"]["silence_before_ms"] = cutoff.into();
+                store.save(STATE, &state)?;
+                println!("{}", json!({"silence_before_ms":cutoff}));
+                Ok(())
+            }
             "pause-update" => stop(&store, Some(words[2])),
             "restore-update" => launch_checked(&store, bin_dir, true, None, Some(&words[2..])),
+            "launch" if words == ["session-start"] => {
+                let input = session::input();
+                let Ok(cfg) = store.config() else {
+                    store.log("session-config-error", "codex");
+                    return Ok(());
+                };
+                if !integrations::enabled(&cfg, "codex") {
+                    return Ok(());
+                }
+                launch_for(&store, bin_dir, false, input["session_id"].as_str())?;
+                session::send(&store, &cfg, "codex", &input)
+            }
             "launch" => launch(&store, bin_dir, false),
             "supervise" => {
                 let file = if words.get(1) == Some(&"--watch-file") {
@@ -961,6 +1042,77 @@ pub fn run(args: &[OsString], bin_dir: &Path) -> Option<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_main_file_keeps_sidechain_on_its_record_only() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store {
+            home: home.path().into(),
+            hooks: home.path().join("hooks"),
+        };
+        std::fs::create_dir(&store.hooks).unwrap();
+        let path = home.path().join("main.jsonl");
+        let mut event = json!({"type":"assistant","timestamp":"2099-01-01T00:00:00Z",
+            "isSidechain":true,"message":{"role":"assistant","stop_reason":"end_turn",
+            "content":[{"type":"text","text":"Jarvis line: Delegated."}]}});
+        std::fs::write(&path, format!("{event}\n")).unwrap();
+        let mut cfg =
+            json!({"integration_claude_enabled":true,"integration_claude_subagents":true});
+        let mut state = json!({});
+        cfg["integration_claude_subagents_since_ms"] = i64::MAX.into();
+        let (_, stale) =
+            Session::open(&path, &mut state.clone(), &cfg, false, false, true).unwrap();
+        assert!(stale.is_none());
+        cfg["integration_claude_subagents_since_ms"] = 0.into();
+        let (h, recovered) = Session::open(&path, &mut state, &cfg, false, false, true).unwrap();
+        let mut off = cfg.clone();
+        off["integration_claude_subagents"] = false.into();
+        assert!(!h
+            .publish(
+                &store,
+                home.path(),
+                &mut state,
+                recovered.unwrap(),
+                &off,
+                now()
+            )
+            .unwrap());
+        assert!(store.load(QUEUE).unwrap()["jobs"].is_null());
+        assert!(store.load(store::LATEST).unwrap()["sessions"].is_null());
+
+        // A synthetic owner keeps finish() from launching a worker.
+        state[AUDIO] = json!({"pid":std::process::id(),"instance":"test",
+            "mode":"audio","heartbeat_ts_ms":now()});
+        for child in [true, false] {
+            if !child {
+                event.as_object_mut().unwrap().remove("isSidechain");
+                // The main assistant may report the same words as the excluded child.
+            }
+            assert_eq!(h.child(&event), child);
+            let action = claude_events::action(&event, &cfg).unwrap();
+            let live_cfg = if child { &cfg } else { &off };
+            assert!(h
+                .publish(
+                    &store,
+                    home.path(),
+                    &mut state,
+                    (event.clone(), action),
+                    live_cfg,
+                    now()
+                )
+                .unwrap());
+            let queue = store.load(QUEUE).unwrap();
+            let job = queue["jobs"].as_array().unwrap().last().unwrap();
+            assert_eq!(job["subagent"] == true, child);
+            assert_eq!(job["assistant_update"] == true, !child);
+            let cache = store.load(store::LATEST).unwrap();
+            assert_eq!(
+                cache["sessions"][&h.key]["latest"]["subagent"] == true,
+                child
+            );
+        }
+    }
+
     #[test]
     fn interrupted_queue_publication_resumes_at_the_same_record_once() {
         use std::fs;
@@ -985,7 +1137,14 @@ mod tests {
                 .unwrap();
             let mut next = original.clone();
             h.checkpoint(&mut next);
-            h.publish(&st, home.path(), &mut next, a.unwrap(), &cfg, now())
+            h.publish(
+                &st,
+                home.path(),
+                &mut next,
+                (Value::Null, a.unwrap()),
+                &cfg,
+                now(),
+            )
         };
         // A failed queue publication must not commit the offset or the debounce.
         fs::create_dir(st.hooks.join(QUEUE)).unwrap();

@@ -13,8 +13,16 @@ use std::{
 use std::{os::windows::process::CommandExt, path::PathBuf};
 
 type Outcome<T> = Result<T, String>;
-const CURRENT: &str = env!("CARGO_PKG_VERSION");
-const API: &str = "https://api.github.com/repos/reitenji/jarvis-line/releases/latest";
+const CURRENT: &str = env!("JARVIS_VERSION");
+#[path = "../../../native/src/release_feed.rs"]
+mod feed;
+use feed::platform_release;
+const PREFIX: &str = if cfg!(windows) {
+    "windows-v"
+} else {
+    "macos-v"
+};
+const API: &str = "https://api.github.com/repos/reitenji/jarvis-line/releases?per_page=50";
 const ORIGIN: &str = "https://github.com/reitenji/jarvis-line/releases/download";
 const LIMIT: u64 = 256 * 1024 * 1024;
 
@@ -26,7 +34,7 @@ pub fn newer(tag: &str) -> bool {
 
 fn artifact(release: &Value, chosen: &str, file: &str) -> Outcome<(u64, String)> {
     if !newer(chosen)
-        || release["tag_name"] != format!("v{chosen}")
+        || release["tag_name"] != format!("{PREFIX}{chosen}")
         || release["draft"] != false
         || release["prerelease"] != false
     {
@@ -42,7 +50,7 @@ fn artifact(release: &Value, chosen: &str, file: &str) -> Outcome<(u64, String)>
         .ok_or("The package is not available yet. Please check again later.")?;
     if items.next().is_some()
         || asset["state"] != "uploaded"
-        || asset["browser_download_url"] != format!("{ORIGIN}/v{chosen}/{file}")
+        || asset["browser_download_url"] != format!("{ORIGIN}/{PREFIX}{chosen}/{file}")
     {
         return Err("Unexpected release asset.".into());
     }
@@ -102,21 +110,24 @@ fn curl(seconds: &str, size: u64) -> Outcome<Command> {
 }
 
 fn metadata() -> Outcome<Value> {
-    let data = curl("15", 512 * 1024)?
+    let data = curl("15", 4 * 1024 * 1024)?
         .arg(API)
         .output()
         .map_err(|e| e.to_string())?;
     if !data.status.success() {
         return Err("Could not check GitHub. Check your connection and try again.".into());
     }
-    serde_json::from_slice(&data.stdout).map_err(|_| "Invalid release response.".into())
+    let feed = serde_json::from_slice(&data.stdout).map_err(|_| "Invalid release response.")?;
+    platform_release(&feed, PREFIX)
+        .cloned()
+        .ok_or_else(|| "No stable release found for this platform.".into())
 }
 
 pub fn check() -> Outcome<Value> {
     let release = metadata()?;
     let tag = release["tag_name"]
         .as_str()
-        .and_then(|s| s.strip_prefix('v'))
+        .and_then(|s| s.strip_prefix(PREFIX))
         .filter(|s| Version::parse(s).is_ok_and(|v| v.pre.is_empty() && v.build.is_empty()))
         .ok_or("Invalid release tag.")?;
     if release["prerelease"] != false || release["draft"] != false {
@@ -166,7 +177,7 @@ pub fn install(chosen: &str, pause: impl FnOnce() -> Outcome<()>) -> Outcome<Val
     let status = curl("180", size)?
         .arg("--output")
         .arg(&path)
-        .arg(format!("{ORIGIN}/v{chosen}/{file}"))
+        .arg(format!("{ORIGIN}/{PREFIX}{chosen}/{file}"))
         .status()
         .map_err(|e| e.to_string())?;
     if !status.success() {
@@ -637,6 +648,35 @@ mod tests {
     }
 
     #[test]
+    fn platform_feed_skips_unrelated_unpublished_and_older_releases() {
+        let item = |tag: &str| json!({"tag_name":tag,"draft":false,"prerelease":false});
+        let mut draft = item("macos-v90.0.0");
+        draft["draft"] = true.into();
+        let mut preview = item("macos-v80.0.0");
+        preview["prerelease"] = true.into();
+        let feed = json!([
+            item("windows-v99.0.0"),
+            item("linux-v70.0.0"),
+            draft,
+            preview,
+            item("macos-v3.1.0"),
+            item("macos-v3.0.0"),
+            item("macos-v4.0.0-rc.1"),
+            item("v9.9.9"),
+            item("macos-v3.0.1+dev")
+        ]);
+        assert_eq!(
+            platform_release(&feed, "macos-v").unwrap()["tag_name"],
+            "macos-v3.1.0"
+        );
+        assert_eq!(
+            platform_release(&feed, "windows-v").unwrap()["tag_name"],
+            "windows-v99.0.0"
+        );
+        assert!(platform_release(&json!([item("v1.4.0")]), "macos-v").is_none());
+    }
+
+    #[test]
     fn only_new_stable_semver_versions_can_install() {
         assert!(!newer(CURRENT));
         for tag in [
@@ -658,10 +698,9 @@ mod tests {
         let file = "JarvisLine-Windows-x64-Setup.msi";
         let digest = "0".repeat(64);
         let asset = json!({"state":"uploaded","name":file,"size":85,
-            "browser_download_url":format!("https://github.com/reitenji/jarvis-line/releases/download/v{tag}/{file}"),
+            "browser_download_url":format!("{ORIGIN}/{PREFIX}{tag}/{file}"),
             "digest":format!("sha256:{digest}")});
-        let mut release =
-            json!({"tag_name":"v100.0.0","draft":false,"prerelease":false,"assets":[asset]});
+        let mut release = json!({"tag_name":format!("{PREFIX}100.0.0"),"draft":false,"prerelease":false,"assets":[asset]});
         assert_eq!(artifact(&release, tag, file), Ok((85, digest)));
         let mut duplicate = release.clone();
         duplicate["assets"]

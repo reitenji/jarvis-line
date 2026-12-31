@@ -2,17 +2,49 @@
 //! a minimal settings patch. Neither operation writes a user file from the GUI.
 use super::{Assistant, Result, Value, json};
 
-const EXTRAS: [&str; 9] = [
+const EXTRAS: [&str; 8] = [
     "maintenance",
     "speech_enabled",
     "quiet_hours",
     "max_queue_size",
     "max_spoken_chars",
-    "speak_without_prefix",
     "volume_percent",
     "chime_volume_percent",
     "final_chime_enabled",
 ];
+
+impl Assistant {
+    // Delivery choices and eligibility must move together. A matching field alone
+    // cannot acknowledge a pending edit, either on refresh or on Apply.
+    pub(crate) fn pending_event_fields(
+        before: &Value,
+        draft: &Value,
+        live: &Value,
+    ) -> impl Iterator<Item = String> {
+        ["codex", "claude", "antigravity"]
+            .into_iter()
+            .map(|agent| {
+                [
+                    "speak_mode",
+                    "attention_enabled",
+                    "request_kind",
+                    "notifications",
+                    "subagent_events",
+                    "subagents",
+                ]
+                .map(|field| format!("integration_{agent}_{field}"))
+            })
+            .filter(move |keys| {
+                let differs = |other: &Value| {
+                    keys.iter()
+                        .any(|key| draft.get(key).is_some_and(|v| *v != other[key]))
+                };
+                differs(before) && differs(live)
+            })
+            .flatten()
+            .filter(move |key| draft.get(key).is_some())
+    }
+}
 
 // A baseline enables a three-way merge. If an external edit conflicts with a local
 // edit, prompt for a fresh review instead of silently picking either value.
@@ -25,7 +57,58 @@ pub(super) fn changes(request: &Value, live: &Value) -> Result<Value> {
     } else {
         (live, request)
     };
-    diff(before, draft, live)
+    let mut edit = diff(before, draft, live)?;
+    // Pin inherited values too, so changing a fallback later cannot
+    // undo a reviewed selection.
+    for key in Assistant::pending_event_fields(before, draft, live) {
+        if live[&key] != before[&key] {
+            return Err("Speech choices changed elsewhere. Review them before applying.".into());
+        }
+        // Keep the legacy grouped fields pinned only on main-event edits.
+        if let Some((_, rest)) = key
+            .strip_prefix("integration_")
+            .and_then(|s| s.split_once('_'))
+            && matches!(rest, "speak_mode" | "attention_enabled" | "request_kind")
+            && !key.starts_with("integration_antigravity_")
+        {
+            let prefix = &key[..key.len() - rest.len()];
+            if ["speak_mode", "attention_enabled", "request_kind"]
+                .iter()
+                .any(|field| {
+                    let k = format!("{prefix}{field}");
+                    before[&k] != draft[&k]
+                })
+            {
+                edit[&key] = draft[&key].clone();
+            }
+        }
+    }
+    // A new or edited profile takes its initial delivery settings from the
+    // current values. Later edits to shared settings should not change that profile.
+    if edit["speech_profiles"].is_array() {
+        for agent in ["codex", "claude", "antigravity"] {
+            let profile = crate::speech_profiles::selected(&edit, agent);
+            if profile["pinned"] != true || profile == crate::speech_profiles::selected(live, agent)
+            {
+                continue;
+            }
+            for field in [
+                "speak_mode",
+                "volume_percent",
+                "attention_enabled",
+                "max_spoken_chars",
+            ] {
+                let key = format!("integration_{agent}_{field}");
+                if edit.get(&key).is_none()
+                    && !live[&key].is_null()
+                    && !(field == "speak_mode" && live["speak_mode"] == "off")
+                {
+                    edit[&key] = live[&key].clone();
+                }
+            }
+        }
+    }
+    Ok(edit)
 }
 fn diff(before: &Value, draft: &Value, live: &Value) -> Result<Value> {
     let mut result = json!({});
@@ -156,10 +239,7 @@ pub(super) fn patch(edit: &Value) -> Result<Value> {
             }
             "max_spoken_chars" if value.is_u64() => out[key] = value.clone(),
             "max_queue_size" if value.as_u64().is_some_and(|n| n > 0) => out[key] = value.clone(),
-            "speech_enabled"
-            | "final_chime_enabled"
-            | "attention_enabled"
-            | "speak_without_prefix"
+            "speech_enabled" | "final_chime_enabled" | "attention_enabled"
                 if value.is_boolean() =>
             {
                 out[key] = value.clone()
@@ -205,33 +285,45 @@ pub(super) fn preferences_only(draft: &Value) -> Value {
     prefs
 }
 
-pub(super) fn integration_edits(request: &Value, current: &Value) -> Result<Value> {
-    let edit = changes(request, current)?;
-    for (assistant, fields) in edit.as_object().ok_or("Missing integration choices.")? {
-        if !matches!(assistant.as_str(), "codex" | "claude" | "antigravity") {
-            return Err("Unknown integration.".into());
-        }
-        for (key, value) in fields.as_object().ok_or("Invalid integration settings.")? {
-            let valid = match key.as_str() {
-                "enabled" | "subagents" => value.is_boolean(),
-                "speak_mode" => matches!(
-                    value.as_str(),
-                    Some("inherit" | "off" | "final_only" | "commentary_and_final")
-                ),
-                _ => false,
-            };
-            if !valid {
-                return Err("Unsupported integration setting.".into());
-            }
-        }
-    }
-    Ok(edit)
-}
-
 // Only replay values visible in Setup. Ordinary settings such as the command,
 // volumes and cleanup schedule may have changed since the assistant opened.
 pub(super) fn reviewed(request: &Value, current: &Value) -> Result<Value> {
     let mut review = json!({});
+    if let Some(voice) = request.get("voice") {
+        let agent = Assistant::setup_target(request)?.id();
+        let key = format!("integration_{agent}_instruction_mode");
+        let before = &request["before"];
+        let profiles = |cfg: &Value| {
+            cfg["speech_profiles"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|p| p["agent"] == agent)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        // A hook or startup step can fail after the profile was saved.
+        // An exact retry is safe. A new style, note or voice still needs review.
+        let mut expected = before.clone();
+        crate::speech_profiles::pin_voice(
+            &mut expected,
+            agent,
+            request["line_language"]
+                .as_str()
+                .ok_or("Choose a language.")?,
+            voice,
+        )?;
+        let now = profiles(current);
+        if (profiles(before) != now && profiles(&expected) != now)
+            || (before[&key] != current[&key] && current[&key] != request["instruction_mode"])
+        {
+            return Err(
+                "This assistant’s settings changed. Reopen Setup Assistant to review them.".into(),
+            );
+        }
+        review["profile_voice"] = voice.clone();
+        review["instruction_mode"] = request["instruction_mode"].clone();
+    }
     for key in ["line_language", "tts", "speak_mode", "attention_enabled"] {
         if current[key] != request["before"][key] && current[key] != request[key] {
             return Err(
@@ -274,6 +366,10 @@ pub(super) fn make_plan(request: &Value, windows: bool) -> Result<Value> {
         "attention_enabled":request["attention_enabled"],
         "instruction_scope":request.get("instruction_scope").cloned().unwrap_or(json!("global"))
     });
+    if let Some(voice) = request.get("profile_voice") {
+        plan["profile_voice"] = voice.clone();
+        plan["instruction_mode"] = request["instruction_mode"].clone();
+    }
     if plan["instruction_scope"] == "project" {
         let dir = request["project_path"]
             .as_str()
@@ -377,4 +473,63 @@ pub(super) fn mac_extras(request: &Value) -> Result<Value> {
         }
     }
     patch(&edit)
+}
+
+#[test]
+fn matched_request_kind_does_not_hide_a_concurrent_progress_change() {
+    for agent in ["codex", "claude"] {
+        let mode = format!("integration_{agent}_speak_mode");
+        let kind = format!("integration_{agent}_request_kind");
+        let mut before = json!({"speak_mode":"final_only","attention_enabled":true});
+        crate::desktop_settings::populate(&mut before, &json!({}));
+        let mut draft = before.clone();
+        draft[&kind] = "input_required".into();
+        let request = json!({"before":before,"changes":draft});
+        let mut live = draft.clone();
+        live[&mode] = "commentary_and_final".into();
+        assert!(changes(&request, &live).is_err());
+        assert_eq!(changes(&request, &draft).unwrap(), json!({}));
+    }
+}
+
+#[test]
+fn antigravity_switches_round_trip_without_request_fields() {
+    let before = crate::desktop_settings::defaults();
+    for mode in [
+        "off",
+        "final_only",
+        "commentary_only",
+        "commentary_and_final",
+    ] {
+        let mut draft = before.clone();
+        draft["integration_antigravity_speak_mode"] = mode.into();
+        let request = json!({"before":before,"changes":draft});
+        let saved = patch(&changes(&request, &before).unwrap()).unwrap();
+        assert_eq!(saved, json!({"integration_antigravity_speak_mode":mode}));
+        let mut reloaded = json!({});
+        crate::desktop_settings::populate(&mut reloaded, &saved);
+        assert_eq!(reloaded["integration_antigravity_speak_mode"], mode);
+        assert!(
+            reloaded
+                .get("integration_antigravity_request_kind")
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn alert_and_eligibility_changes_cannot_race_each_other_on_save() {
+    let before = crate::desktop_settings::defaults();
+    let mut draft = before.clone();
+    draft["integration_codex_notifications"] = json!({"results":"chime:tap"});
+    let request = json!({"before":before,"changes":draft});
+    let mut live = before.clone();
+    live["integration_codex_speak_mode"] = "off".into();
+    assert!(changes(&request, &live).is_err());
+    let saved = patch(&changes(&request, &before).unwrap()).unwrap();
+    assert_eq!(
+        saved["integration_codex_notifications"],
+        json!({"results":"chime:tap"})
+    );
+    assert!(saved.get("integration_claude_notifications").is_none());
 }

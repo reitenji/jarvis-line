@@ -151,6 +151,11 @@ fn reports_and_snapshots_only_disclose_allowlisted_fields() {
 fn cleanup_skips_unsafe_targets_and_respects_a_live_owner() {
     let f = Fixture::new();
     let outside = f.home.path().join("outside");
+    // This fixture specifically exercises the pre-transition cleanup layout.
+    f.write(
+        ".jarvis_line_state.json",
+        json!({"__runtime__":{"stopped":true}}),
+    );
     let generated = f.home.path().join(".jarvis-line/tts/generated");
     fs::create_dir_all(&generated).unwrap();
     fs::write(&outside, PRIVATE).unwrap();

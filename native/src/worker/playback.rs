@@ -19,6 +19,9 @@ impl Error {
 pub(super) type Result<T> = std::result::Result<T, Error>;
 pub(super) type Guard<'a> = dyn Fn() -> Result<()> + 'a;
 
+fn private_job() -> Result<crate::location::scratch::Job> {
+    crate::location::scratch::Job::new().map_err(|_| Error::Before("temp_dir"))
+}
 fn output(dir: &Path, suffix: &str) -> Result<tempfile::NamedTempFile> {
     if suffix.len() > 16
         || !suffix.starts_with('.')
@@ -65,6 +68,15 @@ fn child(
         Stdio::null()
     };
     guard()?;
+    if !audible {
+        // SAFETY: umask is async-signal-safe and runs only in the renderer child.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::umask(0o077);
+                Ok(())
+            });
+        }
+    }
     let mut proc = cmd
         .process_group(0)
         .env_remove("JARVIS_LINE_INSTANCE")
@@ -203,7 +215,18 @@ fn mac_player(bin: &Path, device: &str, volume: f64, path: &Path) -> Command {
     }
 }
 
+const MAX_WAV_BYTES: usize = 16 * 1024 * 1024;
+
+fn bounded_wav(bytes: &[u8]) -> bool {
+    (44..=MAX_WAV_BYTES).contains(&bytes.len())
+        && &bytes[..4] == b"RIFF"
+        && &bytes[8..12] == b"WAVE"
+}
+
 fn pinned_output(cmd: Command, bytes: &[u8], guard: &Guard) -> Result<()> {
+    if !bounded_wav(bytes) {
+        return Err(Error::Skip("invalid_wav"));
+    }
     match child(cmd, Some(bytes), Duration::from_secs(65), true, guard) {
         Ok(status) if status.success() => Ok(()),
         Ok(status) if status.code() == Some(2) => Err(Error::Skip("audio_device_unavailable")),
@@ -221,10 +244,7 @@ fn wav_output(
     guard: &Guard,
     file: impl FnOnce(&[u8]) -> Result<()>,
 ) -> Result<()> {
-    if !(44..=16 * 1024 * 1024).contains(&bytes.len())
-        || &bytes[..4] != b"RIFF"
-        || &bytes[8..12] != b"WAVE"
-    {
+    if !bounded_wav(bytes) {
         return Err(Error::Before("invalid_wav"));
     }
     guard()?;
@@ -246,7 +266,16 @@ fn wav_output(
 }
 
 fn wav_file(bytes: &[u8], dir: &Path, keep: bool, guard: &Guard) -> Result<()> {
-    let mut wav = output(dir, ".wav")?;
+    if !bounded_wav(bytes) {
+        return Err(Error::Skip("invalid_wav"));
+    }
+    let tmp = (!keep).then(private_job).transpose()?;
+    let mut wav = output(tmp.as_ref().map_or(dir, |t| t.path()), ".wav")?;
+    if let Some(job) = tmp.as_ref() {
+        job.track(wav.as_file(), wav.path())
+            .map_err(|_| Error::Before("temp_file"))?;
+        wav.disable_cleanup(true);
+    }
     wav.write_all(bytes)
         .map_err(|_| Error::Before("wav_write"))?;
     player(wav.path(), guard)?;
@@ -270,28 +299,21 @@ fn player(path: &Path, guard: &Guard) -> Result<()> {
     command(cmd, None, Duration::from_secs(65), true, guard)
 }
 
-pub(super) fn chime(bin: &Path, cfg: &Value, guard: &Guard) -> Result<()> {
+pub(super) fn chime(bin: &Path, cfg: &Value, tone: &str, guard: &Guard) -> Result<()> {
     let volume = number(cfg, "final_chime_volume", 1.0)
         .unwrap_or(1.0)
         .clamp(0.0, 1.0);
     if volume == 0.0 {
         return Ok(());
     }
-    let mut bytes = vec![0; 44 + 24000 * 360 / 1000 * 2];
-    // SAFETY: the renderer receives an exclusively writable WAV buffer of the given capacity.
-    let n = unsafe {
-        jarvis_line_native::chime::jarvis_line_chime_wav(volume, bytes.as_mut_ptr(), bytes.len())
-    };
-    if n == 0 {
-        return Err(Error::Before("chime_render"));
-    }
+    let bytes = jarvis_line_native::chime::render(tone, volume);
     let device = selected_output(cfg)?;
     if !device.is_empty() {
-        return pinned_output(pinned_player(bin, device), &bytes[..n], guard);
+        return pinned_output(pinned_player(bin, device), &bytes, guard);
     }
     wav_output(
         stream_player(bin),
-        &bytes[..n],
+        &bytes,
         !cfg!(target_os = "linux"),
         true,
         guard,
@@ -317,7 +339,7 @@ fn custom_args(value: &Value, text: &str, path: &Path) -> Result<Vec<OsString>> 
     let Some(program) = parts.next() else {
         return Ok(Vec::new());
     };
-    if program.is_empty()
+    if program.trim().is_empty()
         || ["{text}", "{text_json}", "{output}"]
             .iter()
             .any(|p| program.contains(p))
@@ -353,10 +375,26 @@ fn custom_args(value: &Value, text: &str, path: &Path) -> Result<Vec<OsString>> 
         .collect())
 }
 
-fn custom(cfg: &Value, text: &str, dir: &Path, guard: &Guard) -> Result<()> {
-    let file_mode = field(cfg, "command_mode")
+fn file_mode(cfg: &Value) -> bool {
+    field(cfg, "command_mode")
         .trim()
-        .eq_ignore_ascii_case("file");
+        .eq_ignore_ascii_case("file")
+}
+
+pub(crate) const PLAYER_REQUIRED: &str = "Command file mode requires a valid --player.";
+
+pub(crate) fn validate_player(backend: &str, cfg: &Value) -> std::result::Result<(), &'static str> {
+    if backend.trim().eq_ignore_ascii_case("command")
+        && file_mode(cfg)
+        && !custom_args(&cfg["player"], "", Path::new("")).is_ok_and(|args| !args.is_empty())
+    {
+        return Err(PLAYER_REQUIRED);
+    }
+    Ok(())
+}
+
+fn custom(cfg: &Value, text: &str, dir: &Path, guard: &Guard) -> Result<()> {
+    let file_mode = file_mode(cfg);
     let timeout = number(cfg, "command_timeout_seconds", 60.0)?;
     if !(0.0..=3600.0).contains(&timeout) || timeout == 0.0 {
         return Err(Error::Before("invalid_timeout"));
@@ -364,7 +402,11 @@ fn custom(cfg: &Value, text: &str, dir: &Path, guard: &Guard) -> Result<()> {
     let timeout = Duration::from_secs_f64(timeout);
     let retries = number(cfg, "command_retries", 0.0)?.clamp(0.0, 16.0) as usize;
     for attempt in 0..=retries {
-        let generated = if file_mode {
+        let tmp = (file_mode && cfg["delete_after_play"] != false)
+            .then(private_job)
+            .transpose()?;
+        let dir = tmp.as_ref().map_or(dir, |t| t.path());
+        let mut generated = if file_mode {
             Some(output(
                 dir,
                 cfg["command_output_suffix"].as_str().unwrap_or(".wav"),
@@ -372,19 +414,18 @@ fn custom(cfg: &Value, text: &str, dir: &Path, guard: &Guard) -> Result<()> {
         } else {
             None
         };
+        if let (Some(job), Some(file)) = (tmp.as_ref(), generated.as_mut()) {
+            job.track(file.as_file(), file.path())
+                .map_err(|_| Error::Before("temp_file"))?;
+            file.disable_cleanup(true);
+        }
         let path = generated
             .as_ref()
             .map(|o| o.path())
             .unwrap_or(Path::new(""));
         let run = |key: &str, audible: bool| -> Result<()> {
             let args = custom_args(&cfg[key], text, path)?;
-            let Some(exe) = args.first() else {
-                return if key == "player" {
-                    Ok(())
-                } else {
-                    Err(Error::Before("missing_command"))
-                };
-            };
+            let exe = args.first().ok_or(Error::Before("missing_command"))?;
             let mut cmd = Command::new(exe);
             cmd.args(&args[1..]);
             if let Some(cwd) = cfg["command_cwd"].as_str().filter(|s| !s.is_empty()) {
@@ -404,6 +445,14 @@ fn custom(cfg: &Value, text: &str, dir: &Path, guard: &Guard) -> Result<()> {
         };
         let result = run("command", !file_mode).and_then(|_| {
             if file_mode {
+                // A successful renderer can leave the pre-created file empty.
+                // Reject that result without retrying or switching voices.
+                if !path
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() > 0 && m.nlink() == 1)
+                {
+                    return Err(Error::After("invalid_command_output"));
+                }
                 run("player", true)
             } else {
                 Ok(())
@@ -460,7 +509,11 @@ pub(super) fn speak(
     let dir = cfg["temp_dir"]
         .as_str()
         .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".jarvis-line/tts/generated"));
+        .unwrap_or_else(|| {
+            jarvis_line_native::paths::Layout::for_home(home)
+                .data
+                .join("Exports")
+        });
     let backend = cfg["tts"]
         .as_str()
         .unwrap_or("kokoro")
@@ -511,14 +564,11 @@ pub(super) fn speak(
                     if !(0.0..=1.0).contains(&volume) || volume == 0.0 {
                         return Err(Error::Skip("volume"));
                     }
-                    if !device.is_empty() || volume < 1.0 {
+                    let level_speech = crate::speech_profiles::valid_boost(&cfg["voice_boost"]);
+                    if !device.is_empty() || volume < 1.0 || level_speech {
                         // say has no per-playback gain. Keep its render private
                         // even with a shared TMPDIR and remove it on cancellation.
-                        use std::os::unix::fs::PermissionsExt;
-                        let dir = tempfile::Builder::new()
-                            .permissions(fs::Permissions::from_mode(0o700))
-                            .tempdir()
-                            .map_err(|_| Error::Before("temp_dir"))?;
+                        let dir = private_job()?;
                         let path = dir.path().join("speech.wav");
                         let mut cmd = Command::new("/usr/bin/say");
                         if !voice.is_empty() {
@@ -528,16 +578,37 @@ pub(super) fn speak(
                             cmd.args(["-r", &rate]);
                         }
                         cmd.arg("-o").arg(&path).arg("--data-format=LEI16@22050");
-                        command(cmd, Some(text), Duration::from_secs(60), false, guard)?;
-                        let player = mac_player(bin, device, volume, &path);
-                        if device.is_empty() {
+                        let result =
+                            command(cmd, Some(text), Duration::from_secs(60), false, guard);
+                        let tracked = File::open(&path).and_then(|file| dir.track(&file, &path));
+                        result?;
+                        tracked.map_err(|_| Error::Before("temp_file"))?;
+                        if device.is_empty() && !level_speech {
+                            let player = mac_player(bin, device, volume, &path);
                             return command(player, None, Duration::from_secs(65), true, guard);
                         }
                         let mut wav = Vec::new();
-                        File::open(path)
-                            .and_then(|file| file.take(16 * 1024 * 1024 + 1).read_to_end(&mut wav))
+                        File::open(&path)
+                            .and_then(|file| {
+                                file.take(MAX_WAV_BYTES as u64 + 1).read_to_end(&mut wav)
+                            })
                             .map_err(|_| Error::Before("synthesis_failed"))?;
                         drop(dir);
+                        let player = if level_speech {
+                            wav = jarvis_line_native::voices::system_wav(
+                                &wav,
+                                &cfg["voice_boost"],
+                                volume as f32,
+                            )
+                            .map_err(|_| Error::Before("synthesis_failed"))?;
+                            if device.is_empty() {
+                                stream_player(bin)
+                            } else {
+                                pinned_player(bin, device)
+                            }
+                        } else {
+                            mac_player(bin, device, volume, &path)
+                        };
                         return pinned_output(player, &wav, guard);
                     }
                     let mut cmd = Command::new(bin.join("jarvis-line"));
@@ -561,8 +632,20 @@ pub(super) fn speak(
                 let cold = backend == "piper" && cold_output(_audio_lock);
                 #[cfg(not(target_os = "macos"))]
                 let cold = false;
+                let strict = crate::library::playback_check(cfg, backend)
+                    .map_err(|_| Error::Skip("model_unavailable"))?;
                 let bytes = jarvis_line_native::voices::playback_wav(&selected, text, cold)
-                    .map_err(|_| Error::Before("synthesis_failed"))?;
+                    .map_err(|_| {
+                        if strict {
+                            Error::Skip("model_unavailable")
+                        } else {
+                            Error::Before("synthesis_failed")
+                        }
+                    })?;
+                if strict {
+                    crate::library::playback_check(cfg, backend)
+                        .map_err(|_| Error::Skip("model_unavailable"))?;
+                }
                 let result = if !device.is_empty() {
                     pinned_output(pinned_player(bin, device), &bytes, guard)?;
                     if !live_mode(backend, cfg) && cfg["delete_after_play"] == false {
@@ -606,6 +689,7 @@ pub(super) fn speak(
     let result = run(&backend);
     let fallback = field(cfg, "fallback_tts").trim().to_ascii_lowercase();
     if matches!(result, Err(Error::Before(_))) && !fallback.is_empty() && fallback != backend {
+        validate_player(&fallback, cfg).map_err(|_| Error::Before("missing_player"))?;
         run(&fallback)
     } else {
         result
@@ -632,6 +716,20 @@ mod tests {
     }
     use std::cell::Cell;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn render_child_creates_owner_only_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("speech.wav");
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", r#"printf test > "$1""#, "render"])
+            .arg(&path);
+        assert!(command(cmd, None, Duration::from_secs(5), false, &|| Ok(())).is_ok());
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
 
     #[test]
     fn speech_templates_require_a_literal_program() {
@@ -698,6 +796,39 @@ mod tests {
         );
     }
     #[test]
+    fn oversized_wav_cannot_reach_pinned_or_file_output() {
+        let mut wav = wave();
+        wav.resize(16 * 1024 * 1024 + 1, 0);
+        let guard = || Err(Error::Skip("unexpected_player"));
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("exports");
+        let pinned = pinned_output(pinned_player(dir.path(), "test"), &wav, &guard);
+        let file = wav_file(&wav, &target, true, &guard);
+        assert_eq!(
+            [pinned, file].map(|result| match result {
+                Err(Error::Skip(reason)) => reason,
+                _ => "unexpected_output",
+            }),
+            ["invalid_wav"; 2]
+        );
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn padded_and_streaming_wav_headers_still_reach_the_output_guard() {
+        let mut wav = wave();
+        wav.extend_from_slice(b"JUNK\x01\x00\x00\x00X\0");
+        let dir = tempfile::tempdir().unwrap();
+        for size in [(wav.len() - 8) as u32, u32::MAX, 0] {
+            wav[4..8].copy_from_slice(&size.to_le_bytes());
+            let result = pinned_output(pinned_player(dir.path(), "test"), &wav, &|| {
+                Err(Error::Skip("cancelled"))
+            });
+            assert!(matches!(result, Err(Error::Skip("cancelled"))));
+        }
+    }
+
+    #[test]
     fn pinned_player_passes_only_uid_and_never_uses_a_default_player() {
         let bin = tempfile::tempdir().unwrap();
         let exe = bin.path().join("jarvis-play");
@@ -736,6 +867,7 @@ exit {status}
             (2, false, false, false),
             (3, true, false, false),
             (7, true, false, false),
+            (127, true, false, false),
         ] {
             helper(
                 bin.path(),
@@ -763,7 +895,7 @@ exit {status}
                 assert_eq!(fs::read(&file).unwrap(), wav);
                 fs::remove_file(file).unwrap();
             }
-            if status == 3 {
+            if matches!(status, 3 | 127) {
                 assert!(matches!(result, Err(Error::After(_))));
             }
         }
@@ -780,20 +912,34 @@ exit {status}
             assert_eq!(player.get_program(), "/usr/bin/aplay");
             assert_eq!(player.get_args().collect::<Vec<_>>(), ["-q", "-t", "wav"]);
         }
-        for fallback in [false, true] {
-            let used = Cell::new(false);
-            let result = wav_output(
-                Command::new(bin.path().join("missing")),
-                &wav,
-                true,
-                fallback,
-                &|| Ok(()),
-                |_| {
+        let missing = bin.path().join("missing");
+        // An emulator can start a process that exits 127 even for a missing binary.
+        let refused = match Command::new(&missing).output() {
+            Err(e) if e.kind() == ErrorKind::NotFound => true,
+            Ok(o) if o.status.code() == Some(127) => false,
+            other => panic!("unexpected missing-player behavior: {other:?}"),
+        };
+        for force_rejection in [false, true] {
+            for fallback in [false, true] {
+                let mut cmd = Command::new(&missing);
+                if force_rejection {
+                    // A NUL argument forces rejection before the emulator can start.
+                    cmd.arg("\0");
+                }
+                let spawn_failed = force_rejection || refused;
+                let used = Cell::new(false);
+                let result = wav_output(cmd, &wav, true, fallback, &|| Ok(()), |_| {
                     used.set(true);
                     Ok(())
-                },
-            );
-            assert_eq!((result.is_ok(), used.get()), (fallback, fallback));
+                });
+                assert_eq!(result.is_ok(), fallback && spawn_failed);
+                assert_eq!(used.get(), fallback && spawn_failed);
+                if !spawn_failed {
+                    assert!(matches!(result, Err(Error::After("live_playback_failed"))));
+                } else if !fallback {
+                    assert!(matches!(result, Err(Error::Before("spawn_failed"))));
+                }
+            }
         }
     }
     #[cfg(target_os = "linux")]

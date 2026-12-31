@@ -1,6 +1,6 @@
 //! Shared by hook admission and the playback guards on both platforms.
 //! Resolve transcript metadata lexically, never by opening a reported cwd.
-use super::{active_since, enabled, local_mode, source_of_key, subagents};
+use super::{active_since, enabled, event_mode, source_of_key, subagents};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -10,6 +10,8 @@ use std::{
 };
 
 mod fullscreen;
+pub mod speakers;
+pub use speakers::spoken_update;
 #[cfg(test)]
 mod tests;
 
@@ -23,6 +25,14 @@ pub fn cwd(v: &Value) -> Option<&Path> {
 }
 
 pub fn recent_cwd(file: &mut File, claude: bool) -> io::Result<Option<PathBuf>> {
+    recent_cwd_or(file, claude, None)
+}
+
+pub fn recent_cwd_or(
+    file: &mut File,
+    claude: bool,
+    header: Option<&Path>,
+) -> io::Result<Option<PathBuf>> {
     let end = file.stream_position()?;
     let start = end.saturating_sub(256 * 1024);
     file.seek(SeekFrom::Start(start))?;
@@ -47,24 +57,27 @@ pub fn recent_cwd(file: &mut File, claude: bool) -> io::Result<Option<PathBuf>> 
             // Older turns can belong to a copied parent transcript.
             break;
         }
-        if !text.contains("\"cwd\"") {
+        if !text.contains(if claude { "\"cwd\"" } else { "turn_context" }) {
             continue;
         }
         let Ok(v) = serde_json::from_slice::<Value>(line) else {
             continue;
         };
-        let path = if claude {
-            cwd(&v)
-        } else if v["type"] == "turn_context" {
-            cwd(&v["payload"])
-        } else {
-            None
-        };
-        if let Some(path) = path {
-            return Ok(Some(path.into()));
+        if !claude && v["type"] == "turn_context" {
+            return Ok(cwd(&v["payload"]).map(Path::to_owned));
+        }
+        if claude {
+            if let Some(path) = cwd(&v) {
+                return Ok(Some(path.to_owned()));
+            }
         }
     }
-    Ok(None)
+    // A skipped prefix can hide a newer turn than the session header.
+    Ok(if start == 0 {
+        header.map(Path::to_owned)
+    } else {
+        None
+    })
 }
 
 fn normal(path: &Path) -> Option<PathBuf> {
@@ -94,7 +107,7 @@ fn normal(path: &Path) -> Option<PathBuf> {
     Some(result)
 }
 
-fn hash(bytes: &[u8]) -> String {
+pub(super) fn hash(bytes: &[u8]) -> String {
     hex::encode(&Sha256::digest(bytes)[..16])
 }
 
@@ -116,15 +129,19 @@ pub fn folder(cwd: Option<&Path>) -> Option<String> {
     (!spoken.is_empty()).then(|| spoken.chars().take(48).collect())
 }
 
-/// Fill `{assistant}`, `{project}` and `{line}` in the user's message template.
-/// An unknown value leaves no stray separator, and text inside the line is never expanded.
-pub fn render(template: &str, line: &str, key: &str, folder: Option<&str>) -> String {
-    let assistant = match source_of_key(key) {
+fn assistant_name(key: &str) -> &'static str {
+    match source_of_key(key) {
         Some("codex") => "Codex",
         Some("claude") => "Claude",
         Some("antigravity") => "Antigravity",
         _ => "",
-    };
+    }
+}
+
+/// Fill `{assistant}`, `{project}` and `{line}` in the user's message template.
+/// An unknown value leaves no stray separator, and text inside the line is never expanded.
+pub fn render(template: &str, line: &str, key: &str, folder: Option<&str>) -> String {
+    let assistant = assistant_name(key);
     let mut out = String::new();
     let mut dropped = false;
     let mut previous_label = false;
@@ -187,6 +204,26 @@ pub fn project(cfg: &Value, cwd: Option<&Path>) -> Option<String> {
     Some(hash(best.as_os_str().as_encoded_bytes()))
 }
 
+/// An unmatched folder can become muted while waiting. Never store its path.
+/// Missing and empty rule lists are equivalent, including for older queues.
+pub fn project_revision(cfg: &Value) -> Option<String> {
+    let rows = cfg["project_rules"].as_array()?;
+    (!rows.is_empty()).then(|| hash(cfg["project_rules"].to_string().as_bytes()))
+}
+
+pub fn check_queued_project(cfg: &Value, job: &Value) -> Result<(), &'static str> {
+    // Direct voice samples have neither a session nor a queue message ID.
+    if job.get("session_key").is_some() || job.get("message_id").is_some() {
+        let current = project_revision(cfg);
+        if job["project_revision"].as_str() != current.as_deref()
+            || job.get("project_id").is_some() && matching(cfg, job).is_none()
+        {
+            return Err("project_rules_changed");
+        }
+    }
+    Ok(())
+}
+
 fn matching<'a>(cfg: &'a Value, job: &Value) -> Option<&'a Value> {
     let key = job["project_id"].as_str()?;
     cfg["project_rules"].as_array()?.iter().find(|rule| {
@@ -204,17 +241,88 @@ fn model<'a>(cfg: &'a Value, source: &str) -> Option<&'a str> {
     (Path::new(path).is_absolute() && path.to_ascii_lowercase().ends_with(".onnx")).then_some(path)
 }
 
+fn event_kind(job: &Value) -> &'static str {
+    let raw = field(job, "phase");
+    match phase(raw) {
+        "attention" => match field(job, "attention_type") {
+            "permission_request" => "permissions",
+            "input_required" => "questions",
+            _ => "",
+        },
+        "final" => "results",
+        _ if matches!(raw, "commentary" | "progress") => "progress",
+        _ => "", // Previews have no phase and always use the assistant's own voice.
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Notification<'a> {
+    pub voice: bool,
+    pub tone: Option<&'a str>,
+}
+
+pub fn notification<'a>(cfg: &'a Value, job: &Value) -> Notification<'a> {
+    let kind = event_kind(job);
+    let agent = source(job);
+    let child = job["subagent"] == true || field(job, "session_key").contains("/agent:");
+    let child_key;
+    let key = if child {
+        child_key = format!("subagent_{kind}");
+        &child_key
+    } else {
+        kind
+    };
+    let value = crate::speech_profiles::notification(cfg, agent, key);
+    Notification {
+        voice: value == "voice" || value.starts_with("both:"),
+        tone: value.split_once(':').map(|(_, tone)| tone),
+    }
+}
+
+/// Questions and permissions are bounded by their input adapters, independently of summaries.
+pub fn spoken_limit(cfg: &Value, job: &Value) -> usize {
+    match event_kind(job) {
+        "questions" | "permissions" => 0,
+        _ => super::spoken_limit(cfg, source(job)),
+    }
+}
+
+fn profile_voice<'a>(
+    cfg: &'a Value,
+    src: &str,
+    job: &Value,
+) -> Option<&'a serde_json::Map<String, Value>> {
+    let profiles = &cfg["speech_profiles"];
+    if src == "manual" || !crate::speech_profiles::valid(profiles) {
+        return None;
+    }
+    crate::speech_profiles::event_profile(cfg, src, event_kind(job))["voice"]
+        .as_object()
+        .or_else(|| crate::speech_profiles::selected(cfg, src)["voice"].as_object())
+}
+
 pub fn apply_output(cfg: &mut Value, job: &Value) {
-    if let Some(path) = model(cfg, source(job)) {
+    let src = source(job);
+    if let Some(voice) = profile_voice(cfg, src, job).cloned() {
+        cfg.as_object_mut().unwrap().extend(voice);
+    } else if let Some(path) = model(cfg, src) {
         cfg["piper_model_path"] = path.into();
         cfg["tts"] = "piper".into();
     }
-    if let Some(percent) = matching(cfg, job)
-        .and_then(|p| p["volume_percent"].as_u64())
-        .filter(|p| *p <= 100)
-    {
+    // A manual preview may already carry its reviewed assistant settings.
+    if src != "manual" {
+        cfg["voice_boost"] = crate::speech_profiles::assistant_boost(cfg, src).into();
+    }
+    if let Some(percent) = volume_percent(cfg, src, matching(cfg, job)) {
         cfg["volume"] = (percent as f64 / 100.0).into();
     }
+}
+
+fn volume_percent(cfg: &Value, src: &str, project: Option<&Value>) -> Option<u64> {
+    project
+        .and_then(|p| p["volume_percent"].as_u64())
+        .or_else(|| cfg[format!("integration_{src}_volume_percent")].as_u64())
+        .filter(|p| *p <= 100)
 }
 
 fn source(job: &Value) -> &'static str {
@@ -243,14 +351,14 @@ pub fn trace_identity(meta: &mut Value, job: &Value) {
         meta["attention_type"] = kind.into();
     }
     if let Some(id) = job["message_id"].as_str().filter(|s| !s.is_empty()) {
-        meta["message_id"] = if id.len() <= 128
+        meta["message_id"] = if id.len() == 20
             && id
                 .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         {
             id.into()
         } else {
-            hash(id.as_bytes()).into()
+            hash(id.as_bytes())[..20].into()
         };
     }
     if let Some(id) = job["session_key"].as_str().filter(|s| !s.is_empty()) {
@@ -267,7 +375,12 @@ fn mode(name: &str) -> &'static str {
     }
 }
 
-fn setting(cfg: &Value, src: &str, project: Option<&Value>) -> (&'static str, &'static str) {
+fn setting(
+    cfg: &Value,
+    src: &str,
+    project: Option<&Value>,
+    child: bool,
+) -> (&'static str, &'static str) {
     let global = mode(field(cfg, "speak_mode"));
     if global == "off" {
         return ("global", "off");
@@ -275,12 +388,15 @@ fn setting(cfg: &Value, src: &str, project: Option<&Value>) -> (&'static str, &'
     let assistant = if src == "manual" {
         "inherit"
     } else {
-        local_mode(cfg, src)
+        event_mode(cfg, src, child)
     };
     let local = project.and_then(|p| p["mode"].as_str());
     match (assistant, local) {
         ("off", _) => ("assistant", "off"),
         (_, Some("off")) => ("project", "off"),
+        ("requests_only", _) => ("assistant", "requests_only"),
+        ("commentary_only", Some("final_only")) => ("project", "requests_only"),
+        ("commentary_only", _) => ("assistant", "commentary_only"),
         ("final_only", _) => ("assistant", "final_only"),
         (_, Some("final_only")) => ("project", "final_only"),
         (_, Some("commentary_and_final")) => ("project", "commentary_and_final"),
@@ -303,8 +419,11 @@ pub fn is_skip(reason: &str) -> bool {
             | "repeat"
             | "game_mode"
             | "project_muted"
+            | "project_rules_changed"
+            | "volume"
             | "assistant_disabled"
             | "subagent_disabled"
+            | "model_unavailable"
             | "audio_device_unavailable"
             | "invalid_output_device"
             | "external_player_output_unsupported"
@@ -315,9 +434,14 @@ pub fn is_skip(reason: &str) -> bool {
 pub fn details(cfg: &Value, job: &Value, reason: &str) -> Value {
     let src = source(job);
     let project = matching(cfg, job);
-    let (rule, setting) = setting(cfg, src, project);
     let child = job["subagent"] == true || field(job, "session_key").contains("/agent:");
-    let backend = if model(cfg, src).is_some() {
+    let (rule, setting) = setting(cfg, src, project, child);
+    let voice = profile_voice(cfg, src, job);
+    let backend = if !notification(cfg, job).voice {
+        "chime"
+    } else if let Some(voice) = voice {
+        voice["tts"].as_str().unwrap()
+    } else if model(cfg, src).is_some() {
         "piper"
     } else {
         match field(cfg, "tts").trim().to_ascii_lowercase().as_str() {
@@ -329,11 +453,31 @@ pub fn details(cfg: &Value, job: &Value, reason: &str) -> Value {
         }
     };
     json!({"source":src, "phase":phase(field(job,"phase")), "setting":setting, "rule":rule, "subagent":child, "backend":backend,
-        "reason":reason,"project":project.is_some(),"assistant_voice":model(cfg,src).is_some()})
+        "reason":reason,"project":project.is_some(),"assistant_voice":voice.is_some() || model(cfg,src).is_some()})
 }
 
 fn game_active(cfg: &Value, probe: impl FnOnce() -> bool) -> bool {
     cfg["game_mode"] == "on" || (cfg["game_mode"] == "auto" && probe())
+}
+
+pub fn stopped(s: &Value) -> bool {
+    !matches!(
+        s["__runtime__"]["stopped"],
+        Value::Null | Value::Bool(false)
+    )
+}
+
+pub fn runtime_cutoff(state: &Value) -> i64 {
+    state["__runtime__"]["silence_before_ms"]
+        .as_i64()
+        .unwrap_or(0)
+}
+
+/// Merge the listening interval with Stop Speaking in memory, never in user preferences.
+pub fn apply_runtime_cutoff(cfg: &mut Value, cutoff: i64) {
+    if cutoff > cfg["silence_before_ms"].as_i64().unwrap_or(0) {
+        cfg["silence_before_ms"] = cutoff.into();
+    }
 }
 
 pub(super) fn resume_at(cfg: &Value, observed_ms: i64) -> i64 {
@@ -379,19 +523,47 @@ pub fn check(cfg: &Value, job: &Value, now: i64) -> Result<(), &'static str> {
         return Err("expired");
     }
     let p = phase(field(job, "phase"));
-    if p == "attention" && cfg["attention_enabled"] != true {
+    if p == "attention" && !super::request_enabled(cfg, src, field(job, "attention_type"), child) {
         return Err("attention_disabled");
     }
     let project = matching(cfg, job);
-    let (_, mode) = setting(cfg, src, project);
+    let (_, mode) = setting(cfg, src, project, child);
     if matches!(
         (mode, p),
-        ("off", _) | ("final_only", "commentary") | ("commentary_only", "final")
+        ("off", _)
+            | ("requests_only", "final" | "commentary")
+            | ("final_only", "commentary")
+            | ("commentary_only", "final")
     ) {
         return Err("speak_mode");
     }
     if project.is_some_and(|p| p["volume_percent"] == 0) {
         return Err("project_muted");
+    }
+    let alert = notification(cfg, job);
+    if !alert.voice {
+        if alert.tone.is_none() {
+            return Err("speak_mode");
+        }
+        if cfg.get("final_chime_volume").is_some_and(|v| {
+            v.as_f64()
+                .or_else(|| v.as_str()?.parse().ok())
+                .is_none_or(|n| !(n > 0. && n <= 1.))
+        }) {
+            return Err("volume");
+        }
+    }
+    // Gate every backend (including fallback and the final chime) before playback.
+    if volume_percent(cfg, src, project).map_or_else(
+        || {
+            cfg["volume"]
+                .as_f64()
+                .or_else(|| cfg["volume"].as_str()?.trim().parse().ok())
+                .is_some_and(|v| v <= 0.0)
+        },
+        |percent| percent == 0,
+    ) {
+        return Err("volume");
     }
     quiet(cfg)?;
     if p != "attention" && game_active(cfg, fullscreen::active) {
@@ -401,14 +573,14 @@ pub fn check(cfg: &Value, job: &Value, now: i64) -> Result<(), &'static str> {
 }
 
 fn repeat_key(job: &Value) -> String {
-    hash(
-        format!(
-            "{}\0{}",
-            field(job, "session_key"),
-            field(job, "jarvis_line").trim()
-        )
-        .as_bytes(),
-    )
+    let session = field(job, "session_key");
+    let line = field(job, "jarvis_line").trim();
+    let role = if job["subagent"] == true {
+        "child\0"
+    } else {
+        ""
+    };
+    hash(format!("{session}\0{role}{line}").as_bytes())
 }
 
 fn window(cfg: &Value) -> i64 {
@@ -426,10 +598,74 @@ pub fn repeated(state: &Value, cfg: &Value, job: &Value, now: i64) -> bool {
             .is_some_and(|t| (0..span).contains(&now.saturating_sub(t)))
 }
 
+fn receipt<'a>(state: &'a mut Value, assistant: &str) -> &'a mut Value {
+    let hooks = &mut state["__speech_hooks__"];
+    if !hooks.is_object() {
+        *hooks = json!({});
+    }
+    if !hooks[assistant].is_object() {
+        hooks[assistant] = json!({});
+    }
+    &mut hooks[assistant]
+}
+
+fn delivery(state: &mut Value, job: &Value, outcome: &str, now: i64) -> bool {
+    let agent = source(job);
+    if agent == "manual"
+        || job["assistant_update"] != true
+        || phase(field(job, "phase")) != "final"
+        || job["subagent"] == true
+        || field(job, "session_key").contains("/agent:")
+    {
+        return false;
+    }
+    let Some(queued) = job["enqueued_ts_ms"]
+        .as_i64()
+        .filter(|t| *t > 0 && *t <= now)
+    else {
+        return false;
+    };
+    let entry = receipt(state, agent);
+    if entry["observed_ms"].as_i64().is_some_and(|t| t > queued) {
+        return false;
+    }
+    entry["observed_ms"] = queued.into();
+    entry["outcome"] = outcome.into();
+    entry["outcome_ms"] = now.into();
+    true
+}
+
+/// Failure metadata is independent of replay suppression. Never store error
+/// text, command lines, session IDs, or audio device names in a receipt.
+pub fn failed_delivery(state: &mut Value, job: &Value, reason: &str, now: i64) -> bool {
+    let outcome = match reason {
+        "model_unavailable" => "model_unavailable",
+        "audio_device_unavailable"
+        | "invalid_output_device"
+        | "external_player_output_unsupported" => "device_unavailable",
+        "cancelled" | "stopped" => "cancelled",
+        "repeat" | "expired" | "retired" | "debounced" => return false,
+        "volume" => "muted",
+        r if is_skip(r) => "muted",
+        _ => "failed",
+    };
+    delivery(state, job, outcome, now)
+}
+
 /// Only completed playback is remembered, never failed, queued or muted lines.
 pub fn remember(state: &mut Value, cfg: &Value, job: &Value, now: i64) -> bool {
+    let assistant = source(job);
+    if assistant != "manual" && notification(cfg, job).voice {
+        speakers::remember(state, cfg, job, now);
+        receipt(state, assistant)["played_ms"] = now.into();
+        let muted = cfg["volume"]
+            .as_f64()
+            .or_else(|| cfg["volume"].as_str()?.parse().ok())
+            .is_some_and(|v| v <= 0.);
+        delivery(state, job, if muted { "muted" } else { "completed" }, now);
+    }
     if window(cfg) == 0 {
-        return false;
+        return assistant != "manual";
     }
     let history = &mut state["__spoken__"];
     if !history.is_object() {
@@ -508,30 +744,101 @@ fn quiet(cfg: &Value) -> Result<(), &'static str> {
 
 /// Created under the exclusive audio lock. A crash may leave the marker behind.
 /// An unrelated file or link must never block audio or be opened for output.
-pub struct Speaking(Option<PathBuf>);
+pub struct Speaking(Option<(PathBuf, File)>);
 impl Speaking {
     pub fn start(hooks: &Path) -> Self {
+        Self::publish(hooks, b"JL1\n")
+    }
+
+    pub fn for_job(hooks: &Path, job: &Value) -> Self {
+        let agent = source(job);
+        let key = field(job, "session_key");
+        if agent == "manual" || !key.split_once(':').is_some_and(|(_, id)| !id.is_empty()) {
+            return Self::start(hooks);
+        }
+        let id = hash(key.as_bytes());
+        Self::publish(hooks, format!("JL2 {agent} {}\n", &id[..12]).as_bytes())
+    }
+
+    fn publish(hooks: &Path, bytes: &[u8]) -> Self {
         let path = hooks.join(".jarvis-speaking");
-        let create = || -> io::Result<()> {
+        let create = || -> io::Result<File> {
             if Self::ours(&path) {
                 fs::remove_file(&path)?;
             }
             let mut file = tempfile::NamedTempFile::new_in(hooks)?;
-            file.write_all(b"JL1\n")?;
-            file.persist_noclobber(&path).map_err(|e| e.error)?;
-            Ok(())
+            file.write_all(bytes)?;
+            // Hold the lease before the atomic rename. A crashed chat marker
+            // cannot identify a speaker, even before the next worker starts.
+            if bytes.starts_with(b"JL2 ") {
+                // Windows locks are mandatory. Leave other handles readable.
+                #[cfg(windows)]
+                file.as_file().try_lock_shared()?;
+                #[cfg(unix)]
+                file.as_file().try_lock()?;
+            }
+            file.persist_noclobber(&path).map_err(|e| e.error)
         };
-        Self(create().ok().map(|_| path))
+        Self(create().ok().map(|file| (path, file)))
     }
+
     fn ours(path: &Path) -> bool {
-        path.symlink_metadata()
-            .is_ok_and(|m| m.is_file() && m.len() == 4)
-            && fs::read(path).is_ok_and(|b| b == b"JL1\n")
+        use crate::playback_marker::Playback;
+        let Ok(meta) = path.symlink_metadata() else {
+            return false;
+        };
+        if !meta.is_file() || meta.len() > 32 {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.nlink() != 1 {
+                return false;
+            }
+        }
+        let mut opts = File::options();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            opts.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
+        }
+        let Ok(file) = opts.open(path) else {
+            return false;
+        };
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if !file
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.file_attributes() & 0x400 == 0)
+            {
+                return false;
+            }
+        }
+        let mut buf = Vec::new();
+        file.take(33).read_to_end(&mut buf).is_ok() && Playback::parse(&buf).is_some()
     }
 }
 impl Drop for Speaking {
     fn drop(&mut self) {
-        if let Some(path) = &self.0 {
+        if let Some((path, _file)) = &self.0 {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let (Ok(open), Ok(current)) = (_file.metadata(), path.symlink_metadata()) else {
+                    return;
+                };
+                if (open.dev(), open.ino()) != (current.dev(), current.ino()) {
+                    return;
+                }
+            }
             if Self::ours(path) {
                 let _ = fs::remove_file(path);
             }

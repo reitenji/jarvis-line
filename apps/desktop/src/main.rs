@@ -2,8 +2,14 @@
 
 #[path = "../../../native/src/desktop_settings.rs"]
 mod desktop_settings;
+#[cfg(target_os = "macos")]
+mod ducking;
+#[path = "../../../native/src/playback_marker.rs"]
+mod playback_marker;
 mod runtime;
 mod shell;
+#[path = "../../../native/src/speech_profiles.rs"]
+mod speech_profiles;
 mod ui;
 mod updater;
 

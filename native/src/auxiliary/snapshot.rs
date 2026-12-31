@@ -15,7 +15,10 @@ fn rejection(v: &Value, now: i64) -> Option<&'static str> {
     }
 }
 fn deliveries() -> Result<Vec<Value>> {
-    let mut events = logs::events(100)?;
+    Ok(group_deliveries(logs::events(100)?))
+}
+
+fn group_deliveries(mut events: Vec<Value>) -> Vec<Value> {
     events.sort_by_key(|v| integer(&v["ts_ms"]));
     let mut groups = BTreeMap::new();
     for e in events {
@@ -39,10 +42,16 @@ fn deliveries() -> Result<Vec<Value>> {
         }
         let ts = integer(&e["ts_ms"]);
         let rec = groups
-            .entry(id.to_owned())
+            .entry((
+                e["session_id"].as_str().unwrap_or_default().to_owned(),
+                id.to_owned(),
+            ))
             .or_insert_with(|| json!({"phase":"unknown","session_id":"","received_ts_ms":ts}));
         rec["updated_ts_ms"] = json!(ts);
         rec["state"] = e["event"].clone();
+        if e["event"] == "failed" && e.get("reason").is_none() {
+            rec["reason"] = Value::Null;
+        }
         crate::delivery::copy_decision(&e, rec);
         for k in [
             "session_id",
@@ -61,8 +70,12 @@ fn deliveries() -> Result<Vec<Value>> {
         }
     }
     let mut items = Vec::new();
-    for (id, mut rec) in groups {
-        rec["message_id"] = json!(crate::watch::digest(&[&id], 12));
+    for ((session, id), mut rec) in groups {
+        rec["message_id"] = json!(if session.is_empty() {
+            crate::watch::digest(&[&id], 12)
+        } else {
+            crate::watch::digest(&[&session, &id], 12)
+        });
         items.push(rec);
     }
     items.sort_by(|a, b| {
@@ -71,10 +84,10 @@ fn deliveries() -> Result<Vec<Value>> {
             .then(b["message_id"].as_str().cmp(&a["message_id"].as_str()))
     });
     items.truncate(12);
-    Ok(items)
+    items
 }
 #[cfg(target_os = "macos")]
-pub(crate) fn macos_process_running(pid: i32) -> Option<bool> {
+fn macos_process_running(pid: i32) -> Option<bool> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
     let size = std::mem::size_of_val(&info) as i32;
     let read = unsafe {
@@ -94,24 +107,34 @@ fn process(state: &Value, key: &str) -> (Option<i32>, bool) {
     let pid = i32::try_from(integer(&state[key]["pid"]))
         .ok()
         .filter(|&p| p > 0);
-    let alive = pid.is_some_and(|p| {
-        if unsafe { libc::kill(p, 0) } < 0 {
-            return io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
-        }
-        #[cfg(target_os = "macos")]
-        if let Some(running) = macos_process_running(p) {
-            return running;
-        }
-        #[cfg(target_os = "linux")]
-        if let Ok(s) = std::fs::read_to_string(format!("/proc/{p}/stat")) {
-            return !s
-                .rsplit_once(')')
-                .is_some_and(|(_, rest)| rest.starts_with(" Z"));
-        }
-        true
-    });
-    (pid, alive)
+    (pid, pid.is_some_and(running))
 }
+
+pub(crate) fn process_running(pid: &Value) -> bool {
+    pid.as_i64()
+        .and_then(|n| i32::try_from(n).ok())
+        .filter(|&n| n > 0)
+        .is_some_and(running)
+}
+
+fn running(pid: i32) -> bool {
+    if unsafe { libc::kill(pid, 0) } < 0 {
+        // A sandbox can deny the probe even when the owner is alive.
+        return io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(running) = macos_process_running(pid) {
+        return running;
+    }
+    #[cfg(target_os = "linux")]
+    if let Ok(s) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        return !s
+            .rsplit_once(')')
+            .is_some_and(|(_, rest)| rest.starts_with(" Z") || rest.starts_with(" X"));
+    }
+    true
+}
+
 fn tts(cfg: &Value) -> Value {
     let backend = cfg["tts"].as_str().unwrap_or("kokoro");
     let ready = match backend {
@@ -144,8 +167,8 @@ fn tts(cfg: &Value) -> Value {
 fn build() -> Result<Value> {
     let now = files::now_ms();
     let cfg = files::config()?;
-    let state = files::object(files::HOOKS, ".jarvis_line_state.json")?.unwrap_or_default();
-    let queue = files::object(files::HOOKS, files::QUEUE)?.unwrap_or_default();
+    let state = files::object(files::RUNTIME, ".jarvis_line_state.json")?.unwrap_or_default();
+    let queue = files::object(files::RUNTIME, files::QUEUE)?.unwrap_or_default();
     let mut phases = BTreeMap::new();
     let (mut total, mut expired, mut stale, mut oldest) = (0, 0, 0, 0i64);
     for v in queue["jobs"]
@@ -174,7 +197,8 @@ fn build() -> Result<Value> {
         }
     }
     let active = total - expired - stale;
-    let (wp, wa) = process(&state, "__watcher__");
+    let (wp, running) = process(&state, "__watcher__");
+    let wa = running && !jarvis_line_native::integrations::rules::stopped(&state);
     let (ap, aa) = process(&state, "__audio_worker__");
     let enabled = cfg["speech_enabled"].as_bool().unwrap_or(true);
     let idle = !aa && active == 0 && integer(&cfg["audio_worker_idle_exit_seconds"]) > 0;
@@ -358,4 +382,20 @@ pub(super) fn run(args: &[OsString], bin_dir: &Path) -> Result<u8> {
         println!("Jarvis Line diagnostics\nhealth: {}\nwatcher: {}\naudio_worker: {}\nqueue_active: {}\nqueue_rejected: {}\ntts: {} {}",s["health"].as_str().unwrap_or(""),s["runtime"]["watcher"]["state"].as_str().unwrap_or(""),s["runtime"]["worker"]["state"].as_str().unwrap_or(""),q["active"],integer(&q["expired"])+integer(&q["stale"]),s["tts"]["backend"].as_str().unwrap_or("unknown"),if s["tts"]["ready"]==true{"ready"}else{"not ready"});
     }
     Ok(0)
+}
+
+#[test]
+fn shared_message_ids_do_not_mix_chat_outcomes() {
+    let items = group_deliveries(vec![
+        json!({"session_id":"a","message_id":"same","event":"queued","reason":"allowed","ts_ms":1}),
+        json!({"session_id":"b","message_id":"same","event":"completed","ts_ms":2}),
+        json!({"session_id":"a","message_id":"same","event":"failed","ts_ms":3}),
+    ]);
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["session_id"], "a");
+    assert_eq!(items[0]["state"], "failed");
+    assert!(items[0]["reason"].is_null());
+    assert_eq!(items[1]["session_id"], "b");
+    assert_eq!(items[1]["state"], "completed");
+    assert_ne!(items[0]["message_id"], items[1]["message_id"]);
 }

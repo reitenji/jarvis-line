@@ -214,6 +214,9 @@ mod tests {
                 "volume":0.375, "attention_enabled":true,"speech_enabled":false,
                 "speak_mode":"final_only","custom_profile_field":{"revision":11}
             });
+            if !legacy {
+                fs::create_dir_all(p.settings_dir()).unwrap()
+            }
             let saved = if legacy { p.legacy() } else { p.primary() };
             let format_json =
                 |v: &Value, bom: bool| format!("{}{}", if bom { "\u{feff}" } else { "" }, v);
@@ -266,6 +269,7 @@ mod tests {
                 "instruction_scope":"global","speak_mode":"final_only","attention_enabled":true,
                 "speech_enabled":false,"start_runtime":false,"test_voice":false,
                 "install_codex_hook":false,"install_claude_hook":false});
+            let migration = legacy.then(|| crate::transition::migrate_fixture(&p.dirs()).unwrap());
             let (status, receipt) = setup::apply(&p, &bin, Ok(review));
             assert_eq!(status, 0, "{receipt}");
             check();
@@ -273,11 +277,14 @@ mod tests {
             for (key, value) in original.as_object().unwrap() {
                 assert_eq!(current[key], *value, "{key}");
             }
-            let backup = saved.with_extension(if legacy {
-                "json.migrated.bak"
+            let backup = if let Some(r) = migration {
+                p.dirs()
+                    .layout
+                    .backups()
+                    .join(r["backup"].as_str().unwrap())
             } else {
-                "json.setup.bak"
-            });
+                saved.with_extension("json.setup.bak")
+            };
             assert_eq!(fs::read_to_string(backup).unwrap(), bytes);
             if legacy {
                 assert_eq!(fs::read_to_string(saved).unwrap(), bytes);

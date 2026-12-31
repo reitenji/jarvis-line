@@ -69,22 +69,27 @@ fn size(id: u32, property: &Address) -> Option<u32> {
     (status == 0).then_some(len)
 }
 
-fn alive(id: u32) -> bool {
+fn scalar(id: u32, property: &Address) -> Option<u32> {
     let mut value = 0u32;
     let mut len = size_of::<u32>() as u32;
-    // SAFETY: DeviceIsAlive returns a UInt32. A stale UID can outlive an
-    // unplugged device in the device list during a hardware change.
+    // SAFETY: DeviceIsAlive and DefaultOutputDevice both return a UInt32.
     let status = unsafe {
         AudioObjectGetPropertyData(
             id,
-            &ALIVE,
+            property,
             0,
             ptr::null(),
             &mut len,
             ptr::addr_of_mut!(value).cast(),
         )
     };
-    status == 0 && value != 0
+    (status == 0 && len == size_of::<u32>() as u32 && value != 0).then_some(value)
+}
+
+pub(super) fn default_uid() -> Option<String> {
+    // Media output, not the separate system-effects device.
+    let id = scalar(SYSTEM, &Address::global(b"dOut"))?;
+    string(id, &UID)
 }
 
 fn string(id: u32, property: &Address) -> Option<String> {
@@ -147,7 +152,7 @@ pub(super) fn devices() -> Result<Vec<(String, String)>, String> {
         .into_iter()
         .take(len as usize / 4)
         .filter_map(|id| {
-            if !alive(id) || size(id, &OUTPUT_STREAMS)? == 0 {
+            if scalar(id, &ALIVE).is_none() || size(id, &OUTPUT_STREAMS)? == 0 {
                 return None;
             }
             Some((string(id, &UID)?, string(id, &NAME)?))

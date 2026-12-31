@@ -30,6 +30,17 @@ impl Runtime {
         .unwrap();
         Self(root) // Drop stops the watcher before removing its home.
     }
+    fn editable(config: Value) -> Self {
+        let rt = Self::new(config);
+        let file = rt.0.join(if cfg!(target_os = "linux") {
+            ".config/jarvis-line/config.json"
+        } else {
+            "Library/Application Support/Jarvis Line/config.json"
+        });
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::rename(rt.0.join(".codex/hooks/jarvis_line_config.json"), file).unwrap();
+        rt
+    }
     fn run(&self, args: &[&str], stdin: Option<&str>) -> Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_jarvis-line"))
             .args(args)
@@ -115,6 +126,158 @@ fn event(name: &str, extra: Value) -> String {
         .unwrap()
         .extend(extra.as_object().unwrap().clone());
     p.to_string()
+}
+
+#[test]
+fn automatic_instructions_are_session_only_and_scoped_to_the_assistant() {
+    let rt = Runtime::new(json!({
+        "integration_claude_enabled":true,
+        "integration_codex_instruction_mode":"automatic",
+        "integration_claude_instruction_mode":"automatic",
+        "speech_profiles":[
+            {"agent":"codex","language":"Turkish","pinned":true,"style":"Warm","instructions":"Kısa konuş."},
+            {"agent":"codex","language":"English","instructions":"Old language."},
+            {"agent":"claude","language":"French","pinned":true,"style":"Formal","instructions":"Deux mots."}
+        ]
+    }));
+    let payload = event(
+        "SessionStart",
+        json!({"source":"startup","private":"Hidden input"}),
+    );
+    for (args, lang, style, note, other) in [
+        (
+            &["session-start"][..],
+            "Turkish",
+            "Warm",
+            "Kısa konuş.",
+            "Deux mots.",
+        ),
+        (
+            &["claude-hook", "SessionStart"][..],
+            "French",
+            "Formal",
+            "Deux mots.",
+            "Kısa konuş.",
+        ),
+    ] {
+        let output = rt.run(args, Some(&payload));
+        assert!(output.status.success() && output.stderr.is_empty());
+        let msg: Value =
+            serde_json::from_slice(&output.stdout).expect("one SessionStart JSON response");
+        let hook = &msg["hookSpecificOutput"];
+        assert_eq!(hook["hookEventName"], "SessionStart");
+        let body = hook["additionalContext"].as_str().unwrap();
+        for expected in [lang, style, note, "Jarvis line:", "exactly one"] {
+            assert!(body.contains(expected), "{expected}");
+        }
+        for unexpected in [other, "Old language.", "Hidden input", SESSION, "<!--"] {
+            assert!(!body.contains(unexpected), "{unexpected}");
+        }
+    }
+    rt.hook("PermissionRequest", &event("PermissionRequest", json!({})));
+    rt.hook("Stop", &event("Stop", json!({})));
+    rt.hook("SessionStart", "not-json");
+    rt.hook(
+        "SessionStart",
+        &event("SessionStart", json!({"agent_id":"child"})),
+    );
+    assert!(rt.jobs().is_empty());
+    assert!(!rt.0.join(".codex/AGENTS.md").exists());
+    assert!(!rt.0.join(".claude/CLAUDE.md").exists());
+}
+
+#[test]
+fn instructions_require_opt_in_and_enabled_spoken_updates() {
+    for extra in [
+        json!({"integration_codex_instruction_mode":"manual"}),
+        json!({"integration_codex_instruction_mode":"off"}),
+        json!({"integration_codex_enabled":false}),
+        json!({"speech_enabled":false}),
+        json!({"integration_codex_speak_mode":"requests_only"}),
+        json!({"speak_mode":"off"}),
+        json!({"speech_profiles":[{"agent":"codex","language":"Turkish","instructions":"<invalid>"}]}),
+    ] {
+        let mut cfg = json!({"integration_codex_instruction_mode":"automatic"});
+        cfg.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let rt = Runtime::new(cfg);
+        let out = rt.run(&["session-start"], None);
+        assert!(out.status.success() && out.stdout.is_empty());
+    }
+}
+
+#[test]
+fn manual_stop_blocks_automatic_context_until_listening_resumes() {
+    let rt = Runtime::new(json!({
+        "integration_claude_enabled":true,
+        "integration_codex_instruction_mode":"automatic",
+        "integration_claude_instruction_mode":"automatic"
+    }));
+    let payload = event("SessionStart", json!({"source":"resume"}));
+    let hooks = [
+        &["session-start"][..],
+        &["plugin-hook", "SessionStart"][..],
+        &["claude-hook", "SessionStart"][..],
+    ];
+    assert!(rt.run(&["stop"], None).status.success());
+    for args in hooks {
+        let out = rt.run(args, Some(&payload));
+        assert!(out.status.success() && out.stdout.is_empty(), "{args:?}");
+    }
+    assert!(rt.run(&["session-start"], None).stdout.is_empty());
+    let mut state = rt.json(STATE);
+    assert!(state["__watcher__"].is_null());
+    for agent in ["codex", "claude"] {
+        assert_eq!(state["__speech_hooks__"][agent]["sent"], false);
+    }
+    // Retire the test consumer just as a real worker would when stopped.
+    state.as_object_mut().unwrap().remove("__audio_worker__");
+    fs::write(rt.0.join(".codex/hooks").join(STATE), state.to_string()).unwrap();
+    assert!(rt.run(&["start"], None).status.success());
+    let current = || {
+        let cfg = json!({"integration_codex_instruction_mode":"automatic",
+            "integration_claude_enabled":true,"integration_claude_instruction_mode":"automatic"});
+        jarvis_line_native::integrations::speech_hook_status(&rt.json(STATE), &cfg)
+    };
+    for agent in ["codex", "claude"] {
+        assert_ne!(current()[agent]["current_session"], true);
+    }
+    for args in [hooks[0], hooks[2]] {
+        let out = rt.run(args, Some(&payload));
+        assert!(out.status.success() && !out.stdout.is_empty(), "{args:?}");
+    }
+    assert!(rt
+        .run(&["watcher", "--stop-speaking"], None)
+        .status
+        .success());
+    for (agent, args) in [("codex", hooks[0]), ("claude", hooks[2])] {
+        assert_eq!(current()[agent]["current_session"], true);
+        assert!(rt.run(args, Some(&payload)).stdout.is_empty());
+        assert_eq!(current()[agent]["current_session"], true);
+        assert_eq!(current()[agent]["sent"], false);
+    }
+}
+
+#[test]
+fn codex_starts_once_before_the_first_transcript_and_respects_opt_out() {
+    let payload = event("SessionStart", json!({"source":"startup"}));
+    for enabled in [false, true] {
+        let rt = Runtime::new(json!({"integration_codex_enabled":enabled}));
+        let call = || {
+            let out = rt.run(&["session-start"], Some(&payload));
+            assert!(out.status.success() && out.stdout.is_empty());
+            rt.json(STATE)["__watcher__"]["pid"].clone()
+        };
+        let pid = call();
+        assert_eq!(pid.is_number(), enabled);
+        assert_eq!(call(), pid);
+    }
+    let rt = Runtime::new(json!({}));
+    fs::write(rt.0.join(".codex/hooks/jarvis_line_config.json"), "{").unwrap();
+    let out = rt.run(&["session-start"], Some(&payload));
+    assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty());
+    assert!(rt.json(STATE)["__watcher__"].is_null());
 }
 
 #[test]
@@ -261,7 +424,7 @@ fn hooks_speak_without_a_transcript_and_ignore_what_they_do_not_own() {
 
 #[test]
 fn install_and_uninstall_edit_only_the_hooks_in_claude_settings() {
-    let rt = Runtime::new(json!({}));
+    let rt = Runtime::editable(json!({}));
     let settings = rt.0.join(".claude/settings.json");
     let text = |p: &Path| fs::read_to_string(p).unwrap();
 
@@ -327,7 +490,7 @@ fn disabled_hook_drains_large_input_without_starting_the_watcher() {
 
 #[test]
 fn consent_and_source_preferences_are_independent_and_apply_to_live_hooks() {
-    let rt = Runtime::new(json!({"speak_mode":"final_only"}));
+    let rt = Runtime::editable(json!({"speak_mode":"final_only"}));
     let msg = event(
         "Stop",
         json!({"last_assistant_message":"Jarvis line: First."}),
@@ -392,7 +555,7 @@ fn codex_status_survives_unrelated_symlinked_claude_settings() {
 
 #[test]
 fn claude_init_writes_the_requested_agents_instruction_file() {
-    let rt = Runtime::new(json!({}));
+    let rt = Runtime::editable(json!({}));
     let out = rt.run(
         &[
             "init",
@@ -410,7 +573,7 @@ fn claude_init_writes_the_requested_agents_instruction_file() {
 
 #[test]
 fn disconnect_applies_to_a_running_watcher_while_codex_keeps_speaking() {
-    let rt = Runtime::new(json!({"integration_claude_enabled":true}));
+    let rt = Runtime::editable(json!({"integration_claude_enabled":true}));
     let codex_dir = rt.0.join(".codex/sessions");
     let project = rt.0.join(".claude/projects/demo");
     fs::create_dir_all(&codex_dir).unwrap();
@@ -442,7 +605,7 @@ fn disconnect_applies_to_a_running_watcher_while_codex_keeps_speaking() {
 
 #[test]
 fn codex_notify_observes_the_child_session_preference() {
-    let rt = Runtime::new(json!({}));
+    let rt = Runtime::editable(json!({}));
     let sessions = rt.0.join(".codex/sessions");
     fs::create_dir_all(&sessions).unwrap();
     let transcript = sessions.join(format!("rollout-{SESSION}.jsonl"));
@@ -464,4 +627,235 @@ fn codex_notify_observes_the_child_session_preference() {
         .success());
     assert!(rt.run(&["notify"], Some(&notification)).status.success());
     assert_eq!(rt.lines(), ["Delegated final."]);
+}
+
+#[test]
+fn only_unchanged_resumed_sessions_avoid_reinjecting_the_profile() {
+    let mut cfg = json!({"integration_claude_enabled":true,"integration_codex_instruction_mode":"automatic","integration_claude_instruction_mode":"automatic","line_language":"Turkish"});
+    let rt = Runtime::new(cfg.clone());
+    let call = |args: &[&str], source: &str| {
+        let out = rt.run(
+            args,
+            Some(&event(
+                "SessionStart",
+                json!({"source":source,"irrelevant":"Secret model data"}),
+            )),
+        );
+        assert!(out.status.success() && out.stderr.is_empty());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let codex = &["session-start"][..];
+    let claude = &["claude-hook", "SessionStart"][..];
+    for args in [codex, claude] {
+        assert!(call(args, "startup").contains("Turkish"));
+        assert!(call(args, "resume").is_empty());
+        assert!(call(args, "compact").contains("Turkish"));
+    }
+    cfg["line_language"] = "English".into();
+    fs::write(
+        rt.0.join(".codex/hooks/jarvis_line_config.json"),
+        cfg.to_string(),
+    )
+    .unwrap();
+    for args in [codex, claude] {
+        let changed = call(args, "resume");
+        assert!(
+            changed.contains("English")
+                && changed.contains("earlier")
+                && !changed.contains("Turkish")
+        );
+        assert!(call(args, "resume").is_empty());
+        assert!(call(args, "clear").contains("English"));
+    }
+    let state = rt.json(STATE);
+    for agent in ["codex", "claude"] {
+        assert!(state["__speech_hooks__"][agent]["session_ms"].is_number());
+    }
+    let stamps = state["__speech_sessions__"].to_string();
+    for secret in [SESSION, "Secret model data", "English", "Turkish", "/work"] {
+        assert!(!stamps.contains(secret));
+    }
+    cfg["integration_codex_instruction_mode"] = "off".into();
+    fs::write(
+        rt.0.join(".codex/hooks/jarvis_line_config.json"),
+        cfg.to_string(),
+    )
+    .unwrap();
+    assert!(call(codex, "resume").is_empty());
+    assert!(call(codex, "startup").is_empty());
+}
+
+#[test]
+fn claude_stop_only_reads_an_explicit_summary_even_with_old_preferences() {
+    let rt = Runtime::new(json!({"integration_claude_enabled":true, "speak_without_prefix":true}));
+    for msg in [
+        "This is the first sentence.",
+        "<!--\nJarvis line: Hidden.\n-->",
+        "~~~sh\nJarvis line: Example.\n~~~",
+    ] {
+        rt.hook(
+            "Stop",
+            &event("Stop", json!({"last_assistant_message":msg})),
+        );
+    }
+    assert!(rt.lines().is_empty());
+    let payload = event(
+        "Stop",
+        json!({"last_assistant_message":"Private details.\nJarvis line: Two tests passed."}),
+    );
+    for _ in 0..2 {
+        rt.hook("Stop", &payload);
+    }
+    assert_eq!(rt.lines(), ["Two tests passed."]);
+    assert!(!rt.json(QUEUE).to_string().contains("Private details"));
+}
+
+#[test]
+fn missing_cwd_cannot_rebind_a_cached_project_to_changed_rules() {
+    let mut cfg = json!({"integration_claude_enabled":true,"tts":"command","command":["/usr/bin/true","{text}"],
+        "fallback_tts":null,"final_chime_enabled":false,"warm_tts":false,
+        "project_rules":[{"path":"/example-private","mode":"final_only"}]});
+    let rt = Runtime::new(cfg.clone());
+    let stop = |cwd: Option<&str>, line: &str| {
+        let mut payload = json!({"session_id":SESSION,"hook_event_name":"Stop",
+            "last_assistant_message":format!("Jarvis line: {line}")});
+        if let Some(path) = cwd {
+            payload["cwd"] = path.into();
+        }
+        rt.hook("Stop", &payload.to_string());
+    };
+    let latest = || {
+        rt.json("jarvis_line_latest_messages.json")["sessions"][format!("claude:{SESSION}")]
+            ["latest"]
+            .clone()
+    };
+    let save = |cfg: &Value| {
+        let hooks = rt.0.join(".codex/hooks");
+        fs::write(hooks.join("next"), cfg.to_string()).unwrap();
+        fs::rename(hooks.join("next"), hooks.join("jarvis_line_config.json")).unwrap();
+    };
+    stop(Some("/example-private/sub"), "Observed.");
+    let parent = latest()["project_id"].clone();
+    assert!(parent.is_string());
+    stop(None, "Original rules.");
+    assert_eq!(rt.jobs().last().unwrap()["project_id"], parent);
+    let cached = latest();
+    assert_eq!(cached["jarvis_line"], "Original rules.");
+    cfg["project_rules"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"path":"/example-private/sub","mode":"off"}));
+    save(&cfg);
+    let before = rt.jobs();
+    stop(None, "Stale.");
+    stop(None, "Still stale.");
+    assert_eq!(rt.jobs(), before);
+    assert_eq!(latest(), cached);
+    stop(Some("/example-private/sub"), "Muted.");
+    stop(None, "Still muted.");
+    assert_eq!(rt.jobs(), before);
+    stop(Some("/example-private/ok"), "Allowed.");
+    assert_eq!(rt.lines().last().unwrap(), "Allowed.");
+    assert!(!latest().to_string().contains("example-private"));
+    assert!(!rt.json(QUEUE).to_string().contains("example-private"));
+    let cache = "jarvis_line_latest_messages.json";
+    let mut corrupted = rt.json(cache);
+    corrupted["sessions"][format!("claude:{SESSION}")]["latest"]["project_id"] =
+        "0".repeat(32).into();
+    fs::write(rt.0.join(".codex/hooks").join(cache), corrupted.to_string()).unwrap();
+    let before = rt.jobs();
+    stop(None, "Unknown project.");
+    assert_eq!(rt.jobs(), before);
+    cfg["project_rules"] = json!([]);
+    save(&cfg);
+    stop(None, "No rules.");
+    assert_eq!(rt.lines().last().unwrap(), "No rules.");
+    cfg["project_rules"] = json!([{"path":"/example-private","mode":"off"}]);
+    save(&cfg);
+    let before = rt.jobs();
+    stop(None, "No cached revision.");
+    assert_eq!(rt.jobs(), before);
+}
+
+#[test]
+fn cached_codex_final_without_cwd_must_not_revive_a_stale_project() {
+    let mut cfg = json!({"integration_codex_enabled":true,"tts":"command","command":["/usr/bin/true","{text}"],
+        "fallback_tts":null,"final_chime_enabled":false,"warm_tts":false,"dedupe_window_seconds":0,
+        "project_rules":[{"path":"/example-private","mode":"final_only"}]});
+    let rt = Runtime::new(cfg.clone());
+    let notify = |event: Value| {
+        assert!(rt
+            .run(&["notify"], Some(&event.to_string()))
+            .status
+            .success())
+    };
+    notify(
+        json!({"type":"agent-turn-complete","thread-id":SESSION,"cwd":"/example-private/sub","last-assistant-message":"Jarvis line: Original."}),
+    );
+    let before = rt.jobs();
+    assert_eq!(before.len(), 1);
+    assert!(before[0]["project_id"].is_string());
+    cfg["project_rules"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"path":"/example-private/sub","mode":"off"}));
+    fs::write(
+        rt.0.join(".codex/hooks/jarvis_line_config.json"),
+        cfg.to_string(),
+    )
+    .unwrap();
+    notify(json!({"type":"agent-turn-complete","thread-id":SESSION}));
+    assert_eq!(rt.jobs(), before);
+}
+
+#[test]
+fn codex_notify_requires_verified_cwd_only_when_project_rules_exist() {
+    let mut cfg = json!({"integration_codex_enabled":true,"tts":"command","command":["/usr/bin/true","{text}"],
+        "fallback_tts":null,"final_chime_enabled":false,"warm_tts":false,
+        "project_rules":[{"path":"/muted","mode":"off"}]});
+    let rt = Runtime::new(cfg.clone());
+    let notify = |cwd: Option<&str>, line: &str| {
+        let mut payload = json!({"type":"agent-turn-complete","thread-id":SESSION,
+            "last-assistant-message":format!("Jarvis line: {line}")});
+        if let Some(path) = cwd {
+            payload["cwd"] = path.into();
+        }
+        assert!(rt
+            .run(&["notify"], Some(&payload.to_string()))
+            .status
+            .success());
+    };
+    let latest = || rt.json("jarvis_line_latest_messages.json");
+    notify(None, "Unknown.");
+    assert_eq!((rt.jobs().len(), !latest().is_null()), (0, false));
+    notify(Some("/allowed"), "Known.");
+    assert_eq!(rt.lines(), ["Known."]);
+    let cached = latest();
+    notify(Some("relative"), "Invalid.");
+    assert_eq!(rt.lines(), ["Known."]);
+    assert_eq!(latest(), cached);
+    let sessions = rt.0.join(".codex/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let log = sessions.join(format!("rollout-{SESSION}.jsonl"));
+    append(
+        &log,
+        json!({"type":"session_meta","payload":{"id":SESSION,"source":"vscode","cwd":"/allowed"}}),
+    );
+    notify(None, "From transcript.");
+    assert_eq!(rt.lines(), ["From transcript."]);
+    append(
+        &log,
+        json!({"type":"turn_context","payload":{"cwd":"/muted/sub"}}),
+    );
+    notify(None, "Muted.");
+    assert_eq!(rt.lines(), ["From transcript."]);
+    cfg["project_rules"] = json!([]);
+    let unrestricted = Runtime::new(cfg);
+    let event = json!({"type":"agent-turn-complete","thread-id":SESSION,
+        "last-assistant-message":"Jarvis line: No rules."});
+    assert!(unrestricted
+        .run(&["notify"], Some(&event.to_string()))
+        .status
+        .success());
+    assert_eq!(unrestricted.lines(), ["No rules."]);
 }

@@ -6,7 +6,10 @@ pub mod event;
 pub mod integrations;
 #[cfg(target_os = "linux")]
 pub mod linux_paths;
+pub mod paths;
+pub mod playback_marker;
 pub mod queue;
+pub mod speech_profiles;
 pub mod tail;
 mod transcript;
 #[cfg(any(unix, windows))]

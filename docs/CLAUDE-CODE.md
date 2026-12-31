@@ -4,7 +4,9 @@ Jarvis Line can speak when Claude Code finishes a turn or needs your input. The 
 
 ## Connect Claude Code
 
-On Windows and macOS, choose **Integrations → Claude Code → Connect** and confirm the account-wide connection. Choose **Copy instructions** and paste the block into your project’s `CLAUDE.md` or `~/.claude/CLAUDE.md`. Start a new local session. You can also connect during [Setup Assistant](../apps/desktop/README.md#first-launch).
+On Mac 1.5.0, choose **Assistants → Claude Code → Connect** and confirm the account-wide connection. In v1.4.0 on Windows or Mac, use **Integrations → Claude Code → Connect**.
+
+In Mac 1.5.0, open **Assistants → Claude Code → Instructions** and choose [**Automatic**](../apps/desktop/README.md#instruction-mode) to supply speech directions through SessionStart. Choose **Apply**. For **Manual**, copy the block into your project’s `CLAUDE.md` or `~/.claude/CLAUDE.md`. Start a new local session. You can also connect during [Setup Assistant](../apps/desktop/README.md#first-launch).
 
 ### Command line
 
@@ -37,17 +39,17 @@ jarvis-line integrations get --json
 echo '{"claude":{"enabled":true,"speak_mode":"final_only","subagents":false}}' | jarvis-line integrations patch --stdin --json
 ```
 
-`inherit` uses the global speech mode. Each assistant can instead use `final_only`, `commentary_and_final` or `off`. The global speech switch, global off mode, attention setting and quiet hours still apply. Both assistants start with subagent speech off. Enable it for the assistant whose delegated sessions you want to hear.
+`inherit` uses the global speech mode. Select `final_only`, `commentary_only`, `commentary_and_final`, `requests_only` or `off` for an assistant. The global speech switch, global off mode and quiet hours still apply. Subagent speech starts off.
 
 ## What you hear
 
 | Event | Source | Spoken when |
 |---|---|---|
-| Final reply | `Stop` hook and the session transcript | Always, unless speech is off |
-| Progress update | Session transcript | `speak_mode` includes commentary |
-| Permission request | `PermissionRequest` hook | `attention_enabled` is on |
-| Question from Claude (`AskUserQuestion`) | Session transcript | `attention_enabled` is on. An answer given before playback cancels the alert. |
-| Plan ready for approval | `PermissionRequest` hook | `attention_enabled` is on |
+| Final reply | `Stop` hook and the session transcript | **Final summaries** is on and the reply contains a marked summary |
+| Progress update | Session transcript | **Progress updates** is on and the update contains a marked summary |
+| Permission request | `PermissionRequest` hook | **Permission requests** is on |
+| Question from Claude (`AskUserQuestion`) | Session transcript | **Questions for you** is on. An answer before playback cancels the alert. |
+| Plan ready for approval (`ExitPlanMode`) | `PermissionRequest` hook | **Questions for you** is on |
 
 The hook and transcript use the same session key to deduplicate a final reply. Permission alerts describe the kind of action and omit raw commands, paths and URLs.
 

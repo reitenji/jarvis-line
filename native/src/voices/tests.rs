@@ -113,6 +113,47 @@ fn managed_directory_walk_rejects_redirected_ancestors() {
 }
 
 #[test]
+fn ipa_batches_borrow_input_without_changing_word_boundaries() {
+    let text = format!("  {} {}  ", "ɪ".repeat(501), "ə".repeat(12));
+    let parts = chunks(&text);
+    assert_eq!(parts.join(" "), text.trim());
+    assert_eq!(parts[0].as_ptr(), text.trim().as_ptr());
+    assert_eq!(
+        parts[1].as_ptr(),
+        text.split_whitespace().nth(1).unwrap().as_ptr()
+    );
+    assert!(chunks("   ").is_empty());
+}
+
+#[test]
+fn kokoro_blend_reads_each_full_member_and_rejects_bad_checksum() {
+    use ndarray_npy::WriteNpyExt;
+    let dir = tempfile::tempdir().unwrap();
+    let bank = dir.path().join("voices.bin");
+    let mut archive = zip::ZipWriter::new(std::fs::File::create(&bank).unwrap());
+    let opts =
+        zip::write::SimpleFileOptions::default().last_modified_time(zip::DateTime::default());
+    for (name, value) in [("a", 1f32), ("b", 3f32)] {
+        archive.start_file(format!("{name}.npy"), opts).unwrap();
+        ndarray::Array3::from_elem((510, 1, 256), value)
+            .write_npy(&mut archive)
+            .unwrap();
+    }
+    drop(archive.finish().unwrap());
+    let mix = super::styles(&bank, "a:1,b:3").unwrap();
+    assert!(mix.iter().all(|&v| v == 2.5));
+    let mut bytes = std::fs::read(&bank).unwrap();
+    let last = {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+        let entry = zip.by_name("b.npy").unwrap();
+        (entry.data_start().unwrap() + entry.size() - 1) as usize
+    };
+    bytes[last] ^= 1;
+    std::fs::write(&bank, bytes).unwrap();
+    assert!(super::styles(&bank, "a:1,b:3").is_err());
+}
+
+#[test]
 fn vocabulary_and_style_context_match_v1() {
     let vocab: std::collections::HashMap<char, i64> = serde_json::from_str(VOCAB).unwrap();
     assert_eq!(vocab.get(&'ᵻ'), Some(&177));
@@ -302,4 +343,132 @@ fn playback_preroll_preserves_every_speech_sample() {
             assert_eq!(&decoded[prefix..], &samples);
         }
     }
+}
+
+#[test]
+#[ignore = "requires staged native runtime and verified local Piper and Kokoro models"]
+fn voice_boost_real_render() {
+    use std::path::PathBuf;
+    let path = |key| PathBuf::from(std::env::var_os(key).unwrap());
+    let root = path("VOICE_TEST_RUNTIME");
+    let dir = path("VOICE_TEST_KOKORO_DIR");
+    let out = path("VOICE_TEST_OUTPUT");
+    std::fs::create_dir(&out).unwrap();
+    for engine in ["piper", "kokoro"] {
+        let mut cfg = json!({"tts":engine,"volume":1.0,"warm_tts":true,
+            "piper_model_path":path("VOICE_TEST_PIPER_MODEL"),"model_path":dir.join("kokoro-v1.0.onnx"),
+            "voices_path":dir.join("voices-v1.0.bin")});
+        let line = "The final check has finished, and all the tests passed.";
+        let original = synthesize_in(&root, &cfg, line, false).unwrap();
+        let mut wav = hound::WavReader::new(original.as_slice()).unwrap();
+        let rate = wav.spec().sample_rate;
+        let raw = wav.samples::<i16>().collect::<Result<Vec<_>, _>>().unwrap();
+        let mut last = 0.0;
+        // Piper output varies between renders. Compare the exact same speech.
+        for mode in ["off", "normal", "strong"] {
+            let mut pcm = raw.clone();
+            super::boost::apply(&mut pcm, rate, 1., &json!(mode));
+            let bytes = super::encode_pcm(rate, &pcm, false).unwrap();
+            assert!(pcm.iter().all(|s| s.unsigned_abs() <= 28835));
+            write_wav(&out.join(format!("{engine}-{mode}.wav")), &bytes).unwrap();
+            let rms =
+                (pcm.iter().map(|&s| (s as f64).powi(2)).sum::<f64>() / pcm.len() as f64).sqrt();
+            eprintln!("{engine} {mode} RMS={rms:.0}");
+            assert!(rms > last);
+            last = rms;
+        }
+        cfg["voice_boost"] = "strong".into();
+        let boosted = synthesize_in(&root, &cfg, line, false).unwrap();
+        let mut wav = hound::WavReader::new(boosted.as_slice()).unwrap();
+        assert!(wav
+            .samples::<i16>()
+            .all(|s| s.unwrap().unsigned_abs() <= 28835));
+    }
+}
+
+#[test]
+fn voice_boost_preserves_mute_and_limits_even_block_boundary_peaks() {
+    for rate in [22050, 24000] {
+        let n = rate as usize / 200;
+        let mut input = vec![1000i16; 60 * n + 1];
+        for index in [0, n - 1, n, 30 * n, 60 * n] {
+            input[index] = i16::MIN;
+        }
+        for mode in ["unknown", ""] {
+            let mut pcm = input.clone();
+            super::boost::apply(&mut pcm, rate, 1., &json!(mode));
+            assert_eq!(input, pcm);
+        }
+        for (mode, boost) in [("off", 1.), ("normal", 1.2), ("strong", 1.45)] {
+            for volume in [0., 0.2, 0.5, 0.75, 1.] {
+                let mut pcm = input.clone();
+                super::boost::apply(&mut pcm, rate, volume, &json!(mode));
+                assert!(pcm.iter().all(
+                    |s| s.unsigned_abs() as f32 <= (28835. * (volume * boost).min(1.)).round()
+                ));
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn voice_boost_system_pcm_scales_once_and_rejects_non_wav() {
+    let wave = super::encode_pcm(22050, &[1000, -1000, 0], false).unwrap();
+    let boosted = super::system_wav(&wave, &json!("off"), 0.25).unwrap();
+    // Reference gain is capped at 8x. Quarter volume is one fourth of the reference.
+    let expected = super::encode_pcm(22050, &[2000, -2000, 0], false).unwrap();
+    assert_eq!(boosted, expected);
+    assert!(super::system_wav(&wave, &json!("unknown"), 0.).is_err());
+    assert!(super::system_wav(&wave, &json!("off"), f32::NAN).is_err());
+    assert!(super::system_wav(&[0; 44], &json!("strong"), 1.).is_err());
+}
+
+#[test]
+fn assistant_volume_curve_matches_voices_and_preserves_boost_steps() {
+    for rate in [22050, 24000] {
+        for input in [1800i16, 4800, 7800] {
+            let mut previous = 0.;
+            for mode in ["off", "normal", "strong"] {
+                let render = |volume| {
+                    let mut pcm: Vec<i16> = (0..rate)
+                        .map(|i| if i % 2 == 0 { input } else { -input })
+                        .collect();
+                    super::boost::apply(&mut pcm, rate, volume, &json!(mode));
+                    f32::from(pcm[0])
+                };
+                let full = render(1.);
+                if mode == "off" {
+                    assert!((full - 6717.).abs() <= 1., "reference {input} -> {full}");
+                    assert!((render(0.5) - 3359.).abs() <= 1.);
+                }
+                assert!(full > previous * 1.12);
+                previous = full;
+                for level in [0.05, 0.25, 0.5, 0.75] {
+                    assert!((render(level) - full * level).abs() <= 1.);
+                }
+                assert_eq!(render(0.), 0.);
+            }
+        }
+    }
+}
+
+#[test]
+fn assistant_level_ignores_pauses_and_preserves_silence() {
+    let mut soft = vec![0i16; 22050];
+    soft[1] = 10;
+    let mut adjusted = soft.clone();
+    super::boost::apply(&mut adjusted, 22050, 0.5, &json!("off"));
+    assert_eq!(adjusted[1], 5);
+    assert!(adjusted[2..].iter().all(|&x| x == 0));
+    adjusted.clone_from(&soft);
+    super::boost::apply(&mut adjusted, 22050, 1., &json!("strong"));
+    assert!(soft == adjusted);
+    let mut spoken = vec![1400i16; 8820];
+    let mut padded = spoken.clone();
+    padded.resize(8820 * 4, 0);
+    super::boost::apply(&mut spoken, 22050, 1., &json!("off"));
+    super::boost::apply(&mut padded, 22050, 1., &json!("off"));
+    assert!(spoken == padded[..8820]);
+    assert!(padded[8820..].iter().all(|&x| x == 0));
 }

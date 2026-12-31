@@ -1,5 +1,48 @@
 # Jarvis Line roadmap
 
+## Merged into main, awaiting release
+
+- [Antigravity](docs/ANTIGRAVITY.md) can announce progress and completions on macOS and Linux. The current setup still uses assistant instructions.
+- On macOS and Linux, [message templates](docs/CONFIGURATION.md#message-template) support assistant and working folder names.
+
+## In the development build
+
+### 1. Bring Voice and Speech together
+
+Each [assistant tab](apps/desktop/README.md#assistant-profiles) remembers the selected voice, style and instructions for each language. Set volume, progress, final summaries and subagent speech per assistant. Codex and Claude Code also have separate permission and question switches. Copying a profile preserves the destination’s delivery settings.
+
+The app flags unavailable voices, known language mismatches and possible conflicts in standard global instruction files. A voice with unknown language metadata can be tested before use. Project-specific instructions still need manual review.
+
+### 2. Set the speaking style without editing instruction files
+
+[Automatic instructions](apps/desktop/README.md#instruction-mode) send the selected language, style and extra directions to Codex or Claude Code at SessionStart. First setup asks for the assistant, language and voice. Review the proposed connection, Automatic instructions and startup before applying. Existing installations keep their preferences. The desktop distinguishes registration, Codex hook approval, listener state and recent playback. An unchanged profile is skipped on resume. Changed instructions can coexist with earlier context, so use a new chat for a clean switch.
+
+**Spoken replies require a visible one-sentence summary.** The assistant writes it alongside the answer. A missing line leaves the reply silent. Permission and input alerts have their own controls.
+
+The watcher still handles progress and completions. Claude Code also has a Stop hook. The optional Codex [Stop adapter](docs/COMMANDS.md#notify) can share the same queue. Tests with the real Codex CLI and a local response fixture cover new and resumed sessions, duplicate delivery and unmarked replies. Live model compliance and a live Claude Code session still need verification.
+
+### 3. Announce who is speaking
+
+Choose **Off**, **On speaker change** or **Every update** for each assistant. [Speaker announcements](apps/desktop/README.md#speaker-announcements) identify sessions with short local numbers and use known subagent roles. The working folder name is optional. Only successful playback changes the last speaker. A cancelled update leaves the previous speaker active.
+
+The Windows runtime shares the label and template logic. Tests cover two sessions in one project, switching back after a cancellation and the Windows worker protocol. A physical Windows playback check remains open.
+
+## Proposed direction
+
+### 4. Save and assign personas
+
+Save a name, speaking style, TTS engine, model, voice and supported delivery settings in each persona. Choose a default and assign alternatives to individual assistants or agents. Let users pair a film character's manner of speaking with a licensed or user-authorized voice and preview it before switching.
+
+### 5. Keep the character across languages
+
+Preserve the persona's vocabulary, formality and humor when the spoken language changes. Prefer the same voice when it supports the language. Otherwise, offer a compatible voice for that language and remember the user's choice. If none is available, show what is missing before playback.
+
+For example, a formal, understated persona might say “All checks passed, sir. No surprises today.” in English and “Tüm kontroller geçti efendim. Bugün sürpriz yok.” in Turkish, even with different voices.
+
+## Shipped in v1.4.0
+
+- Preview, manage and switch Piper and Kokoro models in the Voice Library. Keep only the active local model ready while listening. [Release notes](CHANGELOG.md#140---2026-12-14)
+
 ## Shipped in v1.3.0
 
 - [Speech and playback](apps/desktop/README.md#speech-and-playback) now includes full-screen game mode, repeat filtering, per-project mode and volume, timed pauses and a global stop shortcut.

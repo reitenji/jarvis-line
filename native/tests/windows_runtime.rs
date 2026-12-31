@@ -8,10 +8,52 @@ use std::{
     time::{Duration, Instant},
 };
 
+// This protocol harness has no native model store. Never open account files.
+struct AudioJob(tempfile::TempDir);
+impl AudioJob {
+    fn new() -> io::Result<Self> {
+        tempfile::tempdir().map(Self)
+    }
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+    fn track(&self, file: &fs::File, _: &Path) -> io::Result<()> {
+        file.metadata().map(drop)
+    }
+}
+fn playback_check(cfg: &Value, backend: &str) -> Result<bool, String> {
+    if cfg["tts"] == "command" && backend == "piper" {
+        fs::write(profile_home()?.join("fallback-probe"), b"attempted")
+            .map_err(|e| e.to_string())?;
+        return Err("Fixture has no model".into());
+    }
+    if cfg.get("voice_library").is_some() {
+        return Err("No voice library in the protocol harness".into());
+    }
+    Ok(false)
+}
 fn profile_home() -> Result<PathBuf, String> {
     std::env::var_os("JL_WINDOWS_TEST_PROFILE")
         .map(PathBuf::from)
         .ok_or("fixture home missing".into())
+}
+// Exercise the existing legacy-directory protocol without resolving any real known folders.
+fn runtime_folder() -> io::Result<PathBuf> {
+    let home = profile_home().map_err(io::Error::other)?;
+    let hooks = home.join(".codex/hooks");
+    for dir in [home.join(".codex"), hooks.clone()] {
+        match fs::create_dir(&dir) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            r => r?,
+        }
+        if !dir.symlink_metadata()?.is_dir() {
+            return Err(io::Error::other("unsafe runtime directory"));
+        }
+    }
+    Ok(hooks)
+}
+fn log_folder(dir: &Path) -> io::Result<PathBuf> {
+    Ok(dir.to_owned())
 }
 fn load_config() -> Result<Value, String> {
     serde_json::from_slice(&fs::read(profile_home()?.join("config")).map_err(|e| e.to_string())?)
@@ -29,6 +71,10 @@ mod runtime;
 #[allow(dead_code)]
 #[path = "../src/windows/management/io.rs"]
 mod settings_io;
+#[cfg(windows)]
+use settings_io as managed_io;
+#[path = "../src/runtime_log.rs"]
+mod runtime_log;
 
 #[cfg(windows)]
 #[test]
@@ -56,7 +102,8 @@ fn settings_save_survives_a_brief_worker_read_and_rejects_stale_edits() {
 
 fn subprocess(_: &Path, mode: &str) -> Command {
     let mut cmd = Command::new(std::env::current_exe().unwrap());
-    cmd.args(["--exact", "runtime_process"])
+    // Serial libtest prefixes the JSON line with its progress label. Keep the child format stable.
+    cmd.args(["--exact", "runtime_process", "--test-threads", "2"])
         .env("JL_WINDOWS_TEST_ARGS", json!([mode]).to_string());
     cmd
 }
@@ -121,6 +168,66 @@ fn claude_event(root: &Path, event: &str, payload: Value) {
         .unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
+fn windows_automatic_instructions_only_reach_unclaimed_session_hooks() {
+    use std::{io::Write, process::Stdio};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    hold_owners(root);
+    fs::write(
+        root.join("config"),
+        json!({
+            "integration_claude_enabled":true,
+            "integration_codex_instruction_mode":"automatic",
+            "integration_claude_instruction_mode":"automatic",
+            "speech_profiles":[{"agent":"claude","language":"French","pinned":true,"style":"Warm"}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    for (args, expected) in [
+        (&["session-start"][..], "English"),
+        (
+            &["plugin-hook", "--if-unclaimed", "SessionStart"][..],
+            "English",
+        ),
+        (&["claude-hook", "SessionStart"][..], "French"),
+    ] {
+        let mut child = fixture_command(root, args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if args[0] == "claude-hook" {
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(br#"{"hook_event_name":"SessionStart","session_id":"abc"}"#)
+                .unwrap();
+        }
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let context = stdout
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .collect::<Vec<_>>();
+        assert_eq!(context.len(), 1, "{stdout}");
+        assert!(context[0]["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .contains(expected));
+    }
+    let out = fixture_command(root, &["plugin-hook", "SessionStart"])
+        .env("JL_WINDOWS_TEST_CLAIMED_EVENT", "SessionStart")
+        .output()
+        .unwrap();
+    assert!(!String::from_utf8(out.stdout)
+        .unwrap()
+        .contains("additionalContext"));
 }
 
 #[test]
@@ -474,11 +581,17 @@ fn retention_on_windows_watcher_startup() {
     let cache = hooks.join("jarvis_line_latest_messages.json");
     let queue = hooks.join("jarvis_line_audio_queue.json");
     let old = json!({"jarvis_line":"keep","text":"sample body"});
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let mut cached = old.clone();
+    cached["updated_ts_ms"] = json!(ts);
     for oversized in [false, true] {
         fs::write(&queue, json!({"jobs":[old],"marker":42}).to_string()).unwrap();
         fs::write(
             &cache,
-            json!({"sessions":{"old":{"latest":old,"latest_final":old}}}).to_string(),
+            json!({"sessions":{"old":{"latest":cached,"latest_final":cached},"undated":{"latest":old}}}).to_string(),
         )
         .unwrap();
         if oversized {
@@ -503,7 +616,7 @@ fn retention_on_windows_watcher_startup() {
             read(&queue),
             json!({"jobs":[{"jarvis_line":"keep"}],"marker":42})
         );
-        let entry = json!({"jarvis_line":"keep"});
+        let entry = json!({"jarvis_line":"keep","updated_ts_ms":ts});
         assert_eq!(
             read(&cache),
             if oversized {
@@ -623,7 +736,7 @@ fn fallback_only_before_playback_keeps_one_job_outcome() {
     for (primary, fallback, mode, sink, outcome) in [
         ("piper", " ComMand ", "direct", "sink", "completed"),
         ("command", "piper", "direct", "failing-sink", "failed"),
-        ("command", "piper", "file", "failing-sink", "completed"),
+        ("command", "piper", "file", "failing-sink", "skipped"),
     ] {
         let home = tempfile::tempdir().unwrap();
         let root = home.path();
@@ -633,10 +746,7 @@ fn fallback_only_before_playback_keeps_one_job_outcome() {
         cfg["command_mode"] = mode.into();
         cfg["piper_model_path"] = json!(root.join("missing-voice.onnx"));
         cfg["command_env"]["JL_WINDOWS_TEST_ARGS"] = json!([sink]).to_string().into();
-        if primary == "command" {
-            // A muted Piper succeeds silently. Only a failed file generator may use it.
-            cfg["volume"] = 0.into();
-        }
+        // Zero volume now prevents admission. Observe fallback with the test-only probe.
         fs::write(root.join("config"), cfg.to_string()).unwrap();
         let _stop = StopOnDrop(fixture_command(root, &["stop"]));
         captured(
@@ -661,10 +771,12 @@ fn fallback_only_before_playback_keeps_one_job_outcome() {
                 .lines()
                 .filter_map(|s| serde_json::from_str(s).ok())
                 .collect();
-            if events
-                .iter()
-                .any(|e| e["event"] == "completed" || e["event"] == "failed")
-            {
+            if events.iter().any(|e| {
+                matches!(
+                    e["event"].as_str(),
+                    Some("completed" | "failed" | "skipped")
+                )
+            }) {
                 break events;
             }
             assert!(Instant::now() < end, "no terminal event for {primary}");
@@ -675,13 +787,21 @@ fn fallback_only_before_playback_keeps_one_job_outcome() {
             .filter(|e| {
                 matches!(
                     e["event"].as_str(),
-                    Some("speaking" | "completed" | "failed")
+                    Some("speaking" | "completed" | "failed" | "skipped")
                 )
             })
             .collect();
         assert_eq!(playback.len(), 2, "{events:?}");
         assert_eq!(playback[0]["event"], "speaking");
         assert_eq!(playback[1]["event"], outcome, "{events:?}");
+        assert_eq!(
+            root.join("fallback-probe").exists(),
+            mode == "file",
+            "{events:?}"
+        );
+        if mode == "file" {
+            assert_eq!(playback[1]["reason"], "model_unavailable", "{events:?}");
+        }
         assert!(playback[0]["message_id"].is_string());
         assert_eq!(playback[0]["message_id"], playback[1]["message_id"]);
         assert_eq!(
@@ -1104,9 +1224,11 @@ fn update_handoff_only_resumes_a_previously_running_watcher() {
         )
         .unwrap()
     };
-    let pause = ["watcher", "--pause-for-update", env!("CARGO_PKG_VERSION")];
+    let pause = ["watcher", "--pause-for-update", env!("JARVIS_VERSION")];
     let resume = ["watcher", "--resume-after-update"];
     captured(root, &["start"]);
+    captured(root, &["restart"]);
+    assert!(state()["__runtime__"]["silence_before_ms"].is_null());
     captured(root, &pause);
     captured(root, &resume);
     assert_eq!(state()["__runtime__"]["stopped"], false);
@@ -1120,6 +1242,8 @@ fn update_handoff_only_resumes_a_previously_running_watcher() {
     captured(root, &["stop"]);
     captured(root, &resume);
     assert_eq!(state()["__runtime__"]["stopped"], true);
+    captured(root, &["restart"]);
+    assert!(state()["__runtime__"]["silence_before_ms"].is_number());
 }
 
 #[test]
@@ -1394,4 +1518,75 @@ fn delivery_rules_debounce_successes_across_phases_but_isolate_sessions() {
         fs::read_to_string(root.join("sink")).unwrap(),
         "same line\nsame line\n"
     );
+}
+
+#[test]
+fn speaker_and_project_follow_live_windows_records_and_child_roles() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    let _stop = StopOnDrop(fixture_command(root, &["stop"]));
+    let mut cfg = silent_config();
+    cfg["integration_codex_subagents"] = true.into();
+    cfg["integration_codex_announce_speaker"] = "on_change".into();
+    cfg["integration_codex_announce_project"] = true.into();
+    cfg["integration_claude_enabled"] = true.into();
+    cfg["message_template"] = "{line}".into();
+    fs::write(root.join("config"), cfg.to_string()).unwrap();
+    let sessions = root.join(".codex/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let a = sessions.join("rollout-00000000-0000-4000-8000-000000000101.jsonl");
+    let b = sessions.join("rollout-00000000-0000-4000-8000-000000000102.jsonl");
+    let cwd = root.join("private-parent").join("sample-project");
+    let main = json!({"type":"session_meta","payload":{"cwd":cwd}});
+    let child = json!({"type":"session_meta","payload":{"id":"child","cwd":cwd,
+        "source":{"subagent":{"thread_spawn":{"agent_role":"reviewer","agent_nickname":"private name"}}}}});
+    fs::write(&a, format!("{main}\n")).unwrap();
+    fs::write(&b, format!("{child}\n")).unwrap();
+    captured(root, &["start"]);
+    let hooks = root.join(".codex/hooks");
+    wait_until_ready(|| {
+        fs::read_to_string(hooks.join("jarvis_line_watcher.log"))
+            .unwrap_or_default()
+            .matches("watch-add ")
+            .count()
+            == 2
+    });
+    let mut lines = String::new();
+    for (path, text, expected) in [
+        (&a, "First.", "Codex 1, sample project. First."),
+        (&a, "Second.", "Second."),
+        (&b, "Reviewed.", "Codex, reviewer 2. Reviewed."),
+        (&a, "Done.", "Codex 1. Done."),
+    ] {
+        use io::Write;
+        let mut output = fs::OpenOptions::new().append(true).open(path).unwrap();
+        let record = json!({"type":"response_item","payload":{"type":"message","phase":"final_answer","role":"assistant","text":format!("Jarvis line: {text}")}});
+        writeln!(output, "{record}").unwrap();
+        lines.push_str(expected);
+        lines.push('\n');
+        wait_until_ready(|| {
+            fs::read_to_string(root.join("sink"))
+                .unwrap_or_default()
+                .contains(text)
+        });
+        assert_eq!(fs::read_to_string(root.join("sink")).unwrap(), lines);
+    }
+    cfg["message_template"] = "{assistant} in {project}: {line}".into();
+    fs::write(root.join("config"), cfg.to_string()).unwrap();
+    claude_event(
+        root,
+        "Stop",
+        json!({"session_id":"other","hook_event_name":"Stop","cwd":cwd,
+        "last_assistant_message":"Jarvis line: Complete."}),
+    );
+    wait_until_ready(|| {
+        fs::read_to_string(root.join("sink"))
+            .unwrap_or_default()
+            .contains("Complete.")
+    });
+    assert_eq!(
+        fs::read_to_string(root.join("sink")).unwrap(),
+        format!("{lines}Claude in sample project: Complete.\n")
+    );
+    assert!(!json!(decisions(root)).to_string().contains("private"));
 }

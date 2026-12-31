@@ -177,6 +177,25 @@ fn plan(tts: &str) -> serde_json::Value {
     json!({"version":1,"tts":tts,"language":"English","agent_target":"codex","instruction_scope":"global","speak_mode":"final_only","start_runtime":false,"test_voice":false,"install_codex_hook":false})
 }
 #[test]
+fn connecting_codex_after_claude_setup_enables_only_codex() {
+    let (dir, p) = fixture();
+    let bin = dir.path().join("bin");
+    let mut request = plan("system");
+    request["agent_target"] = "claude".into();
+    request["install_claude_hook"] = true.into();
+    request["instruction_mode"] = "automatic".into();
+    request["profile_voice"] = json!({"tts":"system","system_voice":null});
+    let (code, result) = setup::apply(&p, &bin, Ok(request));
+    assert_eq!(code, 0, "{result}");
+    let before = p.effective().unwrap();
+    assert_eq!(before["integration_codex_enabled"], false);
+    hooks::commit(&p, io::Changes::default(), "codex", true).unwrap();
+    let after = p.effective().unwrap();
+    assert_eq!(after["integration_codex_enabled"], true);
+    assert_eq!(after["integration_claude_enabled"], true);
+    assert_eq!(after["speech_profiles"], before["speech_profiles"]);
+}
+#[test]
 fn setup_claude_requires_explicit_opt_in_and_matching_target() {
     let (temp, paths) = fixture();
     let bin = temp.path().join("bin");
@@ -252,6 +271,7 @@ fn update_repo_rejection_preserves_windows_settings() {
     let (_dir, p) = fixture();
     fs::create_dir_all(p.hooks()).unwrap();
     let raw = br#"{"update_git_repo":"https://fixture@example.invalid/repo"}"#;
+    fs::create_dir_all(p.settings_dir()).unwrap();
     fs::write(p.primary(), raw).unwrap();
     assert!(p.effective().unwrap()["update_git_repo"].is_null());
     let error = p.save(&json!({"volume":0.5}), None, true).unwrap_err();
@@ -271,13 +291,21 @@ fn sparse_legacy_settings_backup_and_effective_defaults_are_distinct() {
     fs::write(p.legacy(), legacy).unwrap();
     assert!(p.effective().unwrap()["max_queue_size"].is_number());
     assert!(!p.primary().exists());
+    assert!(p.save(&json!({"volume":0.3}), None, false).is_err());
+    let result = crate::transition::migrate_fixture(&p.dirs()).unwrap();
     p.save(&json!({"volume":0.3}), None, false).unwrap();
     let (raw, _) = p.raw().unwrap();
     assert_eq!(raw["my_private_setting"]["enabled"], true);
     assert!(raw.get("max_queue_size").is_none());
     assert_eq!(fs::read(p.legacy()).unwrap(), legacy);
     assert_eq!(
-        fs::read(p.legacy().with_extension("json.migrated.bak")).unwrap(),
+        fs::read(
+            p.dirs()
+                .layout
+                .backups()
+                .join(result["backup"].as_str().unwrap())
+        )
+        .unwrap(),
         legacy
     );
     assert!(p.save(&json!({}), Some(&json!({})), true).is_err());
@@ -378,7 +406,8 @@ fn desktop_poll_reads_live_changes_and_rechecks_a_changed_voice_file() {
     assert_eq!(first["backend_options"].as_array().unwrap().len(), 5);
     let known = first["catalog"].as_str().unwrap();
     p.save(&json!({"volume":0.4}), None, false).unwrap();
-    fs::write(p.hooks().join("jarvis_line_trace.jsonl"), r#"{"message_id":"private","event":"completed","phase":"final_answer","ts_ms":42,"text":"private"}"#).unwrap();
+    fs::create_dir_all(p.logs().unwrap()).unwrap();
+    fs::write(p.logs().unwrap().join("jarvis_line_trace.jsonl"), r#"{"message_id":"private","event":"completed","phase":"final_answer","ts_ms":42,"text":"private"}"#).unwrap();
     let poll = inspect(Some(known));
     assert!(poll.get("backend_options").is_none());
     assert_eq!(poll["current"]["volume_percent"], 40);
@@ -393,6 +422,34 @@ fn desktop_poll_reads_live_changes_and_rechecks_a_changed_voice_file() {
 }
 
 #[test]
+fn desktop_status_uses_the_reviewed_fixture_runtime() {
+    let (dir, p) = fixture();
+    let runtime = p.runtime().unwrap();
+    fs::create_dir_all(&runtime).unwrap();
+    let state = json!({
+        "__runtime__": {"stopped": true, "silence_before_ms": 1234},
+        "__watcher__": {"pid": 0},
+        "__audio_worker__": {"pid": 0}
+    });
+    fs::write(runtime.join(".jarvis_line_state.json"), state.to_string()).unwrap();
+    fs::write(
+        runtime.join("jarvis_line_audio_queue.json"),
+        json!({"jobs":[{"fixture":true}]}).to_string(),
+    )
+    .unwrap();
+    let result = super::super::commands::runtime_status(&p, dir.path(), &json!({})).unwrap();
+    assert_eq!(result["watcher"]["stopped"], true);
+    assert_eq!(result["queue_jobs"], 1);
+    assert_eq!(result["watcher"]["ok"], false);
+    assert_eq!(result["audio_worker"]["running"], false);
+    // Status must not rewrite the fixture state.
+    assert_eq!(
+        io::obj(&fs::read(runtime.join(".jarvis_line_state.json")).unwrap()).unwrap(),
+        state
+    );
+}
+
+#[test]
 fn desktop_apply_edits_volume_and_chime_in_one_config_write() {
     let (dir, p) = fixture();
     let bin = dir.path().join("bin");
@@ -400,6 +457,11 @@ fn desktop_apply_edits_volume_and_chime_in_one_config_write() {
     fs::write(&exe, b"fixture; never executed").unwrap();
     let original = json!({"tts":"command","command":[exe,"{text}"],"volume":0.375,"speech_enabled":false,"keep":17});
     p.save(&original, Some(&json!({})), false).unwrap();
+    let saved_before = fs::read(p.primary()).unwrap();
+    let saved_json = io::obj(&saved_before).unwrap();
+    for (key, value) in original.as_object().unwrap() {
+        assert_eq!(saved_json[key], *value, "{key}");
+    }
     let mut request = plan("command");
     request["volume_percent"] = 38.into();
     request["final_chime_enabled"] = false.into();
@@ -411,8 +473,8 @@ fn desktop_apply_edits_volume_and_chime_in_one_config_write() {
     assert_eq!(after["speech_enabled"], false);
     assert_eq!(after["keep"], 17);
     assert_eq!(
-        io::obj(&fs::read(p.primary().with_extension("json.setup.bak")).unwrap()).unwrap(),
-        original
+        fs::read(p.primary().with_extension("json.setup.bak")).unwrap(),
+        saved_before
     );
     request["volume_percent"] = 12.into();
     request["speak_mode"] = "commentary_and_final".into();
@@ -581,6 +643,7 @@ fn unowned_files_and_hardlinked_config_are_untouched() {
     fs::create_dir_all(p.hooks()).unwrap();
     let neighbor = dir.path().join("neighbor.json");
     fs::write(&neighbor, b"{}").unwrap();
+    fs::create_dir_all(p.settings_dir()).unwrap();
     fs::hard_link(&neighbor, p.primary()).unwrap();
     assert!(p.save(&json!({"tts":"system"}), None, false).is_err());
     assert_eq!(fs::read(neighbor).unwrap(), b"{}");
@@ -608,4 +671,148 @@ fn instructions_keep_unrelated_crlf_and_never_sync_without_consent() {
     assert_eq!(fs::read(&md).unwrap(), before);
     assert!(!p.home.exists());
     assert!(io::read(Path::new("relative/path")).is_err());
+}
+
+#[test]
+fn invalid_settings_leave_windows_connections_and_setup_untouched() {
+    use super::super::commands;
+    let (temp, p) = fixture();
+    let bin = temp.path().join("bin");
+    fs::create_dir_all(p.hooks()).unwrap();
+    let file = p.home.join(".claude/settings.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, b"{}").unwrap();
+    let codex = p.codex().join("hooks.json");
+    let original = io::bytes(
+        &json!({"hooks":{"SessionStart":[{"hooks":[{"command":hooks::cmd(&bin,"session-start").unwrap()}]}]}}),
+    );
+    fs::write(&codex, &original).unwrap();
+    fs::create_dir_all(p.settings_dir()).unwrap();
+    fs::write(p.primary(), b"{} bad").unwrap();
+    for action in ["install", "uninstall"] {
+        for agent in ["claude", "codex"] {
+            assert!(commands::execute(&p, &bin, &[action, agent]).is_err());
+            assert_eq!(fs::read(&file).unwrap(), b"{}");
+            assert_eq!(fs::read(&codex).unwrap(), original);
+        }
+    }
+    let mut request = plan("system");
+    request["agent_target"] = "claude".into();
+    request["install_claude_hook"] = true.into();
+    assert_ne!(setup::apply(&p, &bin, Ok(request)).0, 0);
+    assert_eq!(fs::read(&file).unwrap(), b"{}");
+    assert!(!file.with_extension("json.jarvis-line.bak").exists());
+    assert_eq!(fs::read(p.primary()).unwrap(), b"{} bad");
+}
+
+#[test]
+fn failed_hook_or_config_publication_rolls_back_only_our_changes() {
+    use super::super::commands;
+    let (temp, p) = fixture();
+    let bin = temp.path().join("bin");
+    p.save(&json!({"integration_claude_enabled":true}), None, false)
+        .unwrap();
+    let previous = fs::read(p.primary()).unwrap();
+    let file = p.home.join(".claude/settings.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, b"not json").unwrap();
+    assert!(commands::execute(&p, &bin, &["uninstall", "claude"]).is_err());
+    assert_eq!(fs::read(p.primary()).unwrap(), previous);
+    let backup = file.with_extension("json.bak");
+    let mut changes = io::Changes::default();
+    changes.write(&backup, None, b"saved").unwrap();
+    changes.write(&file, Some(b"not json"), b"{}").unwrap();
+    changes.write(&p.primary(), Some(&previous), b"{}").unwrap();
+    let active = io::source(&p.primary()).unwrap().unwrap();
+    assert!(changes.commit().is_err());
+    drop(active);
+    assert!(!backup.exists());
+    assert_eq!(fs::read(&file).unwrap(), b"not json");
+    assert_eq!(fs::read(p.primary()).unwrap(), previous);
+}
+
+#[test]
+fn fresh_store_is_local_only_and_changed_claims_or_dual_sources_block_saves() {
+    let (_dir, p) = fixture();
+    p.save(&json!({"tts":"system","speech_enabled":false}), None, false)
+        .unwrap();
+    assert_eq!(p.primary(), p.local.join("Jarvis Line/config.json"));
+    assert!(!p.hooks().exists());
+    assert_eq!(p.raw().unwrap().0["speech_enabled"], false);
+    fs::create_dir_all(p.hooks()).unwrap();
+    fs::write(p.legacy(), b"{}").unwrap();
+    assert!(p.raw().is_err());
+    fs::remove_file(p.legacy()).unwrap();
+    fs::write(p.primary(), b"{}").unwrap();
+    assert!(p.raw().is_err());
+    assert!(p.save(&json!({"volume":0.1}), None, false).is_err());
+    assert_eq!(fs::read(p.primary()).unwrap(), b"{}");
+}
+
+#[test]
+fn managed_storage_creates_a_private_tree_without_changing_an_existing_parent() {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Security::*;
+    let (_tmp, p) = fixture();
+    fs::create_dir_all(&p.local).unwrap();
+    let acl = |path: &Path| {
+        let wide = path
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>();
+        let mut descriptor = [0usize; 512];
+        let mut length = 0;
+        let ptr = descriptor.as_mut_ptr().cast();
+        let mut control = 0;
+        let mut revision = 0;
+        let mut present = 0;
+        let mut defaulted = 0;
+        let mut dacl = std::ptr::null_mut();
+        unsafe {
+            assert_ne!(
+                GetFileSecurityW(
+                    wide.as_ptr(),
+                    DACL_SECURITY_INFORMATION,
+                    ptr,
+                    std::mem::size_of_val(&descriptor) as u32,
+                    &mut length
+                ),
+                0
+            );
+            assert_ne!(
+                GetSecurityDescriptorControl(ptr, &mut control, &mut revision),
+                0
+            );
+            assert_ne!(
+                GetSecurityDescriptorDacl(ptr, &mut present, &mut dacl, &mut defaulted),
+                0
+            );
+            assert!(present != 0 && !dacl.is_null());
+            (control & SE_DACL_PROTECTED != 0, (*dacl).AceCount)
+        }
+    };
+    let previous = acl(&p.local);
+    p.save(&json!({"tts":"system"}), None, false).unwrap();
+    assert_eq!(acl(&p.local), previous);
+    assert_eq!(acl(&p.settings_dir()), (true, 1));
+    let voices = p.dirs().ensure(crate::location::Area::Voices).unwrap();
+    let (custom, created) = voices.child("Custom", true).unwrap();
+    assert!(created);
+    assert_eq!(acl(&custom.path), (true, 1));
+    io::require_private(&custom.path, true).unwrap();
+    let output = custom.path.join("member");
+    let file = crate::location::managed::create(&custom, "member").unwrap();
+    drop(file);
+    assert_eq!(acl(&output), (true, 1));
+    io::require_private(&output, false).unwrap();
+    assert!(crate::location::managed::create(&custom, "member").is_err());
+    let inherited = custom.path.join("inherited");
+    fs::write(&inherited, b"fixture").unwrap();
+    assert_eq!(acl(&inherited).1, 1);
+    assert!(io::require_private(&output, true).is_err());
+    if previous.1 > 1 {
+        assert!(io::require_private(&p.local, true).is_err());
+    }
+    assert_eq!(acl(&p.local), previous);
 }

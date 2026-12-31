@@ -22,7 +22,7 @@ Supported argument placeholders:
 
 ## File Mode
 
-The command writes audio to `{output}`, then Jarvis Line runs a player.
+The command writes audio to `{output}`, then Jarvis Line runs a player. On macOS and Linux file mode requires a nonempty `--player` command. If an older setup lacks a player, configure one before retrying. Use play mode if the command plays audio itself.
 
 ```bash
 jarvis-line tts use command \

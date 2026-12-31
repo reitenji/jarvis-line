@@ -56,7 +56,6 @@ pub(super) fn parse_argv(value: &str) -> R<Value> {
 pub fn health(p: &Paths, bin: &Path) -> R<Value> {
     let cfg = p.effective()?;
     let mut v = runtime_status(p, bin, &cfg)?;
-    v["claude_hook_installed"] = claude::registered(p, bin).unwrap_or(false).into();
     for (id, k) in [
         ("piper", "piper"),
         ("kokoro", "kokoro"),
@@ -70,9 +69,9 @@ pub fn health(p: &Paths, bin: &Path) -> R<Value> {
     Ok(v)
 }
 pub(super) fn runtime_status(p: &Paths, bin: &Path, cfg: &Value) -> R<Value> {
-    let d = p.hooks();
+    let d = p.runtime()?;
     let state = if io::source(&d.join(".jarvis_line_state.json"))?.is_some() {
-        runtime::status().map_err(|e| e.to_string())?
+        runtime::status(&p.home, &d).map_err(|e| e.to_string())?
     } else {
         json!({})
     };
@@ -83,6 +82,7 @@ pub(super) fn runtime_status(p: &Paths, bin: &Path, cfg: &Value) -> R<Value> {
         .as_ref()
         .and_then(|v| v["jobs"].as_array())
         .map_or(0, Vec::len);
+    let stopped = jarvis_line_native::integrations::rules::stopped(&state);
     let watcher = &state["__watcher__"]["pid"];
     let audio = &state["__audio_worker__"]["pid"];
     let running = audio.as_u64().is_some_and(|n| n > 0);
@@ -93,11 +93,14 @@ pub(super) fn runtime_status(p: &Paths, bin: &Path, cfg: &Value) -> R<Value> {
             .unwrap_or(60.)
             > 0.;
     let exe = bin.join("jarvis-line.exe").is_file();
-    let installed = hooks::registered(p, bin, "SessionStart")?
-        && hooks::registered(p, bin, "PermissionRequest")?;
+    let installed = hooks::registered(p, bin, "SessionStart").and_then(|start| {
+        hooks::registered(p, bin, "PermissionRequest").map(|permission| start && permission)
+    });
+    let claude = claude::registered(p, bin);
     Ok(
-        json!({"resume_update":state["__runtime__"]["resume_update"]["version"] == env!("CARGO_PKG_VERSION"),
-        "config":p.raw()?.1.is_some(),"hooks_json":io::source(&p.codex().join("hooks.json"))?.is_some(),"codex_hook_installed":installed,"watcher_script":exe,"audio_worker_script":exe,"watcher":{"ok":watcher.as_u64().is_some_and(|n|n>0),"pid":watcher},"audio_worker":{"ok":running||idle,"running":running,"idle_ok":idle,"pid":audio},"queue":queue.is_some(),"queue_jobs":jobs,"latest_cache":io::source(&d.join("jarvis_line_latest_messages.json"))?.is_some(),"selected_tts":cfg["tts"],"warnings":[]}),
+        json!({"speech_hooks":jarvis_line_native::integrations::speech_hook_status(&state,cfg),"resume_update":state["__runtime__"]["resume_update"]["version"] == env!("JARVIS_VERSION"),
+        "claude_hook_error":claude.is_err(),"claude_hook_installed":claude.unwrap_or(false),
+        "config":p.raw()?.1.is_some(),"hooks_json":p.codex().join("hooks.json").is_file(),"codex_hook_error":installed.is_err(),"codex_hook_installed":installed.unwrap_or(false),"watcher_script":exe,"audio_worker_script":exe,"watcher":{"stopped":stopped,"ok":!stopped && watcher.as_u64().is_some_and(|n|n>0),"pid":watcher},"audio_worker":{"ok":running||idle,"running":running,"idle_ok":idle,"pid":audio},"queue":queue.is_some(),"queue_jobs":jobs,"latest_cache":io::source(&d.join("jarvis_line_latest_messages.json"))?.is_some(),"selected_tts":cfg["tts"],"warnings":[]}),
     )
 }
 fn input() -> R<Value> {
@@ -127,7 +130,7 @@ fn config(p: &Paths, a: &[&str]) -> R<u8> {
         ["get", k] => print(p.effective()?[*k].clone()),
         ["contract"] => {
             let mut v = contract.clone();
-            v["config_paths"] = json!([p.primary(), p.legacy()]);
+            v["config_paths"] = json!([p.primary(), p.raw()?.1.unwrap_or_else(|| p.primary())]);
             print(v)
         }
         ["defaults"] => print(data["presets"].clone()),
@@ -335,10 +338,10 @@ pub(super) fn execute(p: &Paths, bin: &Path, a: &[&str]) -> R<u8> {
             println!("Selected TTS: {}", v["selected_tts"].as_str().unwrap_or("unknown"));
             Ok(0)
         }
-        ["status"]|["status","--json"]=>{let v=health(p,bin)?;if a.len()>1{return print(v)}let c=p.effective()?;let cache=io::read(&p.hooks().join("jarvis_line_latest_messages.json"))?.map(|b|io::obj(&b)).transpose()?.and_then(|v|v["sessions"].as_object().map(|s|s.len())).unwrap_or(0);
+        ["status"]|["status","--json"]=>{let v=health(p,bin)?;if a.len()>1{return print(v)}let c=p.effective()?;let cache=io::read(&p.runtime()?.join("jarvis_line_latest_messages.json"))?.map(|b|io::obj(&b)).transpose()?.and_then(|v|v["sessions"].as_object().map(|s|s.len())).unwrap_or(0);
             println!("Jarvis Line status\ntts: {}\nwatcher: {} {}\naudio_worker: {} {}\naudio_worker_rss_mb: n/a\naudio_worker_idle_exit_seconds: {}\naudio_worker_max_rss_mb: {}\nqueue_jobs: {}\ncached_sessions: {cache}\nspeak_mode: {}",v["selected_tts"].as_str().unwrap_or("unknown"),if v["watcher"]["ok"]==true{"running"}else{"stopped"},v["watcher"]["pid"],if v["audio_worker"]["running"]==true{"running"}else{"stopped"},v["audio_worker"]["pid"],c["audio_worker_idle_exit_seconds"],c["audio_worker_max_rss_mb"],v["queue_jobs"],c["speak_mode"].as_str().unwrap_or("final_only"));Ok(0)}
         ["diagnostics",args @ ..]=>super::diagnostics::run(p,bin,args),
-        ["migrate-config"]=>{p.save(&json!({}),None,false)?;Ok(0)}
+        ["migrate-config"]=>Err("Use storage migrate --preview. Original files are kept.".into()),
         _=>Err("Unsupported Windows management arguments; no action taken.".into())
     }
 }

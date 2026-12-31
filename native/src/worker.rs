@@ -4,6 +4,7 @@ mod playback;
 mod trace;
 use crate::watch::digest;
 use jarvis_line_native::integrations::rules;
+pub(crate) use playback::validate_player;
 use serde_json::Value;
 use std::env;
 use std::fs::{self, File, OpenOptions};
@@ -124,19 +125,19 @@ struct Runtime {
     temp: PathBuf,
 }
 impl Runtime {
-    fn new(home: &Path, nonce: &str) -> Self {
-        let hooks = home.join(".codex/hooks");
-        Self {
+    fn new(home: &Path, nonce: &str) -> io::Result<Self> {
+        let hooks = crate::location::runtime()?;
+        Ok(Self {
             home: home.into(),
             state: hooks.join(".jarvis_line_state.json"),
             queue: hooks.join("jarvis_line_audio_queue.json"),
             lock: hooks.join(".jarvis_line.lock"),
             temp: hooks.join(format!(
-                ".jarvis_line_state.{}.{nonce}.tmp",
-                std::process::id()
+                "{}{nonce}.tmp",
+                jarvis_line_native::paths::WRITE_PREFIX
             )),
             hooks,
-        }
+        })
     }
     fn lock(&self) -> io::Result<File> {
         lock_file(&self.lock, false, HEARTBEAT)
@@ -149,10 +150,7 @@ impl Runtime {
     }
     fn revoked(state: &Value) -> bool {
         (!state["__runtime__"].is_null() && !state["__runtime__"].is_object())
-            || !matches!(
-                state["__runtime__"]["stopped"],
-                Value::Null | Value::Bool(false)
-            )
+            || rules::stopped(state)
             || !matches!(state[KEY]["retiring"], Value::Null | Value::Bool(false))
     }
     fn release(&self, state: &mut Value) -> io::Result<()> {
@@ -163,16 +161,20 @@ impl Runtime {
         state[KEY]["heartbeat_ts_ms"] = now_ms().into();
         save(state, &self.state, &self.temp)
     }
-    fn check(&self, job: &Value, nonce: Option<&str>) -> playback::Result<Value> {
+    fn check(
+        &self,
+        job: &Value,
+        nonce: Option<&str>,
+        preview: Option<&Value>,
+    ) -> playback::Result<(Value, Value)> {
         use playback::Error::Skip;
-        let cfg = configuration().map_err(|_| Skip("config_unavailable"))?;
+        let mut cfg = configuration().map_err(|_| Skip("config_unavailable"))?;
         let now = now_ms();
-        jobs::policy_for_job(&cfg, job, now).map_err(Skip)?;
         let exp = jobs::timestamp(&job["expires_ts_ms"]).map_err(|_| Skip("invalid_expiry"))?;
         if exp != 0 && exp <= now {
             return Err(Skip("expired"));
         }
-        if let Some(nonce) = nonce {
+        let state = if let Some(nonce) = nonce {
             let _l = self.lock().map_err(|_| Skip("runtime_busy"))?;
             let st = read_json(&self.state)
                 .map_err(|_| Skip("state_unavailable"))?
@@ -180,6 +182,7 @@ impl Runtime {
             if !Self::owns(&st, nonce) || Self::revoked(&st) {
                 return Err(Skip("retired"));
             }
+            rules::apply_runtime_cutoff(&mut cfg, rules::runtime_cutoff(&st));
             if rules::repeated(&st, &cfg, job, now) {
                 return Err(Skip("repeat"));
             }
@@ -191,8 +194,27 @@ impl Runtime {
                     return Err(Skip("cancelled"));
                 }
             }
-        }
-        Ok(cfg)
+            st
+        } else {
+            // A sample may have its own assistant level. Keep the live mute, pause
+            // and output guards even when the manual voice is at a different level.
+            if let Some(reviewed) = preview {
+                use jarvis_line_native::audio_output::selected;
+                if selected(reviewed) != selected(&cfg) {
+                    return Err(Skip("preview_output_changed"));
+                }
+                if let Some(level) = reviewed.get("volume") {
+                    cfg["volume"] = level.clone();
+                }
+            }
+            // A preview has no worker lease, but still responds to Stop Speaking.
+            if let Some(st) = read_json(&self.state).map_err(|_| Skip("state_unavailable"))? {
+                rules::apply_runtime_cutoff(&mut cfg, rules::runtime_cutoff(&st));
+            }
+            Value::Null
+        };
+        jobs::policy_for_job(&cfg, job, now).map_err(Skip)?;
+        Ok((cfg, state))
     }
     fn play(
         &self,
@@ -201,26 +223,62 @@ impl Runtime {
         nonce: Option<&str>,
         preview: Option<&Value>,
     ) -> playback::Result<()> {
-        let guard = || self.check(job, nonce).map(|_| ());
+        let tone = preview.and_then(|_| job["preview_chime"].as_str());
+        let guard = || {
+            let (live, _) = self.check(job, nonce, preview)?;
+            if let Some(cfg) = preview.filter(|_| tone.is_some()) {
+                if live["final_chime_volume"] != cfg["final_chime_volume"] {
+                    return Err(playback::Error::Skip("preview_output_changed"));
+                }
+            }
+            Ok(())
+        };
         let audio = self.hooks.join(".jarvis_line_audio.lock");
         let audio_lock = loop {
             guard()?;
             match lock_file(&audio, true, Duration::from_millis(200)) {
                 Ok(f) => break f,
-                Err(e) if e.kind() == ErrorKind::TimedOut => continue,
+                Err(e) if e.kind() == ErrorKind::TimedOut => {
+                    if tone.is_some() {
+                        return Err(playback::Error::Skip("runtime_busy"));
+                    }
+                    continue;
+                }
                 Err(_) => return Err(playback::Error::Before("audio_lock")),
             }
         };
-        let mut fresh = self.check(job, nonce)?;
+        if let (Some(tone), Some(cfg)) = (tone, preview) {
+            guard()?;
+            return playback::chime(bin, cfg, tone, &guard);
+        }
+        let (mut fresh, state) = self.check(job, nonce, preview)?;
         rules::apply_output(&mut fresh, job);
         let cfg = preview.unwrap_or(&fresh);
-        let phase = jobs::field(job, "phase");
         jobs::policy_for_job(cfg, job, now_ms()).map_err(playback::Error::Skip)?;
         let text = jobs::field(job, "jarvis_line").trim();
         if text.is_empty() {
             return Err(playback::Error::Skip("empty_line"));
         }
-        let _speaking = rules::Speaking::start(&self.hooks);
+        let alert = rules::notification(cfg, job);
+        let voice = preview.is_some() || alert.voice;
+        if voice {
+            let backend = cfg["tts"].as_str().unwrap_or("kokoro");
+            validate_player(backend, cfg).map_err(|_| playback::Error::Before("missing_player"))?;
+            crate::library::playback_check(cfg, backend)
+                .map_err(|_| playback::Error::Skip("model_unavailable"))?;
+        }
+        let live_guard = || {
+            let (current, _) = self.check(job, nonce, preview)?;
+            if nonce.is_some() && rules::notification(&current, job) != alert {
+                return Err(playback::Error::Skip("expired"));
+            }
+            Ok(())
+        };
+        let _speaking = if nonce.is_some() && preview.is_none() {
+            rules::Speaking::for_job(&self.hooks, job)
+        } else {
+            rules::Speaking::start(&self.hooks)
+        };
         if nonce.is_some() {
             let mut meta = rules::details(cfg, job, "allowed");
             meta["queue_delay_ms"] = now_ms()
@@ -228,27 +286,27 @@ impl Runtime {
                 .max(0)
                 .into();
             trace::event(&self.hooks, "speaking", Some(job), meta);
-            if jobs::priority(phase) == 1 && cfg["final_chime_enabled"] != false {
-                let chime_guard = || {
-                    let current = self.check(job, nonce)?;
-                    if current["final_chime_enabled"] == false {
-                        Err(playback::Error::Skip("chime_disabled"))
-                    } else {
-                        Ok(())
-                    }
-                };
-                if let Err(e) = playback::chime(bin, cfg, &chime_guard) {
-                    if matches!(&e,playback::Error::Skip(s) if *s!="chime_disabled") {
+            if let Some(tone) = alert.tone {
+                if let Err(e) = playback::chime(bin, cfg, tone, &live_guard) {
+                    if !voice || matches!(&e, playback::Error::Skip(_)) {
                         return Err(e);
                     }
-                    // The chime is optional; its failure must not retry a spoken line.
+                    // An optional chime failure must never retry speech.
+                    trace::event(
+                        &self.hooks,
+                        "chime_failed",
+                        Some(job),
+                        serde_json::json!({"reason":e.reason()}),
+                    );
                 }
             }
         }
-        playback::speak(bin, &self.home, cfg, text, &guard, &audio_lock)?;
-        if let Some(nonce) =
-            nonce.filter(|_| cfg["repeat_window_seconds"].as_i64().unwrap_or(0) > 0)
-        {
+        if voice {
+            live_guard()?;
+            let text = rules::spoken_update(&state, cfg, job);
+            playback::speak(bin, &self.home, cfg, &text, &live_guard, &audio_lock)?;
+        }
+        if let Some(nonce) = nonce {
             // Playback has already succeeded. A failed history write cannot retry the line.
             let _ = (|| -> io::Result<()> {
                 let _lock = self.lock()?;
@@ -292,7 +350,7 @@ fn with_heartbeat<T>(rt: &Runtime, nonce: &str, f: impl FnOnce() -> T) -> T {
 }
 
 fn active(bin: &Path, home: &Path, nonce: &str) -> io::Result<()> {
-    let rt = Runtime::new(home, nonce);
+    let rt = Runtime::new(home, nonce)?;
     let mut started = false;
     let mut last_job = Instant::now();
     let mut next_beat = last_job;
@@ -378,18 +436,29 @@ fn active(bin: &Path, home: &Path, nonce: &str) -> io::Result<()> {
             let started = Instant::now();
             let result = with_heartbeat(&rt, nonce, || rt.play(bin, &job, Some(nonce), None));
             resident = warm.after_job();
+            if let Err(error) = &result {
+                if job["assistant_update"] == true {
+                    let _ = (|| -> io::Result<()> {
+                        let _lock = rt.lock()?;
+                        let mut state = read_json(&rt.state)?.unwrap_or_default();
+                        if Runtime::owns(&state, nonce)
+                            && !Runtime::revoked(&state)
+                            && rules::failed_delivery(&mut state, &job, error.reason(), now_ms())
+                        {
+                            save(&state, &rt.state, &rt.temp)?;
+                        }
+                        Ok(())
+                    })();
+                }
+            }
             let (name, detail) = match result {
                 Ok(()) => (
                     "completed",
                     serde_json::json!({"duration_ms":started.elapsed().as_millis() as u64}),
                 ),
-                Err(playback::Error::Skip(s)) => (
-                    match s {
-                        "cancelled" | "expired" => s,
-                        _ => "skipped",
-                    },
-                    rules::details(&configuration().unwrap_or_default(), &job, s),
-                ),
+                Err(playback::Error::Skip(s)) => {
+                    trace::skipped(&configuration().unwrap_or_default(), &job, s)
+                }
                 Err(e) => ("failed", serde_json::json!({"reason":e.reason()})),
             };
             trace::event(&rt.hooks, name, Some(&job), detail);
@@ -423,7 +492,15 @@ fn active(bin: &Path, home: &Path, nonce: &str) -> io::Result<()> {
         let previous = revisions();
         drop(lock);
         if let Some(cfg) = startup_config {
-            resident = with_heartbeat(&rt, nonce, || jarvis_line_native::voices::warm(&cfg));
+            resident = with_heartbeat(&rt, nonce, || {
+                if crate::library::playback_check(&cfg, cfg["tts"].as_str().unwrap_or("kokoro"))
+                    .is_err()
+                {
+                    jarvis_line_native::voices::release_session();
+                    return false;
+                }
+                jarvis_line_native::voices::warm(&cfg)
+            });
             next_beat = Instant::now();
             continue;
         }
@@ -441,20 +518,32 @@ fn active(bin: &Path, home: &Path, nonce: &str) -> io::Result<()> {
 
 /// Explicit preview uses the normal playback lock/policy but never enqueues or chimes.
 pub fn test_speech(cfg: &Value, text: &str) -> Result<(), String> {
+    preview_job(cfg, serde_json::json!({"jarvis_line":text}))
+}
+
+pub fn test_chime(cfg: &Value, tone: &str) -> Result<(), String> {
+    preview_job(cfg, serde_json::json!({"preview_chime":tone}))
+}
+
+fn preview_job(cfg: &Value, mut job: Value) -> Result<(), String> {
+    job["phase"] = "final".into();
+    job["enqueued_ts_ms"] = now_ms().into();
     let home = env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .ok_or("HOME unavailable")?;
     let exe = env::current_exe().map_err(|_| "cannot locate native runtime")?;
-    let rt = Runtime::new(&home, "preview");
-    fs::create_dir_all(&rt.hooks).map_err(|_| "cannot open audio directory")?;
+    let rt = Runtime::new(&home, "preview").map_err(|e| e.to_string())?;
     rt.play(
         exe.parent().ok_or("cannot locate native runtime")?,
-        &serde_json::json!({"phase":"final","jarvis_line":text,"enqueued_ts_ms":now_ms()}),
+        &job,
         None,
         Some(cfg),
     )
-    .map_err(|e| e.reason().to_owned())
+    .map_err(|e| match e.reason() {
+        "missing_player" => playback::PLAYER_REQUIRED.to_owned(),
+        reason => reason.to_owned(),
+    })
 }
 pub fn run(bin_dir: &Path) -> ExitCode {
     let Some(home) = env::var_os("HOME")

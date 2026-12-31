@@ -39,7 +39,7 @@ fn phase(value: &Value) -> Option<&'static str> {
 }
 pub(super) fn trace(p: &Paths) -> R<Vec<Value>> {
     use std::io::{Read, Seek, SeekFrom};
-    let Some(mut file) = io::source(&p.hooks().join("jarvis_line_trace.jsonl"))? else {
+    let Some(mut file) = io::source(&p.logs()?.join("jarvis_line_trace.jsonl"))? else {
         return Ok(vec![]);
     };
     // Bound memory and disk reads even if a busy session has a long trace.
@@ -119,7 +119,7 @@ fn snapshot(p: &Paths, bin: &Path) -> R<Value> {
         s => s,
     };
     let ready = s[k]["ok"] == true;
-    let d = p.hooks();
+    let d = p.runtime()?;
     let q = io::read(&d.join(QUEUE))?
         .map(|b| io::obj(&b))
         .transpose()?
@@ -187,12 +187,12 @@ fn snapshot(p: &Paths, bin: &Path) -> R<Value> {
     )
 }
 fn prune(p: &Paths) -> R<bool> {
-    if io::source(&p.hooks().join(QUEUE))?.is_none() {
+    if io::source(&p.runtime()?.join(QUEUE))?.is_none() {
         return Ok(false);
     }
     runtime::with_runtime_lock(|| {
         let result = (|| -> R<bool> {
-            let path = p.hooks().join(QUEUE);
+            let path = p.runtime()?.join(QUEUE);
             let Some(b) = io::read(&path)? else {
                 return Ok(false);
             };
@@ -218,10 +218,9 @@ pub fn run(p: &Paths, bin: &Path, a: &[&str]) -> R<u8> {
     match args.as_slice() {
         ["file", which] => {
             let path = match *which {
-                "watcher-file" => p.hooks().join("jarvis_line_watcher.log"),
-                "worker-file" => p.hooks().join("jarvis_line_audio_worker.log"),
-                "config-file" if io::source(&p.primary())?.is_none() => p.legacy(),
-                "config-file" => p.primary(),
+                "watcher-file" => p.logs()?.join("jarvis_line_watcher.log"),
+                "worker-file" => p.logs()?.join("jarvis_line_audio_worker.log"),
+                "config-file" => p.raw()?.1.ok_or("This file has not been created yet.")?,
                 _ => return Err("Unknown diagnostics file.".into()),
             };
             if io::source(&path)?.is_none() {

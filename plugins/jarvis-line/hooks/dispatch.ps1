@@ -2,6 +2,7 @@ param([string]$EventName)
 
 $ErrorActionPreference = 'Stop'
 $child = $null
+$response = $null
 try {
     if ($EventName -cnotin 'SessionStart', 'PermissionRequest') { return }
 
@@ -44,11 +45,12 @@ try {
     } else {
         $child = [Diagnostics.Process]::Start($start)
     }
-    $outDrain = $child.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
+    $response = [IO.MemoryStream]::new()
+    $outDrain = $child.StandardOutput.BaseStream.CopyToAsync($response)
     $errDrain = $child.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
     $inputPipe = $child.StandardInput.BaseStream
     try {
-        if ($EventName -ceq 'PermissionRequest') {
+        if ([Console]::IsInputRedirected) {
             [Console]::OpenStandardInput().CopyTo($inputPipe)
         }
     } finally {
@@ -56,8 +58,17 @@ try {
     }
     $child.WaitForExit()
     [Threading.Tasks.Task]::WaitAll(@($outDrain, $errDrain))
+    if ($EventName -ceq 'SessionStart' -and $child.ExitCode -eq 0 -and $response.Length) {
+        $bytes = $response.ToArray()
+        $result = $utf8.GetString($bytes) | ConvertFrom-Json
+        if ($result.hookSpecificOutput.hookEventName -ceq 'SessionStart' -and
+            $result.hookSpecificOutput.additionalContext -is [string]) {
+            [Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)
+        }
+    }
 } catch {
     # Hook delivery is optional. Never emit a Codex permission response.
 } finally {
+    if ($null -ne $response) { $response.Dispose() }
     if ($null -ne $child) { $child.Dispose() }
 }

@@ -75,7 +75,195 @@ fn safe_name(s: &OsStr) -> R<()> {
 pub struct Guard {
     _handles: Vec<File>,
 }
+// TOKEN_USER points into the caller's buffer. Keep it alive for all SID comparisons.
+fn current_user(info: &mut [usize; 64]) -> io::Result<windows_sys::Win32::Security::PSID> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Security::*,
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
+    let mut raw = std::ptr::null_mut();
+    let mut read = 0;
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let token = OwnedHandle::from_raw_handle(raw);
+        if GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            info.as_mut_ptr().cast(),
+            std::mem::size_of_val(info) as u32,
+            &mut read,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((*info.as_ptr().cast::<TOKEN_USER>()).User.Sid)
+    }
+}
+
+// Only an effective single allow entry for this user is a private target.
+// Check the open object, including inheritance for files created below it.
+pub fn require_private(path: &Path, dir: bool) -> R<()> {
+    use windows_sys::Win32::{Security::*, Storage::FileSystem::READ_CONTROL};
+    const DENY: &str = "Cannot verify private Windows storage permissions.";
+    const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+    let file = OpenOptions::new()
+        .access_mode(READ_CONTROL | 0x80)
+        .share_mode(3)
+        .custom_flags(DIR | OPEN_REPARSE)
+        .open(path)
+        .map_err(|_| DENY)?;
+    let meta = file.metadata().map_err(|_| DENY)?;
+    if meta.is_dir() != dir || meta.file_attributes() & REPARSE != 0 {
+        return Err(DENY.into());
+    }
+    let mut info = [0usize; 64];
+    let user = current_user(&mut info).map_err(|_| DENY)?;
+    let mut descriptor = [0usize; 512];
+    let ptr = descriptor.as_mut_ptr().cast();
+    let (mut present, mut defaulted, mut length) = (0, 0, 0);
+    let (mut acl, mut owner, mut ace) = (
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+    );
+    // The kernel fills a bounded, aligned descriptor. Validate each pointer and
+    // the ACE layout before reading the SID embedded in the single allow entry.
+    unsafe {
+        if GetKernelObjectSecurity(
+            file.as_raw_handle(),
+            DACL_SECURITY_INFORMATION | OWNER_SECURITY_INFORMATION,
+            ptr,
+            std::mem::size_of_val(&descriptor) as u32,
+            &mut length,
+        ) == 0
+            || GetSecurityDescriptorOwner(ptr, &mut owner, &mut defaulted) == 0
+            || owner.is_null()
+            || EqualSid(owner, user) == 0
+            || GetSecurityDescriptorDacl(ptr, &mut present, &mut acl, &mut defaulted) == 0
+            || present == 0
+            || acl.is_null()
+            || IsValidAcl(acl) == 0
+            || (*acl).AceCount != 1
+            || GetAce(acl, 0, &mut ace) == 0
+            || ace.is_null()
+        {
+            return Err(DENY.into());
+        }
+        let header = &*ace.cast::<ACE_HEADER>();
+        let inherit = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
+        let flags = u32::from(header.AceFlags);
+        if header.AceType != ACCESS_ALLOWED_ACE_TYPE
+            || flags & INHERIT_ONLY_ACE != 0
+            || (dir && flags & inherit != inherit)
+            || usize::from(header.AceSize)
+                != std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart) + GetLengthSid(user) as usize
+            || EqualSid(
+                std::ptr::addr_of_mut!((*ace.cast::<ACCESS_ALLOWED_ACE>()).SidStart).cast(),
+                user,
+            ) == 0
+        {
+            return Err(DENY.into());
+        }
+    }
+    Ok(())
+}
+
+// Elevated processes can default to group ownership. Supply the user SID at
+// creation, without taking ownership of any existing file or directory.
+fn create_with_private_acl<T>(
+    p: &Path,
+    directory: bool,
+    create: impl FnOnce(*const u16, &windows_sys::Win32::Security::SECURITY_ATTRIBUTES) -> io::Result<T>,
+) -> io::Result<T> {
+    use windows_sys::Win32::{Security::*, Storage::FileSystem::FILE_ALL_ACCESS};
+    let mut info = [0usize; 64];
+    let user = current_user(&mut info)?;
+    let mut acl_storage = [0u32; 64];
+    let acl = acl_storage.as_mut_ptr().cast::<ACL>();
+    let mut descriptor = SECURITY_DESCRIPTOR::default();
+    let ptr = std::ptr::from_mut(&mut descriptor).cast();
+    let attrs = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: ptr,
+        bInheritHandle: 0,
+    };
+    let wide = p
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    unsafe {
+        if InitializeAcl(
+            acl,
+            std::mem::size_of_val(&acl_storage) as u32,
+            ACL_REVISION,
+        ) == 0
+            || AddAccessAllowedAceEx(
+                acl,
+                ACL_REVISION,
+                if directory {
+                    OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+                } else {
+                    0
+                },
+                FILE_ALL_ACCESS,
+                user,
+            ) == 0
+            || InitializeSecurityDescriptor(ptr, 1) == 0
+            || SetSecurityDescriptorOwner(ptr, user, 0) == 0
+            || SetSecurityDescriptorDacl(ptr, 1, acl, 0) == 0
+            || SetSecurityDescriptorControl(ptr, SE_DACL_PROTECTED, SE_DACL_PROTECTED) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    create(wide.as_ptr(), &attrs)
+}
+
+pub fn create_private(p: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+    create_with_private_acl(p, true, |path, attrs| {
+        if unsafe { CreateDirectoryW(path, attrs) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    })
+}
+
+pub fn create_private_file(p: &Path) -> io::Result<File> {
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::{
+        Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE},
+        Storage::FileSystem::{
+            CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE,
+        },
+    };
+    create_with_private_acl(p, false, |path, attrs| {
+        let handle = unsafe {
+            CreateFileW(
+                path,
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                attrs,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { File::from_raw_handle(handle) })
+    })
+}
 pub fn guard(p: &Path, create: bool) -> R<Option<Guard>> {
+    guard_below(p, create, None)
+}
+pub fn guard_below(p: &Path, create: bool, managed: Option<&Path>) -> R<Option<Guard>> {
     validate(p)?;
     let mut chain = p.ancestors().collect::<Vec<_>>();
     chain.reverse();
@@ -94,7 +282,11 @@ pub fn guard(p: &Path, create: bool) -> R<Option<Guard>> {
                 if !create {
                     return Ok(None);
                 }
-                match fs::create_dir(dir) {
+                match if managed.is_some_and(|root| dir.starts_with(root)) {
+                    create_private(dir)
+                } else {
+                    fs::create_dir(dir)
+                } {
                     Ok(()) => (),
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
                     Err(e) => return Err(e.to_string()),
@@ -118,7 +310,7 @@ fn info(f: &File) -> R<Info> {
     }
     Ok(i)
 }
-pub(super) fn regular(f: &File) -> R<()> {
+pub(crate) fn regular(f: &File) -> R<()> {
     let i = info(f)?;
     if !f.metadata().map_err(|e| e.to_string())?.is_file()
         || i.nNumberOfLinks != 1
@@ -269,14 +461,7 @@ pub fn bytes(v: &Value) -> Vec<u8> {
     b
 }
 pub fn obj(b: &[u8]) -> R<Value> {
-    // Some Windows editors prepend a UTF-8 BOM. Strip it only for parsing
-    // so stale-write checks and migration backups retain the original bytes.
-    let b = b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b);
-    let v: Value = serde_json::from_slice(b).map_err(|e| e.to_string())?;
-    if !v.is_object() {
-        return Err("Expected a JSON object".into());
-    }
-    Ok(v)
+    jarvis_line_native::paths::settings_object(b)
 }
 pub fn dir_id(p: &Path) -> R<String> {
     let guard = guard(p, false)?.ok_or("Missing managed directory")?;
@@ -318,4 +503,99 @@ pub fn retire_file(path: &Path, check: impl FnOnce(&mut File) -> R<()>) -> R<()>
         return Err(io::Error::last_os_error().to_string());
     }
     Ok(())
+}
+
+// Hold hook-directory handles and locks through the last settings write.
+// Roll back via the existing checked ReplaceFileW and exclusive delete paths.
+#[derive(Default)]
+pub(crate) struct Changes {
+    locks: Vec<(Guard, File)>,
+    files: Vec<Edit>,
+}
+struct Edit {
+    path: PathBuf,
+    before: Option<Vec<u8>>,
+    after: Vec<u8>,
+    id: Option<String>,
+}
+fn identity(path: &Path) -> R<Option<String>> {
+    source(path)?.as_ref().map(file_id).transpose()
+}
+impl Changes {
+    pub fn hook_lock(&mut self, dir: &Path, file: &Path, add: bool) -> R<bool> {
+        let Some(parent) = guard(dir, add)? else {
+            return Ok(false);
+        };
+        if !add && source(file)?.is_none() {
+            return Ok(false);
+        }
+        self.locks
+            .push((parent, lock(&dir.join(".jarvis-line-hooks.lock"))?));
+        Ok(true)
+    }
+    pub fn write(&mut self, path: &Path, old: Option<&[u8]>, data: &[u8]) -> R<()> {
+        let id = identity(path)?;
+        if read(path)?.as_deref() != old {
+            return Err("Settings changed. Retry.".into());
+        }
+        if old != Some(data) {
+            self.files.push(Edit {
+                path: path.to_owned(),
+                before: old.map(<[u8]>::to_vec),
+                after: data.to_vec(),
+                id,
+            });
+        }
+        Ok(())
+    }
+    pub fn commit(self) -> R<()> {
+        self.commit_with(|| Ok(()))
+    }
+    pub fn commit_with(mut self, verify: impl FnOnce() -> R<()>) -> R<()> {
+        let mut applied = 0;
+        let result = (|| {
+            for edit in &mut self.files {
+                edit.apply()?;
+                applied += 1;
+            }
+            verify()
+        })();
+        if let Err(mut error) = result {
+            for edit in self.files[..applied].iter().rev() {
+                if let Err(e) = edit.undo() {
+                    error = format!("{error}. Could not restore {}: {e}", edit.path.display());
+                }
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+impl Edit {
+    fn apply(&mut self) -> R<()> {
+        if identity(&self.path)? != self.id {
+            return Err("Settings file replaced. Retry.".into());
+        }
+        publish(&self.path, self.before.as_deref(), &self.after)?;
+        self.id = identity(&self.path)?;
+        Ok(())
+    }
+    fn undo(&self) -> R<()> {
+        if let Some(old) = &self.before {
+            if identity(&self.path)? != self.id {
+                return Err("Kept a newer file.".into());
+            }
+            return publish(&self.path, Some(&self.after), old);
+        }
+        retire_file(&self.path, |f| {
+            let mut bytes = vec![];
+            f.take(self.after.len() as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| e.to_string())?;
+            if bytes != self.after || Some(file_id(f)?) != self.id {
+                return Err("Kept a newer file.".into());
+            }
+            Ok(())
+        })
+    }
 }

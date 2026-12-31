@@ -67,6 +67,9 @@ pub fn effective(config: &mut Value) {
 }
 
 pub fn validate_edit(edits: &Value) -> Result<(), String> {
+    if edits.get("speech_enabled").is_some_and(|v| !v.is_boolean()) {
+        return Err("Invalid value for speech_enabled. Expected true or false.".into());
+    }
     for key in crate::desktop_settings::defaults()
         .as_object()
         .unwrap()

@@ -30,8 +30,10 @@ if ($IsMacOS) {
     $flags += @('--features', 'gpui_platform/runtime_shaders')
 }
 cargo test @flags
-# Test GPUI keyboard delivery and themes without opening the packaged app.
-cargo test @flags --features visual-tests --bin JarvisLine -- ui::fixtures
+# GPUI only records selector bounds with debug assertions. Keep the binary and
+# packaged-runtime checks in release mode, but run the full UI suite in test mode.
+$visualFlags = $flags | Where-Object { $_ -ne '--release' }
+cargo test @visualFlags --features visual-tests --bin JarvisLine -- ui::fixtures
 cargo build @flags --bins
 
 $metadata = cargo metadata --format-version 1 --locked --no-deps --manifest-path $desktop | ConvertFrom-Json
@@ -63,7 +65,7 @@ if ($IsWindows) {
     [void][IO.Directory]::CreateDirectory("$app/Contents/MacOS")
     [void][IO.Directory]::CreateDirectory($resources)
     Copy-Item -LiteralPath "$mac/Resources/Info.plist" -Destination $plist
-    Copy-Item -LiteralPath "$mac/Resources/AppIcon.icns" -Destination $resources
+    /bin/bash "$mac/scripts/compile-icon.sh" "$app/Contents"
     plutil -replace CFBundleIdentifier -string 'dev.jarvisline.gpui.preview' $plist
     plutil -replace CFBundleName -string 'Jarvis Line Preview' $plist
     plutil -replace CFBundleShortVersionString -string ($version.Split('-')[0]) $plist

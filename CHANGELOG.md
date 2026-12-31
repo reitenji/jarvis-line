@@ -1,9 +1,23 @@
 # Changelog
 
-## Unreleased
+## 1.5.0 for macOS — 2026-12-31
 
-- On macOS and Linux, connect Antigravity with `jarvis-line install antigravity`. Jarvis speaks final replies and, in the commentary mode, progress updates. The Mac app adds an Antigravity section under Integrations. Windows does not include this integration yet.
-- On macOS and Linux, `message_template` accepts `{assistant}` and `{project}` so that a spoken line can name the assistant and the working folder.
+- Mac releases now have their own update channel. To upgrade from v1.4.0 or earlier, [download the DMG](https://github.com/reitenji/jarvis-line/releases/download/macos-v1.5.0/JarvisLine-macOS.dmg) and replace the app after quitting. Windows and Linux remain on v1.4.0.
+- In **Settings → Sound**, optionally lower other apps during speech. Ducking requires macOS 14.2 or later, a compatible stereo output and system audio access. It remembers your choice on this Mac.
+- Set volume and voice boost per assistant. Choose how to handle questions and permission requests, preview chimes and review recent deliveries in Activity.
+
+- Set up an assistant with three choices. Pick a language and voice, test a local sample and review the proposed connection, instructions and startup before saving.
+- Choose progress, final summaries, permissions and questions separately per assistant. Include subagents independently. Codex question alerts support asynchronous prompts and cancel queued audio on an answer.
+
+- Speech now requires an explicit, visible assistant summary. The old `speak_without_prefix` setting is ignored. Permission and input alerts remain separate.
+- Check voice language, existing global instruction rules, Codex hook approval and recent playback. Resuming a session skips unchanged automatic instructions.
+- Choose speaker announcements per assistant. Hear session numbers, recognized subagent roles and an optional project name. Cancelled updates never change the last speaker.
+
+- Opt into **Automatic** instructions for Codex and Claude Code. The SessionStart hook shares the selected speech profile’s language, style and directions without editing instruction files. First setup proposes Automatic. Existing installations keep their preference.
+- **Assistants** has a tab per assistant. Save and copy language profiles, test a voice, review the instruction block and set volume and subagent speech independently.
+- Assign downloaded or linked models from **Voice Library**. Long voice names scroll on hover and selectors keep the page visible. Sidebar shortcuts now run from 1 to 6.
+- On macOS, connect Antigravity with `jarvis-line install antigravity`. Jarvis speaks final replies and, in the commentary mode, progress updates. The Mac app adds an Antigravity section under Assistants. Windows does not include this integration yet.
+- On macOS, `message_template` accepts `{assistant}` and `{project}` so that a spoken line can name the assistant and the working folder.
 
 ## 1.4.0 - 2026-12-14
 

@@ -134,7 +134,16 @@ fn voice_cli_preserves_unowned_files_and_round_trips_the_gui_inventory() {
     marked(&kokoro.join("venv"), "kokoro/venv");
     let unknown = kokoro.join("venv/personal");
     fs::write(&unknown, b"mine").unwrap();
-    let result = successful_json(cmd(&["voice", "uninstall", "kokoro", "--yes", "--json"]));
+    // The fresh Kokoro preset now points to the installed directory. Never remove an active pair.
+    let uninstall = ["voice", "uninstall", "kokoro", "--yes", "--json"];
+    assert!(!cmd(&uninstall).status.success());
+    assert!(kokoro.join("models").exists());
+    fs::write(
+        home.join(SUPPORT).join("config.json"),
+        br#"{"tts":"system"}"#,
+    )
+    .unwrap();
+    let result = successful_json(cmd(&uninstall));
     assert!(result["detail"].as_str().unwrap().contains("preserved"));
     assert!(!kokoro.join("models").exists());
     for p in [personal, unknown] {
@@ -189,8 +198,45 @@ fn signed_app_uninstall_preserves_unowned_models_settings_and_neighbors() {
     assert!(kok.exists());
     args.pop();
     assert_eq!(successful_json(run(&cli, &home, &args))["ok"], true);
+    assert!(
+        kok.exists(),
+        "Uninstall keeps downloads unless explicitly requested"
+    );
+    let custom = voices.join("Custom");
+    fs::create_dir_all(&custom).unwrap();
+    fs::write(custom.join("personal"), b"never removed").unwrap();
+    args.push("--remove-voices");
+    assert_eq!(successful_json(run(&cli, &home, &args))["ok"], true);
     assert!(!kok.exists());
+    assert_eq!(fs::read(custom.join("personal")).unwrap(), b"never removed");
     assert_eq!(fs::read(mine).unwrap(), b"not an owned voice");
     assert_eq!(fs::read(config).unwrap(), original);
     assert_eq!(fs::read(neighbor).unwrap(), b"keep");
+
+    let secondary = base.join("second");
+    fs::create_dir(&secondary).unwrap();
+    let input = base.join("settings-input");
+    fs::write(
+        &input,
+        br#"{"tts":"system","speech_enabled":false,"volume":0.74}"#,
+    )
+    .unwrap();
+    let patch = Command::new(&cli)
+        .env_clear()
+        .env("HOME", &secondary)
+        .args(["config", "patch"])
+        .stdin(fs::File::open(&input).unwrap())
+        .output()
+        .unwrap();
+    assert!(patch.status.success(), "{patch:?}");
+    let folder = secondary.join(SUPPORT);
+    let docs =
+        || ["config.json", ".app-owned-settings.json"].map(|n| fs::read(folder.join(n)).unwrap());
+    let before = docs();
+    assert_eq!(successful_json(run(&cli, &secondary, &args))["ok"], true);
+    assert_eq!(
+        docs(),
+        before,
+        "Removing unused downloads must preserve settings"
+    );
 }

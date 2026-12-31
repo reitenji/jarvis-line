@@ -1,15 +1,27 @@
 use std::ffi::OsString;
 use std::process::ExitCode;
 
+const ASSISTANTS: &str = if cfg!(windows) {
+    "codex | claude"
+} else {
+    "codex | claude | antigravity"
+};
+
 const COMMANDS: &[(&str, &str)] = &[
     ("setup", "inspect --json [--language NAME] [--with-status] | apply --stdin --json [--managed] | --default"),
     ("init", "[--codex] [--claude] [--language NAME] [--test]"),
-    ("voice", "list --json | library --stdin | download VOICE --accept-license | uninstall VOICE --yes --json | uninstall-app --yes [--keep-voices] --json"),
-    ("install", "codex | claude | antigravity"), ("uninstall", "codex | claude | antigravity"), ("start", "[--test]"), ("stop", ""), ("restart", "[--test]"),
+    ("voice", "list --json | library --stdin | download VOICE --accept-license | uninstall VOICE --yes --json | uninstall-app --yes [--keep-voices | --remove-voices] --json"),
+    ("install", ASSISTANTS), ("uninstall", ASSISTANTS), ("start", "[--test]"), ("stop", ""), ("restart", "[--test]"),
     ("integrations", "get --json | patch --stdin --json"),
     ("audio", "devices --json"),
+    ("storage","paths --json | migrate (--preview | --apply PROOF) | rollback (--preview | --apply PROOF)"),
     ("status", ""), ("queue", "status | clear"), ("doctor", "[--fix]"),
+    #[cfg(windows)]
     ("config", "get | set | patch | schema | contract | defaults | profile | prefix"),
+    #[cfg(all(unix, not(target_os = "macos")))]
+    ("config", "get | set | patch | schema | contract | defaults | profile | prefix | recover-ownership (--check | --apply PROOF)"),
+    #[cfg(target_os = "macos")]
+    ("config", "get | set | patch | schema | contract | defaults | profile | prefix | recover-ownership (--check | --apply PROOF) | import-preferences (--preview | --stage PROOF)"),
     ("tts", "use PRESET | test [--text TEXT] | render --output NEW.wav [--text TEXT] | capabilities [PRESET]"),
     ("piper", "install | status | verify"), ("kokoro", "status | verify | download | configure | install-deps"),
     ("instructions", "print | doctor | install [TARGET] [--language NAME] [--style minimal|strict]"),
@@ -17,7 +29,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("diagnostics", "snapshot | recover"), ("cleanup", "status | run"),
     #[cfg(unix)]
     ("maintenance", "status --json"),
-    ("support-report", "[--output PATH]"), ("migrate-config", "[--remove-legacy]"),
+    ("support-report", "[--output PATH]"), ("migrate-config", "(retired, use storage migrate --preview)"),
     ("update", "check | apply | install | configure"),
 ];
 

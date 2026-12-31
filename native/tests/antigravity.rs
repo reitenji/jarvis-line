@@ -29,6 +29,17 @@ impl Runtime {
         .unwrap();
         Self(root)
     }
+    fn editable(config: Value) -> Self {
+        let rt = Self::new(config);
+        let file = rt.0.join(if cfg!(target_os = "linux") {
+            ".config/jarvis-line/config.json"
+        } else {
+            "Library/Application Support/Jarvis Line/config.json"
+        });
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::rename(rt.0.join(".codex/hooks/jarvis_line_config.json"), file).unwrap();
+        rt
+    }
     fn run(&self, args: &[&str], stdin: &str) -> Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_jarvis-line"))
             .args(args)
@@ -208,7 +219,7 @@ fn a_disabled_integration_stays_silent_but_still_answers() {
 
 #[test]
 fn install_and_uninstall_manage_one_named_entry() {
-    let rt = Runtime::new(json!({}));
+    let rt = Runtime::editable(json!({}));
     let file = rt.0.join(".gemini/config/hooks.json");
     let read = || serde_json::from_str::<Value>(&fs::read_to_string(&file).unwrap()).unwrap();
     assert!(rt.run(&["uninstall", "antigravity"], "").status.success());

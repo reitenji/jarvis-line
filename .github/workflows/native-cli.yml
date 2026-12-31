@@ -3,6 +3,9 @@ name: Native CLI archives
 on:
   workflow_call:
     inputs:
+      platform:
+        type: string
+        default: all
       checkout_commit:
         type: string
       verify_models:
@@ -20,16 +23,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            archive: JarvisLine-linux-x86_64.tar.gz
-          - os: ubuntu-24.04-arm
-            archive: JarvisLine-linux-aarch64.tar.gz
-          - os: windows-2022
-            archive: JarvisLine-windows-x86_64.zip
+        os: ${{ fromJSON(inputs.platform == 'linux' && '["ubuntu-24.04","ubuntu-24.04-arm"]' || inputs.platform == 'windows' && '["windows-2022"]' || '["ubuntu-24.04","ubuntu-24.04-arm","windows-2022"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 55
     env:
+      ARCHIVE: ${{ matrix.os == 'windows-2022' && 'JarvisLine-windows-x86_64.zip' || matrix.os == 'ubuntu-24.04-arm' && 'JarvisLine-linux-aarch64.tar.gz' || 'JarvisLine-linux-x86_64.tar.gz' }}
       CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ matrix.os == 'windows-2022' && '2' || '3' }}
       CARGO_PROFILE_RELEASE_DEBUG: '0'
     steps:
@@ -50,13 +48,13 @@ jobs:
           $env:JARVIS_DESKTOP_TEST_CLI = Join-Path $root 'JarvisLine-windows-x86_64/bin/jarvis-line.exe'
           cargo test --locked --release --manifest-path apps/desktop/Cargo.toml --target-dir native/target --bin JarvisLine -- --include-ignored
       - if: ${{ !inputs.verify_models }}
-        run: cargo run --locked --manifest-path tools/verify/Cargo.toml -- portable-cli dist/${{ matrix.archive }}
+        run: cargo run --locked --manifest-path tools/verify/Cargo.toml -- portable-cli dist/${{ env.ARCHIVE }}
       - if: inputs.verify_models
-        run: cargo run --locked --manifest-path tools/verify/Cargo.toml -- portable-cli dist/${{ matrix.archive }} --verify-models
+        run: cargo run --locked --manifest-path tools/verify/Cargo.toml -- portable-cli dist/${{ env.ARCHIVE }} --verify-models
       - name: Build and verify the Windows installer from the tested portable ZIP
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./.github/release/windows-installer.ps1 -PortableZip dist/${{ matrix.archive }} -OutputDirectory dist
+        run: ./.github/release/windows-installer.ps1 -PortableZip dist/${{ env.ARCHIVE }} -OutputDirectory dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.upload_archives && runner.os == 'Windows'
         with:
@@ -67,7 +65,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.upload_archives
         with:
-          name: ${{ matrix.archive }}
-          path: dist/${{ matrix.archive }}
+          name: ${{ env.ARCHIVE }}
+          path: dist/${{ env.ARCHIVE }}
           if-no-files-found: error
           retention-days: 7

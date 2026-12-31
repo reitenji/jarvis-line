@@ -13,6 +13,9 @@ const STATE: &str = ".jarvis_line_state.json";
 const QUEUE: &str = "jarvis_line_audio_queue.json";
 const TRACE: &str = "jarvis_line_trace.jsonl";
 const NONCE: &str = "0123456789abcdef0123456789abcdef";
+fn trace_id(id: &str) -> String {
+    hex::encode(Sha256::digest(id.as_bytes()))[..20].to_string()
+}
 
 struct Runtime {
     home: tempfile::TempDir,
@@ -41,18 +44,23 @@ impl Runtime {
     fn spawn(&self, published_nonce: &str) -> Child {
         let lock = File::open(self.hooks.join(".jarvis_line.lock")).unwrap();
         lock.lock().unwrap();
-        let child = Command::new(env!("CARGO_BIN_EXE_jarvis-line"))
-            .arg("audio-worker")
-            .env_clear()
-            .env("HOME", self.home.path())
-            .env("PATH", "")
-            .env("JARVIS_LINE_INSTANCE", NONCE)
-            .spawn()
-            .unwrap();
+        let local = self.home.path().join("jarvis-line");
+        let child = Command::new(if local.exists() {
+            local
+        } else {
+            PathBuf::from(env!("CARGO_BIN_EXE_jarvis-line"))
+        })
+        .arg("audio-worker")
+        .env_clear()
+        .env("HOME", self.home.path())
+        .env("PATH", "")
+        .env("JARVIS_LINE_INSTANCE", NONCE)
+        .spawn()
+        .unwrap();
         self.write(STATE,json!({"untouched":17,"__audio_worker__":{"pid":child.id(),"instance":published_nonce,"mode":"audio"}}));
         child
     }
-    fn finish(&self) {
+    fn drain(&self) {
         let mut child = self.spawn(NONCE);
         let end = Instant::now() + Duration::from_secs(30);
         loop {
@@ -67,6 +75,9 @@ impl Runtime {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+    fn finish(&self) {
+        self.drain();
         assert_eq!(self.read(STATE), json!({"untouched":17}));
     }
 }
@@ -79,6 +90,167 @@ fn now() -> u64 {
 }
 fn job(session: &str, id: &str, phase: &str, text: &str, ts: u64) -> Value {
     json!({"session_key":session,"message_id":id,"phase":phase,"jarvis_line":text,"enqueued_ts_ms":ts})
+}
+
+#[test]
+fn file_mode_player_gates_delivery_and_repeat_history() {
+    let fake = |exit: &str| {
+        json!([
+            "/bin/sh",
+            "-c",
+            r#"/usr/bin/cmp -s "$WAV" "$2" || exit 2; printf player >> "$SINK"; exit "$1""#,
+            "fixture",
+            exit,
+            "{output}"
+        ])
+    };
+    for (player, expected) in [
+        (None, "missing_player"),
+        (Some(json!([])), "missing_player"),
+        (Some(json!("  ")), "missing_player"),
+        (Some(json!([" ", "{output}"])), "missing_player"),
+        (Some(fake("0")), "completed"),
+        (Some(fake("1")), "command_failed"),
+    ] {
+        let rt = Runtime::new();
+        let file = "jarvis_line_config.json";
+        let mut cfg = rt.read(file);
+        cfg["command_mode"] = json!("file");
+        cfg["repeat_window_seconds"] = json!(30);
+        cfg["integration_codex_enabled"] = json!(true);
+        cfg["audio_worker_max_rss_mb"] = json!(0);
+        cfg["command_retries"] = json!(1);
+        cfg["fallback_tts"] = json!("invalid-fixture-provider");
+        let wav = rt.home.path().join("fixture.wav");
+        let mut writer = hound::WavWriter::create(
+            &wav,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 8000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )
+        .unwrap();
+        writer.write_sample(0i16).unwrap();
+        writer.finalize().unwrap();
+        cfg["command_env"] = json!({"SINK":rt.sink, "WAV":wav});
+        cfg["command"] = json!([
+            "/bin/sh",
+            "-c",
+            r#"printf '%s\n' "$1" >> "$SINK"; /bin/cat "$WAV" > "$2""#,
+            "fixture",
+            "{text}",
+            "{output}"
+        ]);
+        let success = expected == "completed";
+        if let Some(p) = player {
+            cfg["player"] = p;
+        }
+        rt.write(file, cfg);
+        let mut first = job("codex:fixture", "one", "final", "sample", now());
+        first["assistant_update"] = json!(true);
+        let mut jobs = vec![first.clone()];
+        if success {
+            first["message_id"] = json!("two");
+            jobs.push(first);
+        }
+        rt.write(QUEUE, json!({"jobs":jobs}));
+        rt.drain();
+        let state = rt.read(STATE);
+        let receipt = &state["__speech_hooks__"]["codex"];
+        let log = fs::read_to_string(rt.hooks.join(TRACE)).unwrap();
+        assert_eq!(
+            receipt["outcome"],
+            if success { "completed" } else { "failed" },
+            "{log}"
+        );
+        assert_eq!(receipt["played_ms"].is_number(), success);
+        assert_eq!(state["__spoken__"].is_object(), success);
+        assert_eq!(log.matches("\"completed\"").count(), usize::from(success));
+        if expected != "missing_player" {
+            assert_eq!(fs::read_to_string(&rt.sink).unwrap(), "sample\nplayer");
+            assert!(log.contains(if success {
+                "\"repeat\""
+            } else {
+                "\"command_failed\""
+            }));
+        } else {
+            assert!(!rt.sink.exists());
+            assert!(!log.contains("\"speaking\"") && log.contains("\"missing_player\""));
+        }
+    }
+}
+
+#[test]
+fn file_mode_output_must_exist_and_be_nonempty_and_regular_before_player() {
+    for (render, reason) in [
+        (r#": > "$1""#, "invalid_command_output"),
+        (r#"/bin/mv "$1" "$1.missing""#, "invalid_command_output"),
+        (
+            r#"/bin/mv "$1" "$1.saved" && /bin/mkdir "$1""#,
+            "invalid_command_output",
+        ),
+        (
+            r#"/bin/mv "$1" "$1.saved" && /bin/ln -s "$2" "$1""#,
+            "invalid_command_output",
+        ),
+        (
+            r#"printf fixture > "$1" && /bin/mv "$2.muted" "$2""#,
+            "speech_disabled",
+        ),
+    ] {
+        let rt = Runtime::new();
+        let file = "jarvis_line_config.json";
+        let mut cfg = rt.read(file);
+        cfg["command_mode"] = json!("file");
+        cfg["command"] = json!([
+            "/bin/sh",
+            "-c",
+            render,
+            "fixture",
+            "{output}",
+            rt.hooks.join(file)
+        ]);
+        cfg["player"] = json!([
+            "/bin/sh",
+            "-c",
+            r#"printf player >> "$1""#,
+            "fixture",
+            rt.sink
+        ]);
+        cfg["fallback_tts"] = json!("invalid-fixture-provider");
+        cfg["repeat_window_seconds"] = json!(30);
+        cfg["audio_worker_max_rss_mb"] = json!(0);
+        cfg["integration_codex_enabled"] = json!(true);
+        cfg["temp_dir"] = json!(rt.home.path());
+        cfg["delete_after_play"] = json!(false);
+        let mut muted = cfg.clone();
+        muted["speech_enabled"] = json!(false);
+        rt.write(&format!("{file}.muted"), muted);
+        rt.write(file, cfg);
+        let mut first = job("codex:fixture", "one", "final", "sample", now());
+        first["assistant_update"] = json!(true);
+        rt.write(QUEUE, json!({"jobs":[first]}));
+        rt.drain();
+        let state = rt.read(STATE);
+        let receipt = &state["__speech_hooks__"]["codex"];
+        let log = fs::read_to_string(rt.hooks.join(TRACE)).unwrap();
+        assert!(!rt.sink.exists(), "{render}: {log}");
+        assert!(
+            log.contains(reason) && !log.contains("\"completed\""),
+            "{log}"
+        );
+        assert!(receipt["played_ms"].is_null() && state["__spoken__"].is_null());
+        assert_eq!(
+            receipt["outcome"],
+            if reason == "speech_disabled" {
+                "muted"
+            } else {
+                "failed"
+            }
+        );
+    }
 }
 
 fn exercise(rounds: usize, sessions: usize) {
@@ -153,7 +325,7 @@ fn exercise(rounds: usize, sessions: usize) {
         assert_eq!(
             current
                 .iter()
-                .filter(|e| e["event"] == "cancelled" && e["message_id"] == "cancel")
+                .filter(|e| e["event"] == "cancelled" && e["message_id"] == trace_id("cancel"))
                 .count(),
             1
         );
@@ -283,4 +455,237 @@ fn replacement_worker_drains_only_unclaimed_jobs_after_interruption() {
     assert!(!rt.sink.exists());
     rt.finish();
     assert_eq!(fs::read_to_string(rt.sink).unwrap(), "second only\n");
+}
+
+#[test]
+fn speaker_switches_only_after_playback_not_after_a_cancelled_claim() {
+    let rt = Runtime::new();
+    let config = "jarvis_line_config.json";
+    let mut cfg = rt.read(config);
+    cfg["audio_worker_idle_exit_seconds"] = 1.into();
+    cfg["integration_codex_announce_speaker"] = "on_change".into();
+    cfg["integration_codex_subagents"] = true.into();
+    rt.write(config, cfg);
+    let a = "codex:secret-session-a";
+    let b = "codex:secret-session-b";
+    let mut child = rt.spawn(NONCE);
+    for (n, (session, line)) in [
+        (a, "One."),
+        (a, "Two."),
+        (b, "Cancel."),
+        (a, "Three."),
+        (b, "Reviewed."),
+        (a, "Done."),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ts = now();
+        let id = format!("step-{n}");
+        let mut item = job(
+            session,
+            &id,
+            if n == 2 { "attention" } else { "final" },
+            line,
+            ts,
+        );
+        if session == b {
+            item["subagent"] = true.into();
+            item["speaker_role"] = "reviewer".into();
+        }
+        let mut q = json!({});
+        if n == 2 {
+            item["attention_type"] = "input_required".into();
+            item["correlation_token"] = "token".into();
+            let key = hex::encode(Sha256::digest(format!("{b}\0input_required\0token")));
+            q["attention_cancellations"][&key[..24]] = ts.into();
+        }
+        q["jobs"] = json!([item]);
+        {
+            let lock = File::open(rt.hooks.join(".jarvis_line.lock")).unwrap();
+            lock.lock().unwrap();
+            rt.write(QUEUE, q);
+        }
+        let timeout = Instant::now() + Duration::from_secs(6);
+        loop {
+            let log = fs::read_to_string(rt.hooks.join(TRACE)).unwrap_or_default();
+            if log
+                .lines()
+                .filter_map(|r| serde_json::from_str::<Value>(r).ok())
+                .any(|event| {
+                    event["message_id"] == trace_id(&id)
+                        && event["event"] == if n == 2 { "cancelled" } else { "completed" }
+                })
+            {
+                break;
+            }
+            assert!(Instant::now() < timeout, "{id}: {log}");
+            std::thread::sleep(Duration::from_millis(12));
+        }
+    }
+    assert!(child.wait().unwrap().success());
+    assert_eq!(
+        fs::read_to_string(&rt.sink).unwrap(),
+        "Codex 1. One.\nTwo.\nThree.\nCodex, reviewer 2. Reviewed.\nCodex 1. Done.\n"
+    );
+    assert!(!rt.read(STATE).to_string().contains("secret-session"));
+    assert!(!fs::read_to_string(rt.hooks.join(TRACE))
+        .unwrap()
+        .contains("secret-session"));
+}
+
+// Use a private copy of the executable so the bundled player can only be our silent sink.
+#[cfg(target_os = "macos")]
+#[test]
+fn notification_routes_reach_the_worker_and_never_speak_chime_only_text() {
+    use std::os::unix::fs::PermissionsExt;
+    for (mode, voice, tone) in [
+        ("voice", true, None),
+        ("chime:glass", false, Some("glass")),
+        ("both:tap", true, Some("tap")),
+        ("off", false, None),
+    ] {
+        let rt = Runtime::new();
+        let exe = rt.home.path().join("jarvis-line");
+        fs::copy(env!("CARGO_BIN_EXE_jarvis-line"), &exe).unwrap();
+        let player = rt.home.path().join("jarvis-play");
+        fs::write(&player, "#!/bin/sh\n/bin/cat >> \"$HOME/tones\"\n").unwrap();
+        fs::set_permissions(&player, fs::Permissions::from_mode(0o700)).unwrap();
+        let file = "jarvis_line_config.json";
+        let mut cfg = rt.read(file);
+        if mode == "off" {
+            cfg["attention_enabled"] = false.into()
+        } else {
+            cfg["integration_codex_notifications"] = json!({"questions":mode});
+        }
+        rt.write(file, cfg);
+        let mut question = job(
+            "codex:notify",
+            "one",
+            "attention",
+            "Synthetic question?",
+            now(),
+        );
+        question["attention_type"] = "input_required".into();
+        rt.write(QUEUE, json!({"jobs":[question]}));
+        rt.drain();
+        let bytes = fs::read(rt.home.path().join("tones")).unwrap_or_default();
+        assert_eq!(bytes.len(), tone.map_or(0, |_| 17324), "{mode}");
+        if let Some(tone) = tone {
+            assert!(
+                bytes == jarvis_line_native::chime::render(tone, 1.),
+                "{mode}"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(&rt.sink).unwrap_or_default(),
+            if voice { "Synthetic question?\n" } else { "" },
+            "{mode}"
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn preview_chime_uses_only_the_reviewed_output_without_changing_settings_or_speaking() {
+    use std::{io::Write, os::unix::fs::PermissionsExt, process::Stdio};
+    let rt = Runtime::new();
+    let home = rt.home.path();
+    let exe = home.join("jarvis-line");
+    fs::copy(env!("CARGO_BIN_EXE_jarvis-line"), &exe).unwrap();
+    let player = home.join("jarvis-play");
+    fs::write(&player, "#!/bin/sh\n/bin/cat > \"$HOME/tones\"\n").unwrap();
+    fs::set_permissions(&player, fs::Permissions::from_mode(0o700)).unwrap();
+    let file = "jarvis_line_config.json";
+    let mut cfg = rt.read(file);
+    cfg["final_chime_volume"] = json!(0.5);
+    rt.write(file, cfg.clone());
+    let play = |tone: &str, device: &str, ok: bool| {
+        let before = fs::read(rt.hooks.join(file)).unwrap();
+        let mut child = Command::new(&exe)
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", "")
+            .args(["voice", "library", "--stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let request = json!({"op":"preview_chime","tone":tone,"reviewed_output":device});
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(request.to_string().as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(
+            out.status.success(),
+            ok,
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let wav = home.join("tones");
+        assert_eq!(wav.exists(), ok);
+        if ok {
+            assert!(fs::read(&wav).unwrap() == jarvis_line_native::chime::render(tone, 0.5));
+            fs::remove_file(wav).unwrap();
+        }
+        assert!(!rt.sink.exists() && !rt.hooks.join(QUEUE).exists());
+        assert_eq!(before, fs::read(rt.hooks.join(file)).unwrap());
+    };
+    for tone in jarvis_line_native::speech_profiles::TONES {
+        play(tone, "", true);
+    }
+    play("unknown", "", false);
+    play("tap", "old", false);
+    cfg["speech_enabled"] = false.into();
+    rt.write(file, cfg.clone());
+    play("tap", "", false);
+    cfg["speech_enabled"] = true.into();
+    cfg["final_chime_volume"] = json!(0.0);
+    rt.write(file, cfg);
+    play("tap", "", false);
+}
+
+#[test]
+fn delivered_summary_budget_excludes_speaker_project_and_prompt() {
+    let rt = Runtime::new();
+    let file = "jarvis_line_config.json";
+    let mut cfg = rt.read(file);
+    cfg["integration_codex_max_spoken_chars"] = 120.into();
+    cfg["integration_codex_announce_speaker"] = "every_update".into();
+    cfg["integration_codex_announce_project"] = "every_update".into();
+    rt.write(file, cfg);
+    let question = format!(
+        "Yanıtınız gerekiyor: {}Devam edelim mi?",
+        "Önce değişiklikleri inceleyin. ".repeat(8)
+    );
+    for (i, (phase, text, expected)) in [
+        ("final", "ğ".repeat(120), "ğ".repeat(120)),
+        (
+            "commentary",
+            "ş".repeat(121),
+            format!("{}…", "ş".repeat(119)),
+        ),
+        ("attention", question.clone(), question),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut j = job("codex:session", &format!("case-{i}"), phase, &text, now());
+        j["speaker_project"] = "Delta".into();
+        if phase == "attention" {
+            j["attention_type"] = "input_required".into();
+        }
+        rt.write(QUEUE, json!({"jobs":[j]}));
+        rt.drain();
+        let played = fs::read_to_string(&rt.sink).unwrap();
+        assert_eq!(
+            played.lines().last().unwrap(),
+            format!("Codex 1, Delta. {expected}")
+        );
+        assert_eq!(played.lines().count(), i + 1);
+    }
 }

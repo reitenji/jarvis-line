@@ -3,15 +3,13 @@ use crate::{
     runtime::{self, Action, backup},
     shell,
 };
-use gpui::{Context, Div, PathPromptOptions, prelude::*};
+use gpui::{Context, Div, PathPromptOptions, div, prelude::*, px, rgb};
 use serde_json::{Value, json};
-use std::path::Path;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Choice {
     Import,
     Folder,
-    Model(&'static str),
 }
 #[derive(Debug, Clone, Copy)]
 pub(super) enum ProjectEdit {
@@ -36,6 +34,7 @@ pub(super) fn shorten(s: &str, max: usize) -> String {
 impl Desktop {
     pub(super) fn focus_settings(&self, cx: &Context<Self>) -> Div {
         self.block("Focus",vec![
+            self.picker(cx,Form::Settings,"quiet_hours","Quiet hours"),
             self.picker(cx,Form::Settings,"game_mode","Game mode"),
             hint("Only allowed attention alerts can play in game mode. Full screen turns it on automatically.").py_2(),
             self.picker(cx,Form::Settings,"repeat_window_seconds","Skip repeated lines"),
@@ -43,14 +42,42 @@ impl Desktop {
         ])
     }
     pub(super) fn desktop_settings(&self, cx: &Context<Self>) -> Div {
-        self.block("Desktop",vec![
-            self.picker(cx,Form::Settings,"desktop_theme","Appearance"),
+        self.block("Backup",vec![
             setting("Portable settings","Review imported changes before applying.",row().child(self.button(cx,"backup-in","Import",Intent::Import)).child(self.button(cx,"backup-out","Export",Intent::Export))),
-            hint("Includes speech, appearance and maintenance. Devices, paths, engines, hooks and commands stay on this computer.").py_2(),
+            hint("Includes speech defaults, appearance and maintenance. Assistant profiles, models, devices, paths, hooks and commands stay here.").py_2(),
         ])
     }
-    pub(super) fn output_settings(&self, cx: &Context<Self>) -> Div {
-        let mut options = vec![json!({"id":"","name":"System default"})];
+    pub(super) fn output_name(&self, selected: &Value) -> Option<&str> {
+        if selected.as_str()?.is_empty() {
+            self.devices
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["is_default"] == true))
+                .and_then(|row| row["name"].as_str())
+                .or(Some("System default"))
+        } else {
+            self.devices
+                .as_array()?
+                .iter()
+                .find(|v| v["id"] == *selected)
+                .and_then(|v| v["name"].as_str())
+        }
+    }
+
+    pub(super) fn output_label(&self, selected: &Value) -> &str {
+        self.output_name(selected)
+            .unwrap_or(if self.devices.is_array() {
+                "Device unavailable"
+            } else {
+                "Not checked"
+            })
+    }
+
+    pub(super) fn output_options(&self) -> Vec<Value> {
+        let label = match self.output_name(&json!("")) {
+            Some(name) if name != "System default" => format!("System default · {name}"),
+            _ => "System default".to_string(),
+        };
+        let mut options = vec![json!({"id":"","name":label})];
         options.extend(
             self.devices
                 .as_array()
@@ -59,46 +86,41 @@ impl Desktop {
                 .filter(|v| v["id"].as_str().is_some_and(|s| !s.is_empty()))
                 .cloned(),
         );
+        options
+    }
+
+    pub(super) fn output_setting(&self, cx: &Context<Self>) -> Div {
+        let options = self.output_options();
         let selected = &self.prefs.values["output_device"];
-        let name = if selected.as_str().unwrap_or("").is_empty() {
-            "System default"
-        } else {
-            options
-                .iter()
-                .find(|v| v["id"] == *selected)
-                .and_then(|v| v["name"].as_str())
-                .unwrap_or("Device unavailable")
-        };
-        let mut rows=vec![
-            setting("Output device","",self.button(cx,"output_device",shorten(name,30),Intent::ShowOptions(Form::Settings,"output_device","Output device",options)).track_focus(&self.keyboard.picker_handle(Form::Settings,"output_device",cx))),
-            hint("A local .onnx voice overrides the engine for that assistant. Keep its .onnx.json file alongside it.").py_2()
-        ];
-        let engine = value_label("tts", &self.prefs.values["tts"]);
-        for (key, title) in [
-            ("codex_piper_model", "Codex"),
-            ("claude_piper_model", "Claude Code"),
-        ] {
-            let path = self.prefs.values[key].as_str().unwrap_or_default();
-            let model = Path::new(path)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(&engine);
-            rows.push(setting(
-                title,
-                shorten(model, 32),
-                row()
-                    .child(self.button(cx, key, "Choose…", Intent::Browse(Choice::Model(key))))
-                    .when(!path.is_empty(), |r| {
-                        r.child(self.button(
-                            cx,
-                            format!("clear-{key}"),
-                            "Reset",
-                            Intent::Select(Form::Settings, key, json!("")),
-                        ))
-                    }),
-            ));
-        }
-        self.block("Output and assistant voices", rows)
+        let name = self.output_label(selected);
+        setting(
+            "Output device",
+            if selected == "" && name != "System default" {
+                "Follows system default"
+            } else if self.output_name(selected).is_some() {
+                ""
+            } else if !self.devices.is_array() {
+                "Refresh to check the selected output."
+            } else {
+                "Reconnect the device or select another output."
+            },
+            self.button(
+                cx,
+                "output_device",
+                name,
+                Intent::ShowOptions(Form::Settings, "output_device", "Output device", options),
+            )
+            .max_w(gpui::px(240.))
+            .gap_2()
+            .child(div().text_color(rgb(self.palette.muted)).child("▾"))
+            .overflow_hidden()
+            .aria_label(gpui::SharedString::from(format!("Output device, {name}")))
+            .track_focus(&self.keyboard.picker_handle(
+                Form::Settings,
+                "output_device",
+                cx,
+            )),
+        )
     }
     pub(super) fn projects(&self, cx: &Context<Self>) -> Div {
         let mut rows = vec![setting(
@@ -118,14 +140,14 @@ impl Desktop {
             .enumerate()
         {
             let mode = if rule["mode"] == "inherit" {
-                "Default mode".to_owned()
+                "Assistant rules".to_owned()
             } else {
                 value_label("speak_mode", &rule["mode"])
             };
             let volume = rule["volume_percent"]
                 .as_u64()
                 .map(|v| format!("{v}%"))
-                .unwrap_or("Default volume".into());
+                .unwrap_or("Assistant volume".into());
             let button = |key: &str, label: String, op| {
                 self.button(cx, format!("rule-{key}-{i}"), label, Intent::Project(i, op))
             };
@@ -183,7 +205,6 @@ impl Desktop {
                     false,
                 );
             }
-            Choice::Model(key) => draft[key] = value,
             Choice::Folder => {
                 let mut rules = draft["project_rules"]
                     .as_array()
@@ -209,7 +230,6 @@ impl Desktop {
                 match kind {
                     Choice::Folder => "Choose folder",
                     Choice::Import => "Import settings",
-                    Choice::Model(_) => "Choose Piper model",
                 }
                 .into(),
             ),
@@ -221,13 +241,6 @@ impl Desktop {
                     cx.background_spawn(async move {
                         match kind {
                             Choice::Import => backup::import(&path),
-                            Choice::Model(_)
-                                if path.extension().is_none_or(|e| e != "onnx")
-                                    || !path.is_file()
-                                    || !path.with_extension("onnx.json").is_file() =>
-                            {
-                                Err("Select an .onnx voice with a matching .onnx.json file.".into())
-                            }
                             Choice::Folder if !path.is_dir() => {
                                 Err("Choose an existing folder.".into())
                             }
@@ -299,7 +312,8 @@ impl Desktop {
                         if view.quick {
                             shell::refresh_tray(cx);
                         } else {
-                            shell::sync_panel(&view.info, cx);
+                            // Only a new inspection can renew the tray's listener timestamp.
+                            view.dispatch(Action::Inspect, cx);
                         }
                     }
                     Err(e) => view.message(e, true),
@@ -311,24 +325,61 @@ impl Desktop {
     }
 }
 
-pub(super) fn decision(item: &Value) -> Div {
-    let origin = match item["source"].as_str() {
-        Some("codex") => "Codex",
-        Some("claude") => "Claude Code",
-        Some("manual") => "Preview",
-        _ => "Jarvis Line",
+// Diagnostics publish only 12-character, hashed session identifiers. Older
+// records can be missing a hash: never show a raw session name or path.
+fn activity_session(item: &Value) -> String {
+    match item["source"].as_str() {
+        Some("manual") => return "No chat".into(),
+        Some("codex" | "claude" | "antigravity") => {}
+        _ => return "Chat unknown".into(),
+    }
+    item["session_id"]
+        .as_str()
+        .filter(|id| {
+            id.len() == 12
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+        .map(|id| format!("Chat {id}"))
+        .unwrap_or_else(|| "Chat unknown".into())
+}
+fn activity_time(item: &Value, now: u64) -> String {
+    let Some(time) = item["updated_ts_ms"]
+        .as_u64()
+        .filter(|t| *t > 0 && *t <= now)
+    else {
+        return "Time unknown".into();
     };
-    let phase = match item["phase"].as_str() {
-        Some("final") => "Final answer",
-        Some("commentary") => "Progress",
-        Some("attention") => "Attention",
-        _ => "Speech",
-    };
-    let reason = match item["reason"].as_str() {
+    match (now - time) / 1000 {
+        n @ 0..60 => format!("{n}s ago"),
+        n @ 60..3600 => format!("{}m ago", n / 60),
+        n @ 3600..86_400 => format!("{}h ago", n / 3600),
+        n => format!("{}d ago", n / 86_400),
+    }
+}
+fn activity_outcome(item: &Value) -> &'static str {
+    match item["state"].as_str() {
+        Some("completed") => "Playback finished",
+        Some("speaking") => "Playback started",
+        Some("queued") => "Queued",
+        Some("received") => "Received",
+        Some("skipped") => "Skipped",
+        Some("failed") => "Failed",
+        Some("expired") => "Expired",
+        Some("cancelled") => "Cancelled",
+        _ => "Unknown",
+    }
+}
+
+fn activity_reason(item: &Value) -> String {
+    match item["reason"].as_str() {
         Some("allowed") => "Allowed by settings".to_owned(),
         Some("repeat") => "Repeated line".into(),
         Some("speak_mode") => "Excluded by speech mode".into(),
-        Some("debounced") => "Replaced by a newer update".into(),
+        Some("debounced") => "Duplicate update".into(),
+        Some("queue_full") => "Queue full · higher priority updates kept".into(),
+        Some("volume") => "Volume is zero".into(),
         Some("audio_device_unavailable") => "Selected device disconnected".into(),
         Some("invalid_output_device") => "Choose a different output device".into(),
         Some("external_player_output_unsupported") => {
@@ -336,21 +387,55 @@ pub(super) fn decision(item: &Value) -> Div {
         }
         Some("assistant_disabled") => "Assistant switched off".into(),
         Some("subagent_disabled") => "Subagent updates switched off".into(),
+        Some("model_unavailable") => "Voice files unavailable".into(),
+        Some("local_time_unavailable") => "Could not check local time".into(),
+        Some("auto_review" | "guardian_subagent") => "Automatic review excluded".into(),
         Some("attention_disabled") => "Attention alerts switched off".into(),
         Some("project_muted") => "Project volume is zero".into(),
+        Some("project_rules_changed") => "Could not verify project rules".into(),
         Some("game_mode") => "Game mode allows attention alerts only".into(),
         Some("snoozed") => "Speech temporarily paused".into(),
         Some("retired" | "runtime_stopped") => "Listening stopped".into(),
         Some("stopped") => "Stopped by user".into(),
         Some("quiet_hours" | "quiet_day") => "Quiet schedule".into(),
-        Some(other) => other.replace('_', " "),
-        _ => "No reason recorded".into(),
+        Some("expired") => "Update expired".into(),
+        Some("cancelled") => "Playback cancelled".into(),
+        Some("empty_line") => "No spoken summary".into(),
+        Some("speech_disabled") => "Speech is off".into(),
+        _ => "Reason unknown".into(),
+    }
+}
+
+pub(super) fn decision(item: &Value, p: super::theme::Palette, compact: bool) -> Div {
+    let origin = match item["source"].as_str() {
+        Some("codex") => "Codex",
+        Some("claude") => "Claude Code",
+        Some("manual") => "Manual",
+        Some("antigravity") => "Antigravity",
+        _ => "Source unknown",
     };
-    let mut details = vec![reason];
-    if let Some(rule) = item["rule"].as_str() {
+    let phase = match item["phase"].as_str() {
+        Some("final") => "Final answer",
+        Some("commentary") => "Progress",
+        Some("attention") => "Attention",
+        _ => "Speech",
+    };
+    let regular = item["state"] == "completed" && item["reason"] == "allowed";
+    let mut details = Vec::new();
+    if !regular {
+        details.push(activity_reason(item));
+    }
+    if let Some(rule @ ("global" | "assistant" | "project")) = item["rule"].as_str() {
         details.push(format!("{rule} rule"))
     }
-    if item["setting"].is_string() {
+    if !regular
+        && matches!(
+            item["setting"].as_str(),
+            Some(
+                "off" | "final_only" | "commentary_only" | "commentary_and_final" | "requests_only"
+            )
+        )
+    {
         details.push(value_label("speak_mode", &item["setting"]))
     }
     if item["subagent"] == true {
@@ -359,24 +444,123 @@ pub(super) fn decision(item: &Value) -> Div {
     if item["assistant_voice"] == true {
         details.push("Custom voice".into())
     }
-    if item["backend"].is_string() {
+    if matches!(
+        item["backend"].as_str(),
+        Some("system" | "macos" | "kokoro" | "piper" | "command")
+    ) {
         details.push(value_label("tts", &item["backend"]));
     }
-    setting(
-        format!("{origin} · {phase}"),
-        details.join(" · "),
-        hint(
-            item["state"]
-                .as_str()
-                .unwrap_or("Unknown")
-                .replace('_', " "),
-        ),
-    )
+    let (ink, bg) = match item["state"].as_str() {
+        Some("completed") => (p.green, p.success),
+        Some("failed" | "expired") => (p.red, p.sidebar),
+        Some("queued" | "speaking") => (p.accent, p.selected),
+        _ => (p.muted, p.surface),
+    };
+    let status = hint(activity_outcome(item))
+        .opacity(1.)
+        .flex_shrink_0()
+        .text_color(rgb(ink))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .bg(rgb(bg))
+        .px_2()
+        .py(px(2.))
+        .rounded(px(6.));
+    let stamp = activity_time(item, runtime::millis());
+    let mut session = activity_session(item);
+    if regular && !details.is_empty() {
+        session.push_str(" · ");
+        session.push_str(&details.join(" · "));
+        details.clear();
+    }
+    let chat = hint(session)
+        .text_color(rgb(p.muted))
+        .opacity(1.)
+        .font_family(if cfg!(windows) { "Consolas" } else { "Menlo" });
+    let time = hint(stamp).text_color(rgb(p.muted)).opacity(1.);
+    row()
+        .items_stretch()
+        .gap(px(if compact { 8. } else { 14. }))
+        .child(
+            col()
+                .flex_shrink_0()
+                .w(px(if compact { 55. } else { 76. }))
+                .pt_3()
+                .child(time),
+        )
+        .child(
+            col()
+                .items_center()
+                .gap_1()
+                .pt(px(18.))
+                .child(div().size(px(9.)).rounded_full().bg(rgb(ink)))
+                .child(div().w(px(1.)).flex_1().bg(rgb(p.outline))),
+        )
+        .child(
+            col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(3.))
+                .py_3()
+                .child(
+                    row()
+                        .items_start()
+                        .child(
+                            col()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(3.))
+                                .child(heading(format!("{origin} · {phase}")))
+                                .child(chat),
+                        )
+                        .child(status),
+                )
+                .when(!details.is_empty(), |c| c.child(hint(details.join(" · ")))),
+        )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn activity_labels_distinguish_chats_without_exposing_raw_session_ids() {
+        let a = json!({"source":"codex","session_id":"ab123456cdef","updated_ts_ms":1000,"state":"completed"});
+        let b = json!({"source":"codex","session_id":"bb123456cdef","updated_ts_ms":2000,"state":"skipped"});
+        assert_ne!(activity_session(&a), activity_session(&b));
+        assert_eq!(
+            activity_session(&json!({"source":"codex","session_id":"/private/session.jsonl"})),
+            "Chat unknown"
+        );
+        assert_eq!(activity_session(&json!({"source":"manual"})), "No chat");
+        assert_eq!(activity_time(&a, 3000), "2s ago");
+        assert_eq!(activity_time(&b, 1000), "Time unknown");
+        assert_eq!(activity_outcome(&a), "Playback finished");
+        assert_eq!(
+            activity_outcome(&json!({"state":"speaking"})),
+            "Playback started"
+        );
+        assert_eq!(
+            activity_session(&json!({"source":"other","session_id":"ab123456cdef"})),
+            "Chat unknown"
+        );
+        assert_eq!(activity_outcome(&b), "Skipped");
+    }
+    #[test]
+    fn activity_distinguishes_unverified_project_rules_from_a_muted_project() {
+        let mut item = json!({
+            "source": "codex", "state": "skipped", "reason": "project_rules_changed",
+            "session_id": "/private/fixture/chat.jsonl"
+        });
+        // Missing project context and a rule change share the same reason.
+        for cwd in [Value::Null, json!("/private/fixture")] {
+            item["cwd"] = cwd;
+            assert_eq!(activity_outcome(&item), "Skipped");
+            assert_eq!(activity_session(&item), "Chat unknown");
+            assert_eq!(activity_reason(&item), "Could not verify project rules");
+        }
+        item["reason"] = "project_muted".into();
+        assert_eq!(activity_reason(&item), "Project volume is zero");
+    }
+
     #[test]
     fn project_edits_are_staged_and_can_be_cleared() {
         let mut view = Desktop::default();

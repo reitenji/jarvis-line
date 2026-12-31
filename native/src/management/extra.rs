@@ -9,22 +9,28 @@ fn profiles(h: &Path, op: &str, name: Option<&str>) -> R<i32> {
     const FILE: &str = "profiles.json";
     const OLD: &str = "jarvis_line_profiles.json";
     let root = Dir::home(h)?;
-    let write = matches!(op, "save" | "delete" | "migrate");
+    let write = matches!(op, "save" | "delete");
+    if write {
+        storage::preflight(h)?;
+    }
     let current = if op == "save" {
-        Some(super::load_config()?)
+        Some(crate::library::profile_settings(
+            super::load_config()?,
+            &Value::Null,
+        ))
     } else {
         None
     };
     let primary = storage::support_dir(h, write)?;
     let mut previous = None;
+    let mut old = None;
     if let Some((d, _)) = &primary {
         if write {
             Dir::lock(&d.0)?;
         }
-        previous = d.read(FILE)?.map(|(b, _)| b);
+        (previous, old) = storage::checked_snapshot(d, FILE)?;
     }
-    let mut from_legacy = false;
-    if previous.is_none() {
+    if previous.is_none() && crate::location::Dirs::at(h).switch()?.is_none() {
         if let Some((d, _)) = root.walk(&storage::HOOKS, false)? {
             if let Some(link) = d.link(OLD)? {
                 if link != storage::support(h).join(FILE) {
@@ -32,7 +38,12 @@ fn profiles(h: &Path, op: &str, name: Option<&str>) -> R<i32> {
                 }
             } else {
                 previous = d.read(OLD)?.map(|(b, _)| b);
-                from_legacy = previous.is_some();
+                if write && previous.is_some() {
+                    return Err(
+                        "Legacy profiles are read-only. Run storage migrate --preview first."
+                            .into(),
+                    );
+                }
             }
         }
     }
@@ -62,7 +73,8 @@ fn profiles(h: &Path, op: &str, name: Option<&str>) -> R<i32> {
                 .filter(|v| v.is_object())
                 .ok_or("Profile not found")?;
             let (old, _) = storage::read(h, false)?;
-            storage::save(h, selected, Some(&old), false)?;
+            let next = crate::library::profile_settings(selected.clone(), &old);
+            storage::save(h, &next, Some(&old), false)?;
             return Ok(0);
         }
         "delete" => {
@@ -71,23 +83,24 @@ fn profiles(h: &Path, op: &str, name: Option<&str>) -> R<i32> {
         "save" => {
             values.insert(k.into(), current.unwrap());
         }
-        "migrate" if !from_legacy => return Ok(0),
-        "migrate" => (),
         _ => return Err("invalid profile operation".into()),
     }
     let (d, created) = primary.ok_or("no profile directory")?;
+    let receipt = storage::file_id(&d, storage::MARKER)?;
     let mut marker = storage::marker(&d, created)?;
-    let old = storage::file_id(&d, FILE)?;
-    let owned = !from_legacy && (old.is_none() || old.as_deref() == marker["files"][FILE].as_str());
-    d.replace(FILE, &storage::bytes(&p))?;
+    let mut changes = super::transaction::Changes::default();
+    if marker["files"][FILE].is_string() && marker["files"][FILE].as_str() != old.as_deref() {
+        return Err("Recorded profiles changed during save.".into());
+    }
+    let owned = old.is_none() || marker["files"][FILE].is_string();
+    let next = changes.write(&d, FILE, old, &storage::bytes(&p))?;
     if owned {
-        marker["files"][FILE] = json!(storage::file_id(&d, FILE)?);
-    } else {
-        marker["files"].as_object_mut().unwrap().remove(FILE);
+        marker["files"][FILE] = next.into();
     }
-    if created || owned || d.read(".app-owned-settings.json")?.is_some() {
-        d.replace(".app-owned-settings.json", &storage::bytes(&marker))?;
+    if owned {
+        changes.write(&d, storage::MARKER, receipt, &storage::bytes(&marker))?;
     }
+    changes.commit()?;
     Ok(0)
 }
 
@@ -121,7 +134,10 @@ fn init(args: &[&str], bin: &Path, default_only: bool) -> R<i32> {
         .map(Into::into)
         .collect();
     crate::instructions::snippet(&args).ok_or("invalid target or language")?;
+    storage::preflight(&h)?;
     let (_, existing) = storage::read(&h, false)?;
+    let mut edits = json!({});
+    let mut changes = super::transaction::Changes::default();
     if existing.is_none() {
         let engine = if language.eq_ignore_ascii_case("English")
             && crate::voice_setup::ready("kokoro", &cfg).is_ok()
@@ -130,14 +146,23 @@ fn init(args: &[&str], bin: &Path, default_only: bool) -> R<i32> {
         } else {
             "system"
         };
-        super::patch_config(&json!({"tts":engine,"line_language":language}))?;
+        edits = json!({"tts":engine,"line_language":language});
     }
-    if codex {
-        super::hooks::connect(&h, bin, true)?;
+    let agents = [("codex", codex), ("claude", claude)];
+    for (name, install) in agents {
+        if install && !jarvis_line_native::integrations::enabled(&cfg, name) {
+            edits[format!("integration_{name}_enabled")] = true.into();
+        }
     }
-    if claude {
-        super::claude::edit(&h, bin, true)?;
+    if !edits.as_object().unwrap().is_empty() {
+        storage::stage(&mut changes, &h, &edits, None, false)?;
     }
+    for (name, install) in agents {
+        if install {
+            super::hooks::stage(&mut changes, &h, bin, name, true)?;
+        }
+    }
+    changes.commit()?;
     if !default_only && !skip {
         if apply {
             args.push("--apply-tts".into());
@@ -290,26 +315,9 @@ pub(super) fn run(args: &[&str], bin: &Path) -> Option<R<i32>> {
             super::patch_config(&json!({"line_prefixes":values}))?;
             Ok(0)
         })(),
-        ["migrate-config"] | ["migrate-config", "--remove-legacy"] => (|| {
-            let h = storage::home()?;
-            super::patch_config(&json!({}))?;
-            profiles(&h, "migrate", None)?;
-            if args.len() > 1 {
-                if let Some((d, _)) = Dir::home(&h)?.walk(&storage::HOOKS, false)? {
-                    let n = "kokoro_tts_config.json";
-                    if d.link(n)?.as_ref() == Some(&storage::support(&h).join("config.json")) {
-                        d.unlink(n, false).map_err(|e| e.to_string())?;
-                    } else if d.read(n)?.is_some() {
-                        return Err(
-                            "Legacy settings were preserved: verify the backup before removal."
-                                .into(),
-                        );
-                    }
-                }
-            }
-            println!("Migrated settings.");
-            Ok(0)
-        })(),
+        ["migrate-config"] | ["migrate-config", "--remove-legacy"] => {
+            Err("Use storage migrate --preview. Original files are kept.".into())
+        }
         _ => return None,
     })
 }

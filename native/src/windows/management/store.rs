@@ -19,14 +19,31 @@ impl Paths {
     pub fn hooks(&self) -> PathBuf {
         self.codex().join("hooks")
     }
+    pub fn dirs(&self) -> crate::location::Dirs {
+        crate::location::Dirs {
+            home: self.home.clone(),
+            layout: jarvis_line_native::paths::Layout::for_local_app_data(&self.local),
+        }
+    }
+    pub fn runtime(&self) -> R<PathBuf> {
+        let dirs = self.dirs();
+        Ok(dirs.path(dirs.active(crate::location::Area::Runtime)?))
+    }
+    pub fn logs(&self) -> R<PathBuf> {
+        let dirs = self.dirs();
+        Ok(dirs.path(dirs.active(crate::location::Area::Logs)?))
+    }
+    pub fn settings_dir(&self) -> PathBuf {
+        self.dirs().layout.config
+    }
     pub fn primary(&self) -> PathBuf {
-        self.hooks().join("jarvis_line_config.json")
+        self.dirs().layout.settings()
     }
     pub fn legacy(&self) -> PathBuf {
         self.hooks().join("kokoro_tts_config.json")
     }
     pub fn voices(&self) -> PathBuf {
-        self.local.join("Jarvis Line/Voices")
+        jarvis_line_native::paths::Layout::for_local_app_data(&self.local).voices()
     }
     pub fn data(&self) -> Value {
         fn expand(v: &mut Value, h: &Path) {
@@ -61,12 +78,28 @@ impl Paths {
         v
     }
     pub fn raw(&self) -> R<(Value, Option<PathBuf>)> {
-        for p in [self.primary(), self.legacy()] {
-            if let Some(b) = io::read(&p)? {
-                return Ok((io::obj(&b)?, Some(p)));
+        let switched = self.dirs().switch()?.is_some();
+        let primary = self.primary();
+        let mut found = None;
+        let bytes = super::uninstall_data::verified_settings(self)?;
+        if let Some(b) = bytes {
+            found = Some((
+                jarvis_line_native::paths::settings_object(&b)?,
+                Some(primary),
+            ));
+        }
+        if switched {
+            return found.ok_or(crate::location::INCOMPLETE.into());
+        }
+        for path in [self.hooks().join("jarvis_line_config.json"), self.legacy()] {
+            if let Some(b) = io::read(&path)? {
+                if found.is_some() {
+                    return Err("Conflicting settings. Review the original files.".into());
+                }
+                found = Some((jarvis_line_native::paths::settings_object(&b)?, Some(path)));
             }
         }
-        Ok((json!({}), None))
+        Ok(found.unwrap_or_else(|| (json!({}), None)))
     }
     pub fn effective(&self) -> R<Value> {
         let (raw, _) = self.raw()?;
@@ -87,16 +120,25 @@ impl Paths {
         }) {
             return Err("Invalid profile name".into());
         }
-        let dir = self.hooks();
+        let dir = self.settings_dir();
         let write = matches!(action, "save" | "delete");
-        let _dir = io::guard(&dir, write)?;
+        if write {
+            self.preflight()?;
+        }
+        let _dir = io::guard_below(&dir, write, Some(&dir))?;
         let _lock = if write {
             Some(io::lock(&dir.join(".jarvis-line-profiles.lock"))?)
         } else {
             None
         };
-        let file = dir.join("jarvis_line_profiles.json");
-        let original = io::read(&file)?;
+        let file = dir.join("profiles.json");
+        let mut original = io::read(&file)?;
+        if original.is_none() && self.dirs().switch()?.is_none() {
+            original = io::read(&self.hooks().join("jarvis_line_profiles.json"))?;
+            if write && original.is_some() {
+                return Err("Review the storage migration before editing legacy profiles.".into());
+            }
+        }
         let mut v = original
             .as_deref()
             .map(io::obj)
@@ -119,14 +161,19 @@ impl Paths {
                     .get(k)
                     .filter(|x| x.is_object())
                     .ok_or("Profile not found")?;
-                self.save(c, Some(&self.raw()?.0), false)?;
+                let old = self.raw()?.0;
+                let next = crate::library::profile_settings(c.clone(), &old);
+                self.save(&next, Some(&old), false)?;
                 return Ok(());
             }
             ("delete", Some(k)) => {
                 profiles.remove(k).ok_or("Profile not found")?;
             }
             ("save", Some(k)) => {
-                profiles.insert(k.into(), self.effective()?);
+                profiles.insert(
+                    k.into(),
+                    crate::library::profile_settings(self.effective()?, &Value::Null),
+                );
             }
             _ => return Err("Invalid profile operation".into()),
         }
@@ -171,15 +218,44 @@ impl Paths {
         Ok(())
     }
     pub fn save(&self, edits: &Value, expected: Option<&Value>, setup_backup: bool) -> R<bool> {
+        self.save_with(io::Changes::default(), edits, expected, setup_backup)
+    }
+
+    pub(crate) fn preflight(&self) -> R<()> {
+        let (old, path) = self.raw()?;
+        crate::update_settings::validate_repo_setting(&old)?;
+        if path.is_some_and(|v| v != self.primary()) {
+            return Err("Review the storage migration before editing legacy settings.".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn save_with(
+        &self,
+        mut changes: io::Changes,
+        edits: &Value,
+        expected: Option<&Value>,
+        setup_backup: bool,
+    ) -> R<bool> {
         if !edits.is_object() {
             return Err("Settings patch must be a JSON object".into());
         }
-        let hooks = self.hooks();
-        let _dir = io::guard(&hooks, true)?;
+        let hooks = self.settings_dir();
+        let _dir = io::guard_below(&hooks, true, Some(&hooks))?;
         let _lock = io::lock(&hooks.join(".jarvis-line-management.lock"))?;
         let p = self.primary();
         let src = io::read(&p)?;
         let (raw, path) = self.raw()?;
+        if path.as_ref().is_some_and(|v| v != &p)
+            || src
+                .as_deref()
+                .map(jarvis_line_native::paths::settings_object)
+                .transpose()?
+                .as_ref()
+                .is_some_and(|v| v != &raw)
+        {
+            return Err("Settings changed since review".into());
+        }
         if expected.is_some_and(|v| v != &raw) {
             return Err("Settings changed since review".into());
         }
@@ -195,40 +271,30 @@ impl Paths {
             .extend(edits.as_object().unwrap().clone());
         jarvis_line_native::integrations::stamp_activation(&raw, &mut out, super::runtime::now());
         crate::update_settings::validate_repo_setting(&out)?;
-        let tracked = super::uninstall_data::settings_owner(self, path.as_deref());
+        let tracked = super::uninstall_data::settings_owner(self, path.as_deref())?;
         let mut backed = false;
         if setup_backup {
             if let Some(b) = &src {
                 let bak = p.with_extension("json.setup.bak");
                 if io::read(&bak)?.is_none() {
-                    io::publish(&bak, None, b)?;
+                    changes.write(&bak, None, b)?;
                     backed = true
                 }
             }
         }
-        if path.as_ref() == Some(&self.legacy()) {
-            let legacy = self.legacy();
-            let b = io::read(&legacy)?.ok_or("Legacy settings disappeared")?;
-            let bak = legacy.with_extension("json.migrated.bak");
-            match io::read(&bak)? {
-                Some(old) if old != b => {
-                    return Err("Legacy migration backup differs; original kept".into())
-                }
-                None => io::publish(&bak, None, &b)?,
-                _ => (),
-            }
-        }
         let b = io::bytes(&out);
-        io::publish(&p, src.as_deref(), &b)?;
-        if let Ok(Some(owner)) = tracked {
-            // A missing receipt makes cleanup retain the file. Writing settings does not depend on cleanup metadata.
-            let _ = super::uninstall_data::record_settings(
-                self,
-                owner,
-                &b,
-                src.as_deref().filter(|_| backed),
-            );
-        }
+        changes.write(&p, src.as_deref(), &b)?;
+        changes.commit_with(|| {
+            if let Some(owner) = tracked {
+                super::uninstall_data::record_settings(
+                    self,
+                    owner,
+                    &b,
+                    src.as_deref().filter(|_| backed),
+                )?;
+            }
+            Ok(())
+        })?;
         Ok(backed)
     }
 }

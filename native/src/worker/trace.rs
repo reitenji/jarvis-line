@@ -1,5 +1,13 @@
 use super::*;
-use std::io::{Seek, SeekFrom};
+
+pub(super) fn skipped(cfg: &Value, job: &Value, reason: &str) -> (&'static str, Value) {
+    let name = match reason {
+        "stopped" | "cancelled" => "cancelled",
+        "expired" => "expired",
+        _ => "skipped",
+    };
+    (name, rules::details(cfg, job, reason))
+}
 
 pub(crate) fn event(hooks: &Path, name: &str, job: Option<&Value>, mut meta: Value) {
     let mut write = || -> io::Result<()> {
@@ -8,52 +16,31 @@ pub(crate) fn event(hooks: &Path, name: &str, job: Option<&Value>, mut meta: Val
             true,
             Duration::from_millis(250),
         )?;
-        let path = hooks.join("jarvis_line_trace.jsonl");
-        let open = || {
-            OpenOptions::new()
-                .read(true)
-                .append(true)
-                .create(true)
-                .mode(0o600)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(&path)
-        };
-        let mut file = open()?;
-        let st = file.metadata()?;
-        if !st.is_file() || st.nlink() != 1 || st.uid() != unsafe { libc::geteuid() } {
-            return Err(invalid("invalid trace file"));
-        }
-        if st.len() >= 256 * 1024 {
-            file.seek(SeekFrom::End(-131072))?;
-            let mut tail = Vec::new();
-            file.take(131072).read_to_end(&mut tail)?;
-            let start = tail
-                .iter()
-                .position(|b| *b == b'\n')
-                .map_or(tail.len(), |i| i + 1);
-            let tmp = hooks.join(format!(".jarvis_trace_{}.tmp", std::process::id()));
-            let mut new = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&tmp)?;
-            if let Err(e) = new
-                .write_all(&tail[start..])
-                .and_then(|()| fs::rename(&tmp, &path))
-            {
-                let _ = fs::remove_file(tmp);
-                return Err(e);
-            }
-            file = open()?;
-        }
+        let logs = crate::location::logs(hooks)?;
+        let path = logs.join("jarvis_line_trace.jsonl");
         meta["ts_ms"] = now_ms().into();
         meta["event"] = name.into();
         if let Some(j) = job {
             rules::trace_identity(&mut meta, j);
         }
-        let mut data = serde_json::to_vec(&meta)?;
-        data.push(b'\n');
-        file.write_all(&data)
+        crate::runtime_log::append(&path, &format!("{meta}\n"))
     };
     let _ = write();
+}
+
+#[test]
+fn stopped_final_matches_cancelled_receipt_and_keeps_reason() {
+    use serde_json::json;
+    let cfg = json!({"silence_before_ms": 150});
+    let job = json!({"session_key":"codex:main", "phase":"final", "assistant_update":true,
+        "enqueued_ts_ms":100});
+    let reason = jobs::policy_for_job(&cfg, &job, 151).unwrap_err();
+    let mut state = json!({});
+    assert!(rules::failed_delivery(&mut state, &job, reason, 151));
+    let (name, detail) = skipped(&cfg, &job, reason);
+    assert_eq!(name, "cancelled");
+    assert_eq!(state["__speech_hooks__"]["codex"]["outcome"], name);
+    assert_eq!(detail["reason"], "stopped");
+    assert_eq!(skipped(&cfg, &job, "repeat").0, "skipped");
+    assert_eq!(skipped(&cfg, &job, "expired").0, "expired");
 }

@@ -125,13 +125,40 @@ pub fn run(event: &OsStr, bin_dir: &Path) -> ExitCode {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         if event == "SessionStart" {
-            child.stdin(Stdio::null());
+            // Do not relay diagnostics or arbitrary hook decisions.
+            // Only validated session metadata is needed for resume handling.
+            let input = crate::watch::session::input();
+            let Ok(mut process) = child.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn() else {
+                return ExitCode::SUCCESS;
+            };
+            if let Some(pipe) = process.stdin.take() {
+                if !input.is_null() {
+                    let _ = serde_json::to_writer(pipe, &input);
+                }
+            }
+            let Ok(out) = process.wait_with_output() else {
+                return ExitCode::SUCCESS;
+            };
+            if out.status.success() {
+                forward_context(&out.stdout);
+            }
         } else {
-            child.stdin(Stdio::inherit());
+            let _ = child.stdin(Stdio::inherit()).status();
         }
-        let _ = child.status();
     }
     ExitCode::SUCCESS
+}
+
+fn forward_context(bytes: &[u8]) {
+    let Ok(response) = serde_json::from_slice::<Value>(bytes) else {
+        return;
+    };
+    let hook = &response["hookSpecificOutput"];
+    if hook["hookEventName"] == "SessionStart" {
+        if let Some(context) = hook["additionalContext"].as_str() {
+            jarvis_line_native::integrations::write_context(context);
+        }
+    }
 }
 
 #[cfg(test)]

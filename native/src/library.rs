@@ -1,5 +1,10 @@
-//! Native voice library. Only the two pinned packages are ever deletion targets.
-//! An imported profile is a reference to a local pair, never a copied folder.
+//! Official downloads, read-only links and explicitly copied private pairs.
+mod content;
+mod copies;
+mod links;
+#[cfg(unix)]
+mod previous;
+use crate::speech_profiles::model_language as language;
 #[cfg(windows)]
 use crate::windows::{load_config, models::pins::VOICES, runtime::test_speech, store::Paths};
 #[cfg(unix)]
@@ -102,35 +107,25 @@ fn check_files(item: &Value) -> R<[File; 2]> {
     }
     Ok(files)
 }
-fn language(code: &str) -> R<&'static str> {
-    match code.split(['-', '_']).next().unwrap_or_default() {
-        "en" => Ok("English"),
-        "tr" => Ok("Turkish"),
-        "de" => Ok("German"),
-        "fr" => Ok("French"),
-        "es" => Ok("Spanish"),
-        "it" => Ok("Italian"),
-        "pt" => Ok("Portuguese"),
-        "ja" => Ok("Japanese"),
-        "zh" | "cmn" => Ok("Chinese"),
-        "nl" => Ok("Dutch"),
-        "pl" => Ok("Polish"),
-        "ru" => Ok("Russian"),
-        _ => Err("Unsupported voice language.".into()),
+fn piper_options(meta: &Value) -> R<Value> {
+    if meta["phoneme_type"] != "espeak" || meta["num_speakers"] != 1 {
+        return Err("Choose a single-speaker eSpeak Piper model.".into());
     }
+    let code = meta["espeak"]["voice"]
+        .as_str()
+        .filter(|tag| jarvis_line_native::voices::valid_espeak_tag(tag))
+        .ok_or("Invalid eSpeak language tag.")?;
+    // The bundled eSpeak dictionary supports more tags than we can label.
+    Ok(
+        json!({"language":language(code).ok(),"piper_length_scale":[0.8,0.9,1.0,1.1,1.2,1.25,1.3,1.4,1.5]}),
+    )
 }
 fn choices(item: &Value) -> R<Value> {
     let [_, second] = check_files(item)?;
     if item["engine"] == "piper" {
         let meta: Value = serde_json::from_reader(second.take(1024 * 1024))
             .map_err(|_| "Invalid Piper .onnx.json file.")?;
-        if meta["phoneme_type"] != "espeak" || meta["num_speakers"] != 1 {
-            return Err("Choose a single-speaker eSpeak Piper model.".into());
-        }
-        let lang = language(meta["espeak"]["voice"].as_str().unwrap_or_default())?;
-        return Ok(
-            json!({"language":lang,"piper_length_scale":[0.8,0.9,1.0,1.1,1.2,1.25,1.3,1.4,1.5]}),
-        );
+        return piper_options(&meta);
     }
     let bank = zip::ZipArchive::new(second).map_err(|_| "Invalid Kokoro voice bank.")?;
     let mut voices: Vec<_> = bank
@@ -173,7 +168,7 @@ pub(crate) fn profile_matches(cfg: &Value, id: &str, spoken: &str) -> bool {
         return false;
     };
     let entry = &cfg["voice_library"][key(&paths)];
-    if entry["engine"] != id || pair(entry).ok().as_ref() != Some(&paths) {
+    if !linked_files(cfg, id, &paths) {
         return false;
     }
     if id == "piper" {
@@ -187,7 +182,6 @@ pub(crate) fn profile_matches(cfg: &Value, id: &str, spoken: &str) -> bool {
             .is_ok_and(|s| s.eq_ignore_ascii_case(spoken))
     }
 }
-#[cfg(windows)]
 pub(crate) fn linked_files(cfg: &Value, id: &str, paths: &[PathBuf]) -> bool {
     let [model, bank] = paths else {
         return false;
@@ -197,10 +191,9 @@ pub(crate) fn linked_files(cfg: &Value, id: &str, paths: &[PathBuf]) -> bool {
     let Ok(root) = home().and_then(|h| jarvis_line_native::voices::managed_voices_root(&h)) else {
         return false;
     };
-    stored["engine"] == id
-        && pair(stored).ok().as_ref() == Some(&pair_paths)
-        && check_files(stored).is_ok()
-        && paths.iter().all(|p| !inside(p, &root))
+    let row = descriptor(id, &pair_paths);
+    (stored["origin"] == "copy" || paths.iter().all(|p| !inside(p, &root)))
+        && content::linked(&row, stored).is_ok()
 }
 fn inside(p: &Path, root: &Path) -> bool {
     p.starts_with(root)
@@ -213,17 +206,6 @@ fn engine_paths(cfg: &Value, id: &str, managed: &[PathBuf; 2]) -> [PathBuf; 2] {
     if id == "piper" {
         if let Ok(p) = path(&cfg["piper_model_path"]) {
             return [p.clone(), p.with_extension("onnx.json")];
-        }
-        if cfg["piper_managed"] == false
-            || (cfg!(target_os = "macos") && cfg["piper_managed"] != true && cfg["tts"] == "piper")
-        {
-            if let Ok(h) = home() {
-                for p in &mut paths {
-                    *p = h
-                        .join(".jarvis-line/tts/piper-models")
-                        .join(p.file_name().unwrap());
-                }
-            }
         }
     } else {
         for (p, k) in paths.iter_mut().zip(["model_path", "voices_path"]) {
@@ -241,21 +223,82 @@ fn settings(cfg: &Value, id: &str) -> Value {
         json!({"voice":cfg["voice"].as_str().unwrap_or("bm_george:70,bm_lewis:30"),"lang":cfg["lang"].as_str().unwrap_or("en-gb"),"speed":cfg["speed"].as_f64().unwrap_or(1.08)})
     }
 }
-pub(crate) fn referenced(cfg: &Value, id: &str, model: &Path) -> bool {
-    ["codex_piper_model", "claude_piper_model"].iter().any(|k| {
-        path(&cfg[*k]).is_ok_and(|p| {
-            p == model
-                || (id == "piper"
-                    && p.canonicalize()
-                        .is_ok_and(|p| Some(p) == model.canonicalize().ok()))
+// Profiles capture choices. Only the current settings can authorize a copy.
+pub(crate) fn profile_settings(mut profile: Value, current: &Value) -> Value {
+    if let Some(catalog) = current.get("voice_library") {
+        profile["voice_library"] = catalog.clone()
+    } else if let Some(v) = profile.as_object_mut() {
+        v.remove("voice_library");
+    }
+    profile
+}
+#[cfg(windows)]
+pub(crate) fn has_personal_models(cfg: &Value, voices: &Path) -> bool {
+    [
+        "speech_profiles",
+        "voice_library",
+        "codex_piper_model",
+        "claude_piper_model",
+    ]
+    .iter()
+    .any(|field| {
+        cfg.get(field)
+            .is_some_and(|v| !v.is_null() && v != "" && v != &json!([]) && v != &json!({}))
+    }) || ["model_path", "voices_path", "piper_model_path"]
+        .iter()
+        .filter_map(|field| cfg[*field].as_str().filter(|s| !s.is_empty()))
+        .any(|s| {
+            !VOICES.iter().any(|v| {
+                v.assets.iter().any(|asset| {
+                    Path::new(s) == voices.join(v.label).join("models").join(asset.name)
+                })
+            })
         })
-    })
+}
+pub(crate) fn referenced(
+    dirs: &crate::location::Dirs,
+    cfg: &Value,
+    id: &str,
+    model: &Path,
+) -> bool {
+    let field = if id == "piper" {
+        "piper_model_path"
+    } else {
+        "model_path"
+    };
+    if let Some(v) = VOICES.iter().find(|v| v.id == id) {
+        if let Some(parent) = model.parent() {
+            let files = [model.to_owned(), parent.join(v.assets[1].name)];
+            if links::saved_uses(&links::saved(dirs), id, &files, true)
+                || links::protects_files(cfg, id, &files)
+            {
+                return true;
+            }
+        }
+    }
+    let profiles = cfg["speech_profiles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| &p["voice"][field]);
+    [&cfg["codex_piper_model"], &cfg["claude_piper_model"]]
+        .into_iter()
+        .chain(profiles)
+        .any(|v| {
+            path(v).is_ok_and(|p| {
+                p == model
+                    || (id == "piper"
+                        && p.canonicalize()
+                            .is_ok_and(|p| Some(p) == model.canonicalize().ok()))
+            })
+        })
 }
 fn descriptor(engine: &str, paths: &[PathBuf; 2]) -> Value {
     json!({"engine":engine,"model":paths[0],"bank":paths[1]})
 }
 fn inventory(cfg: &Value) -> R<Value> {
     let root = jarvis_line_native::voices::managed_voices_root(&home()?)?;
+    let saved = links::saved(&crate::location::Dirs::current()?);
     let mut items = Vec::new();
     let mut seen = HashSet::new();
     let mut bytes = 0;
@@ -292,7 +335,23 @@ fn inventory(cfg: &Value) -> R<Value> {
             let selected = paths == configured;
             let active = selected && cfg["tts"] == id;
             let fallback = selected && cfg["fallback_tts"] == id;
-            let assigned = referenced(cfg, id, &paths[0]);
+            for field in ["content", "owner", "title", "language"] {
+                if let Some(value) = stored.get(field) {
+                    row[field] = value.clone()
+                }
+            }
+            row["origin"] = if builtin {
+                "official"
+            } else if stored["origin"] == "copy" {
+                "copy"
+            } else {
+                "linked"
+            }
+            .into();
+            let physical = builtin || row["origin"] == "copy";
+            let assigned = links::assigned(cfg, id, &paths)
+                || links::saved_uses(&saved, id, &paths, physical)
+                || (physical && links::protects_files(cfg, id, &paths) && !active && !fallback);
             let in_use = active || fallback || assigned;
             let installed = !builtin || state["installed"] == true;
             let size = paths
@@ -305,14 +364,37 @@ fn inventory(cfg: &Value) -> R<Value> {
                     len
                 })
                 .sum::<u64>();
-            let valid = installed
-                && check_files(&row).is_ok()
-                && (!builtin
-                    || paths.iter().zip(v.assets).all(|(p, a)| {
-                        file(p)
-                            .and_then(|f| f.metadata().map_err(err))
-                            .is_ok_and(|m| m.len() == a.bytes)
-                    }));
+            let mut pair_id = stored["content"]["pair_id"].clone();
+            let status = if !installed {
+                "not_installed"
+            } else if !builtin && row["origin"] != "copy" && paths.iter().any(|p| inside(p, &root))
+            {
+                "incompatible"
+            } else if !builtin && !stored["origin"].is_null() && stored["content"].is_null() {
+                "changed"
+            } else {
+                match content::validate(&row) {
+                    Err(e) if e == content::UNAVAILABLE => "unavailable",
+                    Err(_) => "changed",
+                    Ok(info)
+                        if builtin
+                            && v.assets
+                                .iter()
+                                .enumerate()
+                                .any(|(i, a)| info.data["files"][i]["sha256"] != a.hash) =>
+                    {
+                        "changed"
+                    }
+                    Ok(_) if !builtin && choices(&row).is_err() => "incompatible",
+                    Ok(info) => {
+                        if builtin {
+                            pair_id = info.key().into();
+                        }
+                        "ready"
+                    }
+                }
+            };
+            let valid = status == "ready";
             let profile = if selected {
                 settings(cfg, id)
             } else if stored["profile"].is_object() {
@@ -325,6 +407,7 @@ fn inventory(cfg: &Value) -> R<Value> {
                     choices(&row)
                         .ok()
                         .and_then(|o| o["language"].as_str().map(String::from))
+                        .or_else(|| stored["language"].as_str().map(String::from))
                         .unwrap_or_default()
                 } else {
                     "English".to_owned()
@@ -341,15 +424,17 @@ fn inventory(cfg: &Value) -> R<Value> {
                     "Kokoro v1.0"
                 }
             } else {
-                paths[0]
-                    .file_stem()
-                    .and_then(|s| s.to_str())
+                stored["title"]
+                    .as_str()
+                    .or_else(|| paths[0].file_stem().and_then(|s| s.to_str()))
                     .unwrap_or(v.label)
             };
+            let owned_copy = row["origin"] == "copy";
             row.as_object_mut().unwrap().extend(json!({
+                "status":status,"pair_id":pair_id,
                 "id":uid,"name":title,"managed":builtin,"language":lang,"active":active,"fallback":fallback,"assigned":assigned,
                 "installed":installed,"ready":valid,"selected":selected,"size":size,"download_bytes":v.assets.iter().map(|a|a.bytes).sum::<u64>(),
-                "removable":!in_use && (!builtin || state["removable"]==true),
+                "removable":!in_use && (!owned_copy || valid) && (!builtin || state["removable"]==true),
                 "installable":builtin && !installed && (state["installable"]==true||state["detail"]=="No app-managed installation."),
                 "profile":profile
             }).as_object().unwrap().clone());
@@ -362,7 +447,18 @@ fn inventory(cfg: &Value) -> R<Value> {
 fn remember(cfg: &mut Value, row: &Value) -> R<()> {
     let id = row["id"].as_str().ok_or("Missing model identifier.")?;
     let mut data = descriptor(row["engine"].as_str().unwrap(), &pair(row)?);
-    data["profile"] = row["profile"].clone();
+    for field in ["profile", "content", "owner", "title", "language", "origin"] {
+        if let Some(value) = row.get(field) {
+            data[field] = value.clone()
+        }
+    }
+    if data["origin"] == "linked" && data["content"].is_null() {
+        if row["ready"] == true {
+            data["content"] = content::inspect(row)?.data
+        } else {
+            data.as_object_mut().unwrap().remove("origin");
+        }
+    }
     cfg["voice_library"][id] = data;
     Ok(())
 }
@@ -388,7 +484,9 @@ fn prepare(row: &Value, profile: &Value) -> R<Value> {
         patch[*field] = value.clone();
     }
     if id == "piper" {
-        patch["line_language"] = options["language"].clone();
+        if options["language"].is_string() {
+            patch["line_language"] = options["language"].clone();
+        }
         patch["piper_model_path"] = row["model"].clone();
         patch["piper_managed"] = row["managed"].clone();
     } else {
@@ -400,7 +498,36 @@ fn prepare(row: &Value, profile: &Value) -> R<Value> {
     Ok(patch)
 }
 
-fn probe(row: &Value, patch: &Value, cfg: &Value, play: bool) -> R<()> {
+// Resolve against the previously trusted library, never paths introduced by the plan.
+pub(crate) fn setup_model(cfg: &Value, voice: &Value, install: bool) -> R<Value> {
+    let list = inventory(cfg)?;
+    list["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| {
+            row["engine"] == voice["tts"]
+                && (if install {
+                    row["managed"] == true
+                } else {
+                    row["ready"] == true
+                })
+                && (if voice["tts"] == "piper" {
+                    row["model"] == voice["piper_model_path"]
+                        && row["managed"] == voice["piper_managed"]
+                } else {
+                    row["model"] == voice["model_path"] && row["bank"] == voice["voices_path"]
+                })
+        })
+        .cloned()
+        .ok_or_else(|| "Choose an available model or link its files in Voice Library.".into())
+}
+
+pub(crate) fn check_setup_model(cfg: &Value, row: &Value, voice: &Value) -> R<()> {
+    probe(row, &prepare(row, voice)?, cfg, None)
+}
+
+fn probe(row: &Value, patch: &Value, cfg: &Value, sample: Option<&str>) -> R<()> {
     if row["managed"] == true {
         let paths = pair(row)?;
         #[cfg(unix)]
@@ -412,6 +539,9 @@ fn probe(row: &Value, patch: &Value, cfg: &Value, play: bool) -> R<()> {
         #[cfg(windows)]
         crate::windows::models::verify_pair(row["engine"].as_str().unwrap(), &paths)?;
     }
+    if row["managed"] != true {
+        content::validate(row)?;
+    }
     let mut test = cfg.clone();
     test.as_object_mut()
         .unwrap()
@@ -419,27 +549,258 @@ fn probe(row: &Value, patch: &Value, cfg: &Value, play: bool) -> R<()> {
     test["fallback_tts"] = Value::Null;
     test["warm_tts"] = false.into();
     test["delete_after_play"] = true.into();
-    let line = match test["line_language"].as_str() {
-        Some("Turkish") => "Yeni ses kullanıma hazır.",
-        Some("French") => "Votre nouvelle voix est prête.",
-        Some("Italian") => "La nuova voce è pronta.",
-        Some("Spanish") => "La nueva voz está lista.",
-        Some("German") => "Die neue Stimme ist bereit.",
-        Some("Portuguese") => "A nova voz está pronta.",
-        Some("Japanese") => "音声の準備ができました。",
-        Some("Chinese") => "语音已就绪。",
-        Some("Polish") => "Nowy głos jest gotowy.",
-        Some("Dutch") => "De nieuwe stem is klaar.",
-        Some("Russian") => "Новый голос готов.",
-        _ => "The new voice is ready.",
-    };
-    if play {
+    if let Some(line) = sample {
         test_speech(&test, line)
     } else {
+        let line =
+            crate::speech_profiles::sample(test["line_language"].as_str().unwrap_or_default());
         jarvis_line_native::voices::synthesize_wav(&test, line).map(drop)
     }
 }
+fn preview_config(mut cfg: Value, input: &Value) -> R<Value> {
+    let voice = &input["voice"];
+    let lang = input["language"]
+        .as_str()
+        .ok_or("Missing spoken language.")?;
+    if !crate::speech_profiles::voice_valid(voice) || !crate::speech_profiles::valid_language(lang)
+    {
+        return Err("Choose a valid voice and language.".into());
+    }
+    if let Some(boost) = input.get("voice_boost") {
+        if !crate::speech_profiles::valid_boost(boost) {
+            return Err("Invalid voice boost.".into());
+        }
+        cfg["voice_boost"] = boost.clone();
+    }
+    if let Some(level) = input.get("volume_percent").filter(|v| !v.is_null()) {
+        let percent = level
+            .as_u64()
+            .filter(|v| *v <= 100)
+            .ok_or("Invalid preview volume.")?;
+        cfg["volume"] = (percent as f64 / 100.).into();
+    }
+    cfg.as_object_mut()
+        .unwrap()
+        .extend(voice.as_object().unwrap().clone());
+    cfg["line_language"] = lang.into();
+    cfg["fallback_tts"] = Value::Null;
+    Ok(cfg)
+}
+
+#[test]
+fn unlisted_piper_languages_still_allow_a_synthesis_check() {
+    let options = |lang: &str| {
+        piper_options(&json!({"phoneme_type":"espeak","num_speakers":1,"espeak":{"voice":lang}}))
+    };
+    assert!(options("sv").unwrap()["language"].is_null());
+    assert_eq!(options("en-us").unwrap()["language"], "English");
+    assert!(options("").is_err());
+    assert!(options("../file").is_err());
+    assert!(piper_options(
+        &json!({"phoneme_type":"espeak","num_speakers":2,"espeak":{"voice":"sv"}})
+    )
+    .is_err());
+}
+
+#[test]
+fn draft_voice_preview_only_uses_the_chosen_voice_language_and_volume() {
+    let saved = json!({"tts":"command","system_voice":"Ava","fallback_tts":"command",
+        "volume":0.9,"line_language":"English","quiet_hours":"21:00-08:00"});
+    let mut input = json!({"voice":{"tts":"system","system_voice":"Yelda"},
+        "language":"Turkish","volume_percent":35});
+    let test = preview_config(saved.clone(), &input).unwrap();
+    assert_eq!(test["tts"], "system");
+    assert_eq!(test["system_voice"], "Yelda");
+    assert_eq!(test["volume"], 0.35);
+    assert_eq!(test["line_language"], "Turkish");
+    assert_eq!(test["fallback_tts"], Value::Null);
+    assert_eq!(test["quiet_hours"], saved["quiet_hours"]);
+    assert_eq!(saved["system_voice"], "Ava");
+    input["voice_boost"] = "strong".into();
+    assert_eq!(
+        preview_config(saved.clone(), &input).unwrap()["voice_boost"],
+        "strong"
+    );
+    input["voice_boost"] = "unknown".into();
+    assert!(preview_config(saved.clone(), &input).is_err());
+    input["voice_boost"] = "off".into();
+    input["volume_percent"] = 101.into();
+    assert!(preview_config(saved.clone(), &input).is_err());
+    input["volume_percent"] = 40.into();
+    input["voice"]["command"] = json!(["anything"]);
+    assert!(preview_config(saved, &input).is_err());
+}
+
+type Probe = fn(&Value, &Value, &Value, Option<&str>) -> R<()>;
+
+fn preview_text<'a>(input: &'a Value, language: &Value) -> R<&'a str> {
+    let Some(value) = input.get("sample_text") else {
+        return Ok(crate::speech_profiles::sample(
+            language.as_str().unwrap_or_default(),
+        ));
+    };
+    let text = value.as_str().ok_or("Enter a preview sentence.")?;
+    crate::speech_profiles::validate_sample(text)?;
+    Ok(text)
+}
+fn preview_saved(
+    mut preview: Value,
+    input: Value,
+    play: impl FnOnce(&Value, &str) -> R<()>,
+) -> R<Value> {
+    // Test exactly the reviewed voice, never dispatch samples to a fallback.
+    preview["fallback_tts"] = Value::Null;
+    if input.get("reviewed_default").is_some() && input.get("assistant").is_some() {
+        return Err(crate::speech_profiles::PREVIEW_CHANGED.into());
+    }
+    let assistant = if let Some(agent) = input.get("assistant") {
+        let id = agent
+            .as_str()
+            .filter(|id| jarvis_line_native::integrations::SOURCES.contains(id))
+            .ok_or("Choose a supported assistant.")?;
+        jarvis_line_native::integrations::rules::apply_output(
+            &mut preview,
+            &json!({"session_key":format!("{id}:preview")}),
+        );
+        Some(id)
+    } else {
+        None
+    };
+    let level = match &preview["volume"] {
+        Value::Null => Some(70),
+        value => value
+            .as_f64()
+            .or_else(|| value.as_str()?.trim().parse().ok())
+            .filter(|n| (0.0..=1.0).contains(n))
+            .map(|n| (100. * n).round() as u64),
+    };
+    if let Some(expected) = input.get("reviewed_assistant") {
+        let id = assistant.ok_or(crate::speech_profiles::PREVIEW_CHANGED)?;
+        let language = crate::speech_profiles::language(&preview, id).to_owned();
+        // Managed presets may leave the actual model paths implicit.
+        let mut resolved;
+        let voice = if let Some(v) = VOICES.iter().find(|v| preview["tts"] == v.id) {
+            let root = jarvis_line_native::voices::managed_voices_root(&home()?)?
+                .join(v.label)
+                .join("models");
+            let managed = [0, 1].map(|i| root.join(v.assets[i].name));
+            let paths = engine_paths(&preview, v.id, &managed);
+            resolved = settings(&preview, v.id);
+            resolved["tts"] = v.id.into();
+            if v.id == "piper" {
+                resolved["piper_model_path"] = json!(paths[0]);
+            } else {
+                resolved["model_path"] = json!(paths[0]);
+                resolved["voices_path"] = json!(paths[1]);
+            }
+            &resolved
+        } else {
+            &preview
+        };
+        if level.is_none()
+            || *expected
+                != crate::speech_profiles::reviewed_assistant(
+                    voice,
+                    &language,
+                    level,
+                    crate::speech_profiles::assistant_boost(&preview, id),
+                )
+        {
+            return Err(crate::speech_profiles::PREVIEW_CHANGED.into());
+        }
+        preview["line_language"] = language.into();
+    } else if let Some(expected) = input.get("reviewed_default") {
+        let current = json!({"voice":crate::speech_profiles::default_preview_id(&preview),"tts":preview["tts"],
+            "language":preview["line_language"].as_str().unwrap_or("English"),"volume_percent":level});
+        if level.is_none() || *expected != current {
+            return Err(crate::speech_profiles::PREVIEW_CHANGED.into());
+        }
+    }
+    let text = preview_text(&input, &preview["line_language"])?;
+    play(&preview, text)?;
+    Ok(json!({"message":"Preview complete."}))
+}
+
+#[test]
+fn manual_preview_checks_the_latest_saved_audio_without_an_assistant() {
+    let mut cfg =
+        json!({"tts":"system","system_voice":"Ava","line_language":"English","volume":0.6});
+    let mut current = json!({"tts":"system","line_language":"English","volume_percent":60});
+    crate::desktop_settings::populate(&mut current, &cfg);
+    let req = json!({"sample_text":"Reviewed sample.","reviewed_default":{
+        "voice":current["preview_voice"],"tts":"system","language":"English","volume_percent":60
+    }});
+    for (key, replacement) in [
+        ("volume", json!(0.9)),
+        ("system_voice", json!("Yelda")),
+        ("line_language", json!("Turkish")),
+    ] {
+        let mut changed = cfg.clone();
+        changed[key] = replacement;
+        let error = preview_saved(changed, req.clone(), |_, _| {
+            panic!("stale {key} reached playback")
+        })
+        .unwrap_err();
+        assert_eq!(error, crate::speech_profiles::PREVIEW_CHANGED);
+    }
+    cfg["integration_claude_volume_percent"] = 90.into();
+    let mut calls = 0;
+    preview_saved(cfg, req, |cur, text| {
+        calls += 1;
+        assert_eq!(cur["volume"], 0.6);
+        assert_eq!(cur["system_voice"], "Ava");
+        assert_eq!(text, "Reviewed sample.");
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn saved_assistant_preview_binds_only_reviewed_audio() {
+    let cfg = json!({"tts":"command","command":"not for playback","volume":0.7,"integration_codex_volume_percent":20,"integration_codex_voice_boost":"off",
+    "line_language":"English","speech_profiles":[
+        {"agent":"codex","language":"Turkish","pinned":true,"voice":{"tts":"system","system_voice":"Yelda"}},
+        {"agent":"claude","language":"English"}
+    ]});
+    let request = json!({"assistant":"codex","sample_text":"Reviewed sample.","reviewed_assistant":{
+        "voice":{"tts":"system","system_voice":"Yelda"},"language":"Turkish","volume_percent":20
+    }});
+    let mut calls = 0;
+    for (path, replacement) in [
+        ("/speech_profiles/0/voice/system_voice", json!("Ava")),
+        ("/speech_profiles/0/language", json!("English")),
+        ("/integration_codex_volume_percent", json!(90)),
+        ("/integration_codex_voice_boost", json!("strong")),
+    ] {
+        let mut changed = cfg.clone();
+        *changed.pointer_mut(path).unwrap() = replacement;
+        let err = preview_saved(changed, request.clone(), |_, _| {
+            calls += 1;
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(err, crate::speech_profiles::PREVIEW_CHANGED);
+    }
+    assert_eq!(calls, 0);
+    let mut updated = cfg;
+    updated["speech_profiles"][1]["language"] = "German".into();
+    preview_saved(updated, request, |cur, text| {
+        calls += 1;
+        assert_eq!(cur["system_voice"], "Yelda");
+        assert_eq!(cur["line_language"], "Turkish");
+        assert_eq!(cur["volume"], 0.2);
+        assert_eq!(text, "Reviewed sample.");
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(calls, 1);
+}
+
 fn request(input: Value) -> R<Value> {
+    request_with(input, probe)
+}
+fn request_with(input: Value, probe: Probe) -> R<Value> {
     let before = raw_config()?;
     let cfg = load_config()?;
     if cfg
@@ -450,34 +811,75 @@ fn request(input: Value) -> R<Value> {
     }
     let mut after = before.clone();
     let op = input["op"].as_str().ok_or("Choose a library action.")?;
+    if matches!(op, "preview" | "preview_voice" | "preview_saved") {
+        if let Some(expected) = input.get("reviewed_output") {
+            if expected.as_str() != Some(jarvis_line_native::audio_output::selected(&cfg)?) {
+                return Err("Output changed. Reopen Test voice to review the new device.".into());
+            }
+        }
+    }
+    if op == "preview_chime" {
+        let tone = input["tone"]
+            .as_str()
+            .filter(|t| crate::speech_profiles::TONES.contains(t))
+            .ok_or("Choose a chime.")?;
+        if input["reviewed_output"].as_str()
+            != Some(jarvis_line_native::audio_output::selected(&cfg)?)
+        {
+            return Err("Output changed. Check the playback device before trying again.".into());
+        }
+        if cfg["final_chime_volume"].as_f64().is_some_and(|v| v <= 0.) {
+            return Err("Raise Chime volume in Settings before previewing.".into());
+        }
+        #[cfg(unix)]
+        crate::worker::test_chime(&cfg, tone)?;
+        #[cfg(windows)]
+        crate::windows::runtime::test_chime(&cfg, tone)?;
+        return Ok(json!({"message":"Chime preview complete."}));
+    }
+    if op == "preview_saved" {
+        return preview_saved(cfg, input, test_speech);
+    }
+    if op == "preview_voice" {
+        let preview = preview_config(cfg.clone(), &input)?;
+        let text = preview_text(&input, &input["language"])?;
+        if preview["tts"] == "system" {
+            test_speech(&preview, text)?;
+        } else {
+            let row = setup_model(&cfg, &input["voice"], false)?;
+            let mut patch = prepare(&row, &input["voice"])?;
+            patch["line_language"] = input["language"].clone();
+            probe(&row, &patch, &preview, Some(text))?;
+        }
+        return Ok(json!({"message":"Preview complete."}));
+    }
+    if matches!(op, "review" | "import" | "relink" | "copy") {
+        return links::register(&input, op, &before, &cfg, probe);
+    }
+    #[cfg(unix)]
+    if matches!(op, "migrate_previous" | "ack_previous")
+        || op == "list" && input["include_previous"] == true
+    {
+        let startup = op == "migrate_previous" && input["startup"] == true;
+        let report = match previous::run(&input, &cfg, &VOICES) {
+            Ok(v) => v,
+            // An unreadable legacy store must not hide current voices.
+            Err(_) if op == "list" || startup => json!({"migration_problem":true}),
+            Err(error) => return Err(error),
+        };
+        if startup {
+            return Ok(report);
+        }
+        let mut view = inventory(&cfg)?;
+        view.as_object_mut()
+            .unwrap()
+            .extend(report.as_object().unwrap().clone());
+        return Ok(view);
+    }
     let list = inventory(&cfg)?;
     let items = list["items"].as_array().unwrap();
     if op == "list" {
         return Ok(list);
-    }
-    if op == "import" {
-        let paths = pair(&input)?;
-        let root = jarvis_line_native::voices::managed_voices_root(&home()?)?;
-        if paths.iter().any(|p| inside(p, &root)) {
-            return Err("Choose files outside the managed library.".into());
-        }
-        let uid = key(&paths);
-        if items.iter().any(|r| r["id"] == uid) {
-            return Err("This model is already in the library.".into());
-        }
-        let options = choices(&input)?;
-        let engine = input["engine"].as_str().unwrap();
-        let mut row = descriptor(engine, &paths);
-        row["id"] = uid.into();
-        row["profile"] = settings(&Value::Null, engine);
-        if engine == "kokoro" {
-            row["profile"]["voice"] = options["voice"][0].clone();
-        }
-        let patch = prepare(&row, &row["profile"])?;
-        probe(&row, &patch, &cfg, false)?;
-        remember(&mut after, &row)?;
-        save(&before, &after)?;
-        return Ok(json!({"message":"Model checked and linked. Your active voice is unchanged."}));
     }
     let mut row = items
         .iter()
@@ -485,7 +887,13 @@ fn request(input: Value) -> R<Value> {
         .ok_or("This model is no longer installed. Refresh the library.")?
         .clone();
     let engine = row["engine"].as_str().unwrap().to_owned();
-    if op == "forget" {
+    if matches!(op, "forget" | "delete_copy") {
+        let copy = row["origin"] == "copy";
+        if (op == "delete_copy") != copy
+            || copy && (!input["pair_id"].is_string() || input["pair_id"] != row["pair_id"])
+        {
+            return Err("Confirm the exact linked voice or copied pair.".into());
+        }
         if row["managed"] == true || row["removable"] != true {
             return Err("Switch away from this model first.".into());
         }
@@ -501,11 +909,20 @@ fn request(input: Value) -> R<Value> {
                 after.as_object_mut().unwrap().remove(*k);
             }
         }
+        if copy {
+            copies::remove(&row, &before, &after)?;
+            return Ok(json!({"message":"Copy deleted. The original files were not changed."}));
+        }
         save(&before, &after)?;
         return Ok(json!({"message":"Unlinked. The original files were not changed."}));
     }
     if op == "options" {
-        return Ok(json!({"row":row,"options":choices(&row).ok()}));
+        return Ok(
+            json!({"row":row,"options":if row["ready"]==true{choices(&row).ok()}else{None}}),
+        );
+    }
+    if row["ready"] != true {
+        return Err(content::UNAVAILABLE.into());
     }
     if !matches!(op, "activate" | "settings" | "verify" | "preview") {
         return Err("Unknown library action.".into());
@@ -514,7 +931,10 @@ fn request(input: Value) -> R<Value> {
         return Err("Profile changed. Refresh before saving.".into());
     }
     let patch = prepare(&row, input.get("profile").unwrap_or(&row["profile"]))?;
-    probe(&row, &patch, &cfg, op == "preview")?;
+    let sample = (op == "preview")
+        .then(|| preview_text(&input, &patch["line_language"]))
+        .transpose()?;
+    probe(&row, &patch, &cfg, sample)?;
     if op == "preview" || op == "verify" {
         return Ok(
             json!({"message":if op=="preview"{"Preview complete."}else{"Model files and synthesis verified."}}),
@@ -561,3 +981,50 @@ pub fn run() -> R<()> {
     println!("{}", request(serde_json::from_slice(&buf).map_err(err)?)?);
     Ok(())
 }
+
+// A registered pair is a deliberate choice. A broken link must stay silent,
+// including when the user configured a fallback for the standard backends.
+pub(crate) fn playback_check(cfg: &Value, engine: &str) -> R<bool> {
+    if !matches!(engine, "piper" | "kokoro") {
+        return Ok(false);
+    }
+    let selected = links::selected(cfg, engine);
+    if cfg["voice_library"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .any(|(_, row)| {
+            row["engine"] == engine
+                && row["origin"] != "official"
+                && pair(row).is_ok_and(|paths| {
+                    links::shares_file(cfg, &paths)
+                        && selected
+                            .as_ref()
+                            .is_none_or(|files| cfg["voice_library"][key(files)].is_null())
+                })
+        })
+    {
+        return Err(content::UNAVAILABLE.into());
+    }
+    let Some(files) = selected else {
+        return Ok(false);
+    };
+    let entry = &cfg["voice_library"][key(&files)];
+    let root = jarvis_line_native::voices::managed_voices_root(&home()?)?;
+    if entry.is_null() || entry["origin"] == "official" {
+        if files.iter().any(|p| inside(p, &root.join("Custom"))) {
+            return Err(content::FOREIGN.into());
+        }
+        if links::assigned(cfg, engine, &files) && !files.iter().all(|p| inside(p, &root)) {
+            check_files(&descriptor(engine, &files)).map_err(|_| content::UNAVAILABLE)?;
+            return Ok(true);
+        }
+        return Ok(false);
+    }
+    if !linked_files(cfg, engine, &files) {
+        return Err(content::UNAVAILABLE.into());
+    }
+    Ok(true)
+}
+#[cfg(all(unix, test))]
+mod tests;

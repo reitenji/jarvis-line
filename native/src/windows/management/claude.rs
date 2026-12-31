@@ -57,6 +57,15 @@ pub(super) fn patch(p: &Paths, bin: &Path, input: &Value) -> R<Value> {
     snapshot(p, bin)
 }
 
+pub(super) fn preflight(p: &Paths, bin: &Path) -> R<()> {
+    let exe = executable(bin)?;
+    if let Some(bytes) = io::read(&p.home.join(".claude/settings.json"))? {
+        let text =
+            std::str::from_utf8(&bytes).map_err(|_| "Claude Code settings.json must be UTF-8.")?;
+        claude_settings::splice(text, |event| command(&exe, event), true)?;
+    }
+    Ok(())
+}
 pub(super) fn install(p: &Paths, bin: &Path) -> R<()> {
     edit(p, bin, Operation::Install).map(|_| ())
 }
@@ -81,13 +90,30 @@ enum Operation {
 }
 
 fn edit(p: &Paths, bin: &Path, operation: Operation) -> R<usize> {
+    if operation != Operation::Cleanup {
+        p.preflight()?;
+    }
+    let mut changes = io::Changes::default();
+    let count = stage_edit(&mut changes, p, bin, &operation)?;
+    if operation == Operation::Cleanup {
+        changes.commit()?;
+    } else {
+        super::hooks::commit(p, changes, "claude", operation == Operation::Install)?;
+    }
+    Ok(count)
+}
+
+pub(super) fn stage(changes: &mut io::Changes, p: &Paths, bin: &Path) -> R<usize> {
+    stage_edit(changes, p, bin, &Operation::Install)
+}
+fn stage_edit(changes: &mut io::Changes, p: &Paths, bin: &Path, operation: &Operation) -> R<usize> {
     let dir = p.home.join(".claude");
     let path = dir.join("settings.json");
     let exe = executable(bin)?;
-    let install = operation == Operation::Install;
+    let install = *operation == Operation::Install;
     // MSI cleanup owns only this executable's hooks. Do not create a lock,
     // backup or profile for users of another installation or a linked file.
-    if operation == Operation::Cleanup {
+    if *operation == Operation::Cleanup {
         let Ok(Some(raw)) = io::read(&path) else {
             return Ok(0);
         };
@@ -95,21 +121,9 @@ fn edit(p: &Paths, bin: &Path, operation: Operation) -> R<usize> {
             return Ok(0);
         }
     }
-    let guard = io::guard(&dir, install)?;
-    let _lock = if guard.is_some() && (install || io::source(&path)?.is_some()) {
-        Some(io::lock(&dir.join(".jarvis-line-hooks.lock"))?)
-    } else {
-        None
-    };
-    // An explicit disconnect also turns off transcript-only mode, even when
-    // hooks have already been removed. Keep the lock through preference updates.
-    if operation == Operation::Disconnect && integrations::enabled(&p.effective()?, "claude") {
-        p.save(&json!({"integration_claude_enabled":false}), None, false)?;
-    }
-    if _lock.is_none() {
+    if !changes.hook_lock(&dir, &path, install)? {
         return Ok(0);
     }
-    let enable = install && !integrations::enabled(&p.effective()?, "claude");
     let raw = io::read(&path)?;
     let text = std::str::from_utf8(raw.as_deref().unwrap_or(b"{}"))
         .map_err(|_| "Claude Code settings.json must be UTF-8. No changes were made.")?;
@@ -121,14 +135,10 @@ fn edit(p: &Paths, bin: &Path, operation: Operation) -> R<usize> {
         if let Some(original) = &raw {
             let backup = dir.join("settings.json.jarvis-line.bak");
             if io::read(&backup)?.is_none() {
-                io::publish(&backup, None, original)?;
+                changes.write(&backup, None, original)?;
             }
         }
-        io::publish(&path, raw.as_deref(), next.as_bytes())?;
-    }
-    if enable {
-        p.save(&json!({"integration_claude_enabled":true}), None, false)
-            .map_err(|e| format!("Claude hooks installed, but speech could not be enabled. {e}"))?;
+        changes.write(&path, raw.as_deref(), next.as_bytes())?;
     }
     Ok(removed)
 }

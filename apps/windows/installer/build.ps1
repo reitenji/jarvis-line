@@ -6,7 +6,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $app = Split-Path $PSScriptRoot
-$version = [regex]::Match([IO.File]::ReadAllText((Join-Path $app '../desktop/Cargo.toml')), '(?m)^version = "([\d.]+)"').Groups[1].Value
+$version = [regex]::Match([IO.File]::ReadAllText((Join-Path $app 'Cargo.toml')), '(?m)^version = "([\d.]+)"').Groups[1].Value
 if (!$version) { throw 'Expected a stable desktop version' }
 $out = [IO.Directory]::CreateDirectory($OutputDirectory).FullName
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ("jarvis-msi-" + [Guid]::NewGuid())

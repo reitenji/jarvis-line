@@ -4,6 +4,11 @@ use std::path::Path;
 
 #[path = "../setup_contract.rs"]
 mod contract;
+#[cfg(target_os = "macos")]
+#[path = "../macos_voices.rs"]
+mod macos_voices;
+#[cfg(target_os = "macos")]
+pub(super) use contract::valid_quiet_hours;
 use contract::{language, plan, BACKENDS, MODES};
 pub(super) fn inspect(h: &Path, bin: &Path, lang: Option<&str>, with_status: bool) -> R<i32> {
     let view = health::inspect(h)?;
@@ -98,8 +103,12 @@ pub(super) fn inspect(h: &Path, bin: &Path, lang: Option<&str>, with_status: boo
             c,
             &view.catalog["contract"]["defaults"],
         );
+        report["default_users"] = crate::desktop_settings::default_users(c);
         report["speech_enabled"] = report["current"]["speech_enabled"].clone();
-        report["runtime_version"] = env!("CARGO_PKG_VERSION").into();
+        report["runtime_version"] = env!("JARVIS_VERSION").into();
+        report["runtime_dir"] = json!(crate::location::active_path(
+            crate::location::Area::Runtime
+        )?);
         report["status"] = health::snapshot_for(h, bin, &view)?;
     }
     println!("{report}");
@@ -108,7 +117,6 @@ pub(super) fn inspect(h: &Path, bin: &Path, lang: Option<&str>, with_status: boo
 
 // Only expose editable fields, never the full config or private backend settings.
 fn desktop_fields(current: &mut Value, cfg: &Value, defaults: &Value) {
-    crate::desktop_settings::populate(current, cfg);
     let setting = |key: &str| cfg.get(key).unwrap_or(&defaults[key]).clone();
     for key in [
         "speech_enabled",
@@ -130,6 +138,7 @@ fn desktop_fields(current: &mut Value, cfg: &Value, defaults: &Value) {
             .unwrap_or(fallback);
         current[field] = json!((100. * level).round() as u8);
     }
+    crate::desktop_settings::populate(current, cfg);
     current["quiet_hours"] = cfg["quiet_hours"].as_str().unwrap_or("").into();
     current["command_editor"] = match &cfg["command"] {
         Value::String(s) => s.clone(),
@@ -211,22 +220,89 @@ fn voice_profile(data: &Value, raw: &Value, p: &Value) -> Value {
     cfg["line_language"] = p["language"].clone();
     cfg["speak_mode"] = p["speak_mode"].clone();
     // A voice switch must not unmute a separate global speech preference.
-    cfg["speech_enabled"] = json!(raw["speech_enabled"]
-        .as_bool()
-        .unwrap_or(p["speak_mode"] != "off"));
+    cfg["speech_enabled"] = json!(raw
+        .get("speech_enabled")
+        .map_or(p["speak_mode"] != "off", |v| v == true));
     cfg["attention_enabled"] = p["attention_enabled"].clone();
     cfg
 }
 
+// Publish the opt-out before any registration. A SessionStart racing setup
+// waits on this same lock until the entire transaction commits or rolls back.
+fn stage_initial_stop(
+    h: &Path,
+    bin: &Path,
+    cfg: &Value,
+    changes: &mut super::transaction::Changes,
+) -> R<std::fs::File> {
+    let dirs = crate::location::Dirs::at(h);
+    let runtime = dirs.ensure(dirs.active(crate::location::Area::Runtime)?)?;
+    let lock = runtime.lock(".jarvis_line.lock")?;
+    let (bytes, before) = storage::snapshot(&runtime.dir, health::STATE)?;
+    let mut state = bytes
+        .as_deref()
+        .map(storage::object)
+        .transpose()?
+        .unwrap_or_else(|| json!({}));
+    let control = &state["__runtime__"];
+    if ["__runtime__", "__watcher__", "__audio_worker__"]
+        .into_iter()
+        .any(|field| !state[field].is_null() && !state[field].is_object())
+        || !control["stopped"].is_null() && !control["stopped"].is_boolean()
+    {
+        return Err("Invalid listener state".into());
+    }
+    if control["stopped"].is_null()
+        && !crate::auxiliary::process_running(&state["__watcher__"]["pid"])
+        && !health::session_launch_enabled(
+            cfg,
+            [
+                &hooks::installed(h, bin),
+                &super::claude::installed(h, bin),
+                &super::antigravity::installed(h, bin),
+            ],
+        )
+    {
+        if crate::auxiliary::process_running(&state["__audio_worker__"]["pid"]) {
+            return Err("Audio worker busy. Retry setup after playback ends.".into());
+        }
+        state["__runtime__"]["stopped"] = true.into();
+        changes.write_first(&runtime.dir, health::STATE, before, &storage::bytes(&state))?;
+    }
+    Ok(lock)
+}
+
 fn perform(h: &Path, bin: &Path, p: &Value, steps: &mut Vec<Value>) -> R<()> {
-    let (raw, _) = storage::read(h, false)?;
+    #[cfg(target_os = "macos")]
+    if let Some(name) = p["profile_voice"]["system_voice"].as_str() {
+        let voices = macos_voices::installed()
+            .ok_or("Could not check system voices. Refresh and try again.")?;
+        if !voices.iter().any(|(voice, _)| voice == name) {
+            return Err(
+                "This system voice is unavailable. Refresh and choose another voice.".into(),
+            );
+        }
+    }
+    storage::preflight(h)?;
+    let (raw, path) = storage::read(h, false)?;
     let mut current = raw.clone();
     crate::legacy_voice::apply(h, &mut current);
     let id = p["tts"].as_str().unwrap();
     let asset = matches!(id, "piper" | "kokoro");
     let install = asset && p[format!("install_{id}")] == true;
     let (ready, detail) = health::ready(id, &current);
-    let preflight = if asset && p["language"] != "English" {
+    let model = if asset && p.get("profile_voice").is_some() {
+        Some(crate::library::setup_model(
+            &current,
+            &p["profile_voice"],
+            install,
+        )?)
+    } else {
+        None
+    };
+    let preflight = if model.is_some() {
+        None
+    } else if asset && p["language"] != "English" {
         Some(format!(
             "guided setup only supports English {}",
             if id == "piper" { "Piper" } else { "Kokoro" }
@@ -254,17 +330,31 @@ fn perform(h: &Path, bin: &Path, p: &Value, steps: &mut Vec<Value>) -> R<()> {
     // Preserve the resolved preview model when switching engines. Keep raw
     // unchanged for the compare-and-save check below.
     let mut cfg = voice_profile(&data, &current, p);
-    if asset {
+    contract::apply_profile(&mut cfg, p, path.map(|_| &raw))?;
+    if p["install_codex_hook"] == true {
+        hooks::preflight(h, bin)?;
+    }
+    if p["install_claude_hook"] == true {
+        super::claude::preflight(h, bin)?;
+    }
+    if p["install_antigravity_hook"] == true {
+        super::antigravity::preflight(h, bin)?;
+    }
+    if install {
+        let res = crate::voice_setup::install(id, p[format!("accept_{id}_license")] == true);
+        steps.push(json!({"name":if id=="piper"{"piper_install"}else{"kokoro_preflight"},"ok":res.is_ok(),"code":if res.is_ok(){0}else{1}}));
+        res.map_err(|_| {
+            if id == "piper" {
+                "Piper installation failed"
+            } else {
+                "Kokoro preflight failed"
+            }
+        })?;
+    }
+    if let Some(row) = &model {
+        crate::library::check_setup_model(&current, row, &p["profile_voice"])?;
+    } else if asset {
         if install {
-            let res = crate::voice_setup::install(id, p[format!("accept_{id}_license")] == true);
-            steps.push(json!({"name":if id=="piper"{"piper_install"}else{"kokoro_preflight"},"ok":res.is_ok(),"code":if res.is_ok(){0}else{1}}));
-            res.map_err(|_| {
-                if id == "piper" {
-                    "Piper installation failed"
-                } else {
-                    "Kokoro preflight failed"
-                }
-            })?;
             if id == "piper" {
                 cfg.as_object_mut().unwrap().remove("piper_model_path");
                 cfg["piper_managed"] = true.into()
@@ -293,7 +383,27 @@ fn perform(h: &Path, bin: &Path, p: &Value, steps: &mut Vec<Value>) -> R<()> {
             cfg["lang"] = "en-gb".into()
         }
     }
-    match storage::save(h, &cfg, Some(&raw), true) {
+    let agent = jarvis_line_native::integrations::SOURCES
+        .into_iter()
+        .find(|a| p[format!("install_{a}_hook")] == true);
+    let start = p["start_runtime"] == true;
+    let save = (|| -> R<bool> {
+        let mut changes = super::transaction::Changes::default();
+        if let Some(name) = agent {
+            cfg[format!("integration_{name}_enabled")] = true.into();
+        }
+        let backed = storage::stage(&mut changes, h, &cfg, Some(&raw), true)?;
+        if let Some(name) = agent {
+            hooks::stage(&mut changes, h, bin, name, true)?;
+        }
+        // Only open the runtime after every settings and hook write has staged.
+        let _listener = (!start)
+            .then(|| stage_initial_stop(h, bin, &raw, &mut changes))
+            .transpose()?;
+        changes.commit()?;
+        Ok(backed)
+    })();
+    match save {
         Ok(b) => {
             if b {
                 steps.push(json!({"name":"config_backup","ok":true,"path":storage::support(h).join("config.json.setup.bak")}))
@@ -305,22 +415,9 @@ fn perform(h: &Path, bin: &Path, p: &Value, steps: &mut Vec<Value>) -> R<()> {
             return Err("config write failed".into());
         }
     }
-    if p["install_codex_hook"] == true {
-        let r = hooks::connect(h, bin, true);
-        steps.push(json!({"name":"codex_hook","ok":r.is_ok(),"code":if r.is_ok(){0}else{1}}));
-        r?;
+    if let Some(name) = agent {
+        steps.push(json!({"name":format!("{name}_hook"),"ok":true,"code":0}));
     }
-    if p["install_antigravity_hook"] == true {
-        let r = super::antigravity::edit(h, bin, true);
-        steps.push(json!({"name":"antigravity_hook","ok":r.is_ok(),"code":if r.is_ok(){0}else{1}}));
-        r?;
-    }
-    if p["install_claude_hook"] == true {
-        let r = super::claude::edit(h, bin, true);
-        steps.push(json!({"name":"claude_hook","ok":r.is_ok(),"code":if r.is_ok(){0}else{1}}));
-        r?;
-    }
-    let start = p["start_runtime"] == true;
     if start {
         let r = health::watch(bin, "start");
         steps.push(json!({"name":"runtime","ok":r.is_ok(),"code":if r.is_ok(){0}else{1}}));
@@ -333,7 +430,7 @@ fn perform(h: &Path, bin: &Path, p: &Value, steps: &mut Vec<Value>) -> R<()> {
         "command" => "command_tts",
         x => x,
     };
-    let selected = v[k]["ok"] == true;
+    let selected = model.is_some() || v[k]["ok"] == true;
     let runtime = v["watcher"]["ok"] == true && v["audio_worker"]["ok"] == true;
     let waiting = start
         && (v["codex_hook_installed"] == true
@@ -350,11 +447,11 @@ fn perform(h: &Path, bin: &Path, p: &Value, steps: &mut Vec<Value>) -> R<()> {
         return Err("doctor failed".into());
     }
     if p["test_voice"] == true {
-        let r = health::child(
-            bin,
-            &["tts", "test", "--text", "Jarvis line setup is ready."],
-            90,
-        );
+        let mut args = vec!["tts", "test", "--text", contract::sample(p)];
+        if p.get("profile_voice").is_some() {
+            args.extend(["--assistant", p["agent_target"].as_str().unwrap()]);
+        }
+        let r = health::child(bin, &args, 90);
         steps.push(json!({"name":"voice_test","ok":r.is_ok(),"code":if r.is_ok(){0}else{1}}));
         r.map_err(|_| "voice test failed")?
     }
@@ -453,6 +550,16 @@ mod tests {
             "lang":"en-us","speed":1.2,"voice":"af_heart",
             "model_path":"saved-model","voices_path":"saved-voices"});
         let plan = json!({"tts":"piper","language":"English","speak_mode":"final_only","attention_enabled":false});
+        for bad in [json!(false), json!(null), json!("off"), json!(1)] {
+            assert_eq!(
+                voice_profile(&catalog, &json!({"speech_enabled": bad}), &plan)["speech_enabled"],
+                false
+            );
+        }
+        assert_eq!(
+            voice_profile(&catalog, &json!({}), &plan)["speech_enabled"],
+            true
+        );
         let cfg = voice_profile(&catalog, &raw, &plan);
         for (key, value) in raw.as_object().unwrap() {
             if key != "tts" {

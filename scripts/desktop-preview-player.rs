@@ -21,7 +21,7 @@ mod mac {
     const PENDING: u8 = 1;
     const BEFORE: u8 = 2;
     const AFTER: u8 = 3;
-    const LIMIT: u64 = 96_000 * 2 * 60 + 4096;
+    const LIMIT: usize = 96_000 * 2 * 60 + 4096;
 
     define_class!(
         // SAFETY: NSObject permits subclassing. All delegate state is atomic.
@@ -46,16 +46,28 @@ mod mac {
         }
     );
 
-    pub fn play(reader: impl Read, validate: bool, device: Option<&str>, volume: f32) -> u8 {
-        let mut input = Vec::new();
-        if reader.take(LIMIT + 1).read_to_end(&mut input).is_err()
-            || !(44..=LIMIT as usize).contains(&input.len())
-            || &input[..4] != b"RIFF"
-            || &input[8..12] != b"WAVE"
-        {
-            return BEFORE;
+    fn read_wave(mut reader: impl Read) -> Option<Vec<u8>> {
+        let mut header = [0; 12];
+        reader.read_exact(&mut header).ok()?;
+        let size = (u32::from_le_bytes(header[4..8].try_into().ok()?) as usize).checked_add(8)?;
+        if !(44..=LIMIT).contains(&size) || &header[..4] != b"RIFF" || &header[8..] != b"WAVE" {
+            return None;
         }
-        let data = NSData::with_bytes(&input);
+        let mut bytes = vec![0; size];
+        bytes[..header.len()].copy_from_slice(&header);
+        reader.read_exact(&mut bytes[header.len()..]).ok()?;
+        // The worker closes stdin immediately after one complete RIFF frame.
+        match reader.read_exact(&mut [0]) {
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Some(bytes),
+            _ => None,
+        }
+    }
+
+    pub fn play(reader: impl Read, validate: bool, device: Option<&str>, volume: f32) -> u8 {
+        let Some(input) = read_wave(reader) else {
+            return BEFORE;
+        };
+        let data = NSData::from_vec(input);
         // SAFETY: The NSData owns the bytes and the initialized player is used
         // only on this thread. Keep its weak delegate alive until detached.
         unsafe {
@@ -112,16 +124,45 @@ mod mac {
         }
     }
 
-    #[test]
-    fn verifies_mono_wav_without_playback() {
+    #[cfg(test)]
+    fn silent_wav() -> Vec<u8> {
         // 100 ms of silent PCM at 8 kHz, 16 bits per sample.
         let mut wav = b"RIFF\x64\x06\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x40\x06\0\0".to_vec();
         wav.resize(44 + 1600, 0);
+        wav
+    }
+
+    #[test]
+    fn verifies_mono_wav_without_playback() {
+        let mut wav = silent_wav();
         autoreleasepool(|_| {
             assert_eq!(play(&wav[..], true, None, 1.), 0);
             assert_eq!(play(&wav[..22], true, None, 1.), BEFORE);
             wav[0] = 0;
             assert_eq!(play(&wav[..], true, None, 1.), BEFORE);
+        });
+    }
+
+    #[test]
+    fn accepts_one_wave_from_file_or_fragmented_stream() {
+        let mut wav = silent_wav();
+        let mut file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut file, &wav).unwrap();
+        std::io::Seek::rewind(&mut file).unwrap();
+        autoreleasepool(|_| {
+            assert_eq!(play(file, true, None, 1.), 0);
+            let fragments = (&wav[..5]).chain(&wav[5..89]).chain(&wav[89..]);
+            assert_eq!(play(fragments, true, None, 1.), 0);
+            assert_eq!(play(&wav[..wav.len() - 1], true, None, 1.), BEFORE);
+            wav.push(0);
+            assert_eq!(
+                play(&wav[..], true, None, 1.),
+                BEFORE,
+                "extra bytes after RIFF"
+            );
+            wav.pop();
+            wav[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+            assert_eq!(play(&wav[..], true, None, 1.), BEFORE, "oversize RIFF");
         });
     }
 }

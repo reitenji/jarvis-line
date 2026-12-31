@@ -1,5 +1,5 @@
 //! macOS-specific voice integration and scheduled desktop actions.
-use super::{Command, Result, Runtime, Stdio, Value, json, millis};
+use super::{Result, Runtime, Value, json, millis};
 
 /// Gate path-dependent actions on the official DMG (including macOS's
 /// numbered mounts) and in Gatekeeper's temporary app relocation folder.
@@ -45,7 +45,10 @@ impl Runtime {
     }
 
     pub(super) fn mac_voices(&self, cfg: &Value) -> Result<Value> {
-        let view = self.json(&["setup", "inspect", "--json"], None)?;
+        let mut view = self.json(&["setup", "inspect", "--json"], None)?;
+        if let Some(tts) = super::first_voice(&view, false) {
+            view["current"]["tts"] = tts.into();
+        }
         let mut current = json!({"fallback_tts":null,"voice":"bm_george:70,bm_lewis:30",
             "lang":"en-gb","speed":1.08,"warm_tts":true,"warm_tts_text":"Ready.",
             "system_rate":null,"system_voice":null});
@@ -89,19 +92,9 @@ impl Runtime {
         opts["fallback_tts"] = fallback.into();
         let mut voices = vec![Value::Null];
         let system = super::voice_field(tts, "system_voice");
-        let output = system
-            .then(|| {
-                Command::new("/usr/bin/say")
-                    .args(["-v", "?"])
-                    .stdin(Stdio::null())
-                    .output()
-                    .ok()
-                    .filter(|out| out.status.success())
-            })
-            .flatten();
-        if let Some(out) = &output {
-            let listing = String::from_utf8_lossy(&out.stdout);
-            voices.extend(voice_names(&listing).map(Value::from));
+        let output = system.then(system_voices).flatten();
+        if let Some(names) = &output {
+            voices.extend(names.iter().map(|(name, _)| Value::from(name.clone())));
         }
         opts["system_voice"] = voices.into();
         let mut list = self.json(&["voice", "list", "--json"], None)?;
@@ -120,25 +113,26 @@ impl Runtime {
     }
 }
 
-// `say -v ?` lines end with a locale and a sample after '#'. Preserve spaces
-// in names such as "Samantha (Enhanced)".
-fn voice_names(listing: &str) -> impl Iterator<Item = &str> {
-    listing.lines().filter_map(|line| {
-        let fields = line.split_once('#')?.0.trim_end();
-        let (name, _) = fields.rsplit_once(char::is_whitespace)?;
-        let name = name.trim();
-        (!name.is_empty()).then_some(name)
-    })
+#[path = "../../../../native/src/macos_voices.rs"]
+mod macos_voices;
+
+pub(super) fn system_voices() -> Option<Vec<(String, String)>> {
+    let mut voices = macos_voices::installed()?;
+    for (_, code) in &mut voices {
+        *code = language_name(code);
+    }
+    Some(voices)
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn voice_labels_keep_spaces() {
-        assert_eq!(
-            super::voice_names("Samantha (Enhanced)   en_US  # Hello\nAva    en_UK # Test\n")
-                .collect::<Vec<_>>(),
-            ["Samantha (Enhanced)", "Ava"]
-        );
+fn language_name(code: &str) -> String {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{NSLocale, NSString};
+        // Profile language names are in English, regardless of the Mac's UI language.
+        let locale = NSLocale::localeWithLocaleIdentifier(&NSString::from_str("en"));
+        if let Some(name) = locale.localizedStringForLanguageCode(&NSString::from_str(code)) {
+            return name.to_string();
+        }
     }
+    code.to_owned()
 }

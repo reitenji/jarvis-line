@@ -140,6 +140,9 @@ pub fn init(p: &Paths, bin: &Path, a: &[&str], default_only: bool) -> R<u8> {
     let mut args = vec![target, "--language", &lang];
     crate::instructions::snippet(&args.iter().map(OsString::from).collect::<Vec<_>>())
         .ok_or("invalid instructions target")?;
+    p.preflight()?;
+    let mut changes = io::Changes::default();
+    let mut edits = json!({});
     if p.raw()?.1.is_none() {
         let id = if lang == "English" && backend(p, bin, "kokoro", &c).is_ok() {
             "kokoro"
@@ -147,13 +150,18 @@ pub fn init(p: &Paths, bin: &Path, a: &[&str], default_only: bool) -> R<u8> {
             "system"
         };
         backend(p, bin, id, &c)?;
-        p.save(&json!({"tts":id,"line_language":lang}), None, false)?;
+        edits = json!({"tts":id,"line_language":lang});
     }
     if hook {
-        hooks::edit(p, bin, true)?;
+        hooks::stage(&mut changes, p, bin, true)?;
+        edits["integration_codex_enabled"] = true.into();
     }
     if claude {
-        super::claude::install(p, bin)?;
+        super::claude::stage(&mut changes, p, bin)?;
+        edits["integration_claude_enabled"] = true.into();
+    }
+    if !edits.as_object().unwrap().is_empty() {
+        p.save_with(changes, &edits, None, false)?;
     }
     if !default_only && !skip {
         if apply {
@@ -170,7 +178,7 @@ pub fn init(p: &Paths, bin: &Path, a: &[&str], default_only: bool) -> R<u8> {
     }
     lifecycle(bin, "start")?;
     if test {
-        runtime::test_speech(&p.effective()?, "Jarvis line setup is ready.")?
+        runtime::test_speech(&p.effective()?, "This is a voice preview.")?
     }
     Ok(0)
 }

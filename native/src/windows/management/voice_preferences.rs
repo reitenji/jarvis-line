@@ -11,11 +11,12 @@ use std::{
     process::{Command, Stdio},
 };
 
-fn system_voices() -> R<Vec<String>> {
+pub(super) fn system_voices() -> R<std::collections::BTreeMap<String, String>> {
     let exe = io::system_dir()?.join("WindowsPowerShell/v1.0/powershell.exe");
     let script = concat!("$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); ",
         "Add-Type -AssemblyName System.Speech; $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; ",
-        "try { $names=@($s.GetInstalledVoices() | Where-Object Enabled | ForEach-Object {$_.VoiceInfo.Name}); ",
+        "try { $names=@{}; $s.GetInstalledVoices() | Where-Object Enabled | ForEach-Object { ",
+        "$c=$_.VoiceInfo.Culture; $names[$_.VoiceInfo.Name]=[string]$c.EnglishName.Split('(')[0].Trim() }; ",
         "ConvertTo-Json -Compress -InputObject $names } finally {$s.Dispose()}");
     let out = Command::new(exe)
         .args([
@@ -86,11 +87,11 @@ pub fn inspect(p: &Paths, bin: &Path) -> R<Value> {
     let mut options = options(p, bin, &cfg);
     let voices = system_voices();
     let mut names = vec![Value::Null];
-    names.extend(voices.as_ref().into_iter().flatten().map(|s| json!(s)));
+    names.extend(voices.as_ref().into_iter().flatten().map(|(s, _)| json!(s)));
     options["system_voice"] = names.into();
     Ok(
         json!({"tts":cfg["tts"],"values":values(&cfg),"options":options,
-        "voice_list_error":voices.err(),"models":[models::row(p,"piper",&cfg)?,models::row(p,"kokoro",&cfg)?]}),
+        "system_languages":voices.as_ref().ok(),"voice_list_error":voices.as_ref().err(),"models":[models::row(p,"piper",&cfg)?,models::row(p,"kokoro",&cfg)?]}),
     )
 }
 pub fn apply(p: &Paths, bin: &Path, request: &Value) -> R<()> {
@@ -112,7 +113,7 @@ pub fn apply(p: &Paths, bin: &Path, request: &Value) -> R<()> {
         let valid = if key == "system_voice" {
             value.is_null()
                 || value.as_str().is_some_and(|name| {
-                    system_voices().is_ok_and(|voices| voices.iter().any(|s| s == name))
+                    system_voices().is_ok_and(|voices| voices.contains_key(name))
                 })
         } else {
             options[key]

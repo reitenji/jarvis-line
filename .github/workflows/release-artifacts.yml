@@ -3,7 +3,9 @@ name: Release Artifacts
 on:
   push:
     tags:
-      - "v*"
+      - "macos-v*"
+      - "windows-v*"
+      - "linux-v*"
 
 permissions:
   contents: read
@@ -14,6 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       commit: ${{ steps.identity.outputs.commit }}
+      platform: ${{ steps.identity.outputs.platform }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,12 +30,16 @@ jobs:
         run: |
           commit=$(bash .github/release/release.sh verify)
           cargo run --locked --manifest-path tools/checks/Cargo.toml -- version "$GITHUB_REF_NAME"
+          bash .github/release/test-release.sh
+          echo "platform=${GITHUB_REF_NAME%%-v*}" >> "$GITHUB_OUTPUT"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
   portable:
+    if: needs.verify.outputs.platform != 'macos'
     needs: verify
     uses: ./.github/workflows/native-cli.yml
     with:
+      platform: ${{ needs.verify.outputs.platform }}
       checkout_commit: ${{ needs.verify.outputs.commit }}
       verify_models: true
       upload_archives: true
@@ -66,6 +73,7 @@ jobs:
           if-no-files-found: error
 
   macos:
+    if: needs.verify.outputs.platform == 'macos'
     needs: verify
     runs-on: macos-latest
     steps:
@@ -87,6 +95,10 @@ jobs:
           if-no-files-found: error
 
   publish:
+    if: >-
+      !cancelled() && needs.verify.result == 'success' && needs.native-sbom.result == 'success' &&
+      ((needs.verify.outputs.platform == 'macos' && needs.macos.result == 'success' && needs.portable.result == 'skipped') ||
+       (needs.verify.outputs.platform != 'macos' && needs.portable.result == 'success' && needs.macos.result == 'skipped'))
     needs: [verify, native-sbom, portable, macos]
     concurrency:
       group: release-artifacts-${{ github.ref }}
@@ -106,14 +118,24 @@ jobs:
         shell: bash
         run: |
           mkdir release-assets
-          for archive in JarvisLine-linux-{x86_64,aarch64}.tar.gz JarvisLine-windows-x86_64.zip; do
-            mv "release-input/$archive/$archive" release-assets/
-          done
-          mv release-input/windows-installer/JarvisLine-Windows-x64-Setup.msi release-assets/
           mv release-input/native-rust-sbom/jarvis-line.spdx.json release-assets/
-          mv release-input/macos-artifacts/JarvisLine-macOS.dmg{,.sha256} release-assets/
+          case "$GITHUB_REF_NAME" in
+            macos-v*)
+              mv release-input/macos-artifacts/JarvisLine-macOS.dmg{,.sha256} release-assets/
+              (cd release-assets && sha256sum -- JarvisLine-macOS.dmg | cmp - JarvisLine-macOS.dmg.sha256)
+              ;;
+            windows-v*)
+              archive=JarvisLine-windows-x86_64.zip
+              mv "release-input/$archive/$archive" release-input/windows-installer/JarvisLine-Windows-x64-Setup.msi release-assets/
+              ;;
+            linux-v*)
+              for archive in JarvisLine-linux-{x86_64,aarch64}.tar.gz; do
+                mv "release-input/$archive/$archive" release-assets/
+              done
+              ;;
+            *) exit 1 ;;
+          esac
           cd release-assets
-          sha256sum -- JarvisLine-macOS.dmg | cmp - JarvisLine-macOS.dmg.sha256
           LC_ALL=C
           sha256sum -- * > SHA256SUMS
       - name: Publish missing assets for the verified commit

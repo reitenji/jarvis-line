@@ -7,7 +7,7 @@ pub(crate) const BACKENDS: [&str; 5] = ["kokoro", "system", "macos", "command", 
 #[path = "setup_language.rs"]
 mod names;
 pub(crate) use names::language;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn valid_quiet_hours(value: &str) -> bool {
     fn clock(s: &str) -> bool {
         s.trim().split_once(':').is_some_and(|(h, m)| {
@@ -57,6 +57,8 @@ pub(crate) fn plan(mut p: Value) -> R<Value> {
                 "speak_mode",
                 "agent_target",
                 "instruction_scope",
+                "instruction_mode",
+                "profile_voice",
                 "project_path",
             ]
             .contains(&k.as_str())
@@ -142,6 +144,20 @@ pub(crate) fn plan(mut p: Value) -> R<Value> {
             return Err(format!("invalid {k}: {val}"));
         }
     }
+    if p.get("profile_voice").is_some() || p.get("instruction_mode").is_some() {
+        let mode = p["instruction_mode"].as_str().unwrap_or_default();
+        let agent = p["agent_target"].as_str().unwrap_or_default();
+        let profile =
+            json!([{"agent":agent, "language":p["language"], "voice":p["profile_voice"]}]);
+        if !matches!(mode, "automatic" | "manual" | "off")
+            || (agent == "antigravity" && (cfg!(windows) || mode != "manual"))
+            || (mode != "manual" && p["instruction_scope"] != "global")
+            || p["profile_voice"]["tts"] != p["tts"]
+            || !crate::speech_profiles::valid(&profile)
+        {
+            return Err("Invalid assistant voice or instruction mode.".into());
+        }
+    }
     for k in bools {
         if p.get(k).is_none() {
             p[k] = json!(k == "start_runtime")
@@ -189,4 +205,43 @@ pub(crate) fn plan(mut p: Value) -> R<Value> {
         }
     }
     Ok(p)
+}
+
+// Guided desktop setup owns one assistant. Only a fresh installation also
+// needs playback defaults. A CLI plan without a profile keeps the legacy path.
+pub(crate) fn apply_profile(cfg: &mut Value, p: &Value, existing: Option<&Value>) -> R<()> {
+    let Some(voice) = p.get("profile_voice") else {
+        return Ok(());
+    };
+    let agent = p["agent_target"].as_str().ok_or("Missing assistant")?;
+    let lang = p["language"].as_str().ok_or("Missing language")?;
+    if let Some(saved) = existing {
+        *cfg = saved.clone();
+    } else {
+        cfg.as_object_mut()
+            .unwrap()
+            .extend(voice.as_object().ok_or("Missing voice")?.clone());
+        if agent != "codex" {
+            cfg["integration_codex_enabled"] = false.into();
+        }
+    }
+    crate::speech_profiles::pin_voice(cfg, agent, lang, voice)?;
+    // Re-running guided setup needs fresh evidence even for the same voice.
+    cfg[format!("integration_{agent}_delivery_since_ms")] = (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64)
+        .into();
+    if agent != "antigravity" {
+        cfg[format!("integration_{agent}_instruction_mode")] = p["instruction_mode"].clone();
+    }
+    Ok(())
+}
+
+pub(crate) fn sample(p: &Value) -> &'static str {
+    if p.get("profile_voice").is_some() {
+        crate::speech_profiles::sample(p["language"].as_str().unwrap_or_default())
+    } else {
+        "This is a voice preview."
+    }
 }

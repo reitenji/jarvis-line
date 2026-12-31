@@ -3,7 +3,7 @@ use gpui::{App, Bounds, DisplayId, Pixels, Size, point, px, size};
 use tray_icon::{Rect, TrayIcon};
 
 fn panel_size() -> Size<Pixels> {
-    size(px(368.), px(454.))
+    size(px(368.), px(352.))
 }
 
 pub(super) fn panel(tray: &TrayIcon, rect: Rect, cx: &App) -> (Option<DisplayId>, Bounds<Pixels>) {
@@ -70,10 +70,10 @@ mod tests {
 
     #[test]
     fn a_short_screen_opens_beside_an_overflow_icon_if_possible() {
-        let screen = Bounds::new(point(px(0.), px(0.)), size(px(960.), px(500.)));
-        let right = icon(888., 420.);
+        let screen = Bounds::new(point(px(0.), px(0.)), size(px(960.), px(400.)));
+        let right = icon(888., 320.);
         assert_eq!(place(screen, right).right(), right.left() - px(8.));
-        let left = icon(72., 420.);
+        let left = icon(72., 320.);
         assert_eq!(place(screen, left).left(), left.right() + px(8.));
     }
 
@@ -81,8 +81,8 @@ mod tests {
     fn monitor_left_of_primary_and_bottom_taskbar() {
         let screen = Bounds::new(point(px(-1920.), px(0.)), size(px(1920.), px(1040.)));
         let bounds = place(screen, icon(-20., 1060.));
-        assert_eq!(bounds.origin, point(px(-376.), px(578.)));
-        assert_eq!(bounds.size, size(px(368.), px(454.)));
+        assert_eq!(bounds.origin, point(px(-376.), px(680.)));
+        assert_eq!(bounds.size, size(px(368.), px(352.)));
     }
 
     #[test]
@@ -92,7 +92,7 @@ mod tests {
         assert_eq!(place(screen, menu).origin, point(px(666.), px(32.)));
         assert_eq!(
             place(screen, icon(20., 500.)).origin,
-            point(px(48.), px(273.))
+            point(px(48.), px(324.))
         );
     }
 
@@ -101,13 +101,13 @@ mod tests {
         let screen = Bounds::new(point(px(320.5), px(-853.5)), size(px(1280.), px(853.5)));
         assert_eq!(
             place(screen, icon(1620., -80.)).origin,
-            point(px(1224.5), px(-462.))
+            point(px(1224.5), px(-360.))
         );
     }
 
     #[test]
     fn never_clamp_against_an_inverted_range() {
-        let screen = Bounds::new(point(px(-100.), px(-440.)), size(px(302.), px(413.)));
+        let screen = Bounds::new(point(px(-100.), px(-440.)), size(px(302.), px(333.)));
         assert_eq!(place(screen, icon(-98., -22.)), screen);
     }
 }

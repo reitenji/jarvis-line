@@ -148,3 +148,45 @@ fn invalid_args_do_not_succeed_or_reach_any_interpreter() {
         assert!(!run(t.path(), args).status.success(), "{args:?}");
     }
 }
+
+#[test]
+fn unchanged_instructions_preserve_the_selected_language() {
+    let t = tempfile::tempdir().unwrap();
+    let h = t.path();
+    let installed = run(h, &["instructions", "install", "--language", "Turkish"]);
+    assert!(installed.status.success(), "{installed:?}");
+    let read = || run(h, &["config", "get", "line_language"]).stdout;
+    let original = read();
+    assert!(String::from_utf8_lossy(&original).contains("Turkish"));
+    let contents = fs::read(h.join("AGENTS.md")).unwrap();
+    assert!(run(h, &["instructions", "install"]).status.success());
+    assert_eq!(contents, fs::read(h.join("AGENTS.md")).unwrap());
+    assert_eq!(read(), original);
+}
+
+#[test]
+fn instruction_sync_checks_config_first_and_preserves_implicit_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = dir.path();
+    let hooks = h.join(".codex/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let cfg = hooks.join("jarvis_line_config.json");
+    fs::write(&cfg, b"{").unwrap();
+    for _ in 0..2 {
+        assert!(!run(h, &["instructions", "install"]).status.success());
+        assert!(!h.join("AGENTS.md").exists());
+    }
+    let clean = tempfile::tempdir().unwrap();
+    let h = clean.path();
+    assert!(run(h, &["config", "set", "line_language", "Turkish"])
+        .status
+        .success());
+    assert!(run(h, &["instructions", "install"]).status.success());
+    assert!(fs::read_to_string(h.join("AGENTS.md"))
+        .unwrap()
+        .contains("Turkish"));
+    assert!(
+        String::from_utf8_lossy(&run(h, &["config", "get", "line_language"]).stdout)
+            .contains("Turkish")
+    );
+}

@@ -17,21 +17,23 @@ mod update;
 
 mod files {
     use super::*;
+    pub(super) use crate::location::Area::{Logs as LOGS, Runtime as RUNTIME};
+    use crate::location::{active_path, Area};
     use std::{
         fs::File,
         io::Read,
         path::PathBuf,
         time::{SystemTime, UNIX_EPOCH},
     };
-    pub(super) const HOOKS: &str = ".codex/hooks";
     pub(super) const QUEUE: &str = "jarvis_line_audio_queue.json";
     pub(super) fn hooks() -> Result<PathBuf> {
-        Ok(managed::known(false).map_err(io::Error::other)?.join(HOOKS))
+        active_path(RUNTIME).map_err(io::Error::other)
     }
-    pub(super) fn read(_: &str, name: &str) -> Result<Option<File>> {
-        managed::source(&hooks()?.join(name)).map_err(io::Error::other)
+    pub(super) fn read(area: Area, name: &str) -> Result<Option<File>> {
+        managed::source(&active_path(area).map_err(io::Error::other)?.join(name))
+            .map_err(io::Error::other)
     }
-    pub(super) fn object(dir: &str, name: &str) -> Result<Option<Value>> {
+    pub(super) fn object(dir: Area, name: &str) -> Result<Option<Value>> {
         let Some(file) = read(dir, name)? else {
             return Ok(None);
         };
@@ -63,7 +65,9 @@ mod files {
         // Deny sharing on the writer's own lock file until truncation finishes.
         let _lock =
             managed::lock(&dir.join(".jarvis_line_trace.lock")).map_err(io::Error::other)?;
-        let path = dir.join("jarvis_line_trace.jsonl");
+        let path = active_path(LOGS)
+            .map_err(io::Error::other)?
+            .join("jarvis_line_trace.jsonl");
         if managed::source(&path).map_err(io::Error::other)?.is_some() {
             managed::lock(&path).map_err(io::Error::other)?.set_len(0)?;
         }

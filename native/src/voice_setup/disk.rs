@@ -9,10 +9,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub const MARK: &str = ".jarvis-line-owned";
 pub fn data_path(h: &Path) -> PathBuf {
-    #[cfg(target_os = "linux")]
-    return jarvis_line_native::linux_paths::data_dir(h);
-    #[cfg(not(target_os = "linux"))]
-    h.join("Library/Application Support/Jarvis Line")
+    jarvis_line_native::paths::Layout::for_home(h).data
 }
 pub fn bad(s: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, s.into())

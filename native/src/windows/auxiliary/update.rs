@@ -6,7 +6,9 @@ use std::{
 };
 
 const HINT: &str = "Open https://github.com/reitenji/jarvis-line/releases and download the Windows MSI for an installed copy or the ZIP for a portable copy.";
-const API: &str = "https://api.github.com/repos/reitenji/jarvis-line/releases/latest";
+#[path = "../../release_feed.rs"]
+mod feed;
+const API: &str = "https://api.github.com/repos/reitenji/jarvis-line/releases?per_page=50";
 fn version(s: &str) -> Option<[u64; 3]> {
     let fields: Vec<_> = s
         .strip_prefix('v')
@@ -38,7 +40,7 @@ fn latest() -> Result<[u64; 3]> {
             "--max-time",
             "8",
             "--max-filesize",
-            "131072",
+            "4194304",
             API,
         ])
         .env_clear()
@@ -56,17 +58,19 @@ fn latest() -> Result<[u64; 3]> {
         .stdout
         .take()
         .ok_or_else(|| io::Error::other("missing response"))?
-        .take(131073)
+        .take(4194305)
         .read_to_end(&mut body);
-    if read.is_err() || body.len() > 131072 {
+    if read.is_err() || body.len() > 4194304 {
         let _ = child.kill();
     }
     let ok = child.wait()?.success();
     read?;
-    if !ok || body.len() > 131072 {
+    if !ok || body.len() > 4194304 {
         return Err(io::Error::other("release unavailable"));
     }
-    let v: Value = serde_json::from_slice(&body)?;
+    let releases: Value = serde_json::from_slice(&body)?;
+    let v = feed::platform_release(&releases, "windows-v")
+        .ok_or_else(|| io::Error::other("no Windows release"))?;
     if !v["assets"].as_array().is_some_and(|a| {
         a.iter()
             .any(|v| v["name"] == "JarvisLine-windows-x86_64.zip")
@@ -75,6 +79,7 @@ fn latest() -> Result<[u64; 3]> {
     }
     v["tag_name"]
         .as_str()
+        .and_then(|t| t.strip_prefix("windows-v"))
         .and_then(version)
         .ok_or_else(|| io::Error::other("unsupported release tag"))
 }
@@ -86,7 +91,7 @@ pub(super) fn release() -> Result<String> {
 
 pub(super) fn status(tag: &str) -> Option<Value> {
     let latest = version(tag)?;
-    Some(json!({"latest":tag,"available":latest > version(env!("CARGO_PKG_VERSION"))?}))
+    Some(json!({"latest":tag,"available":latest > version(env!("JARVIS_VERSION"))?}))
 }
 
 pub(super) fn run(rest: &[OsString]) -> Result<u8> {
@@ -96,7 +101,7 @@ pub(super) fn run(rest: &[OsString]) -> Result<u8> {
     };
     match action.to_str() {
         Some("check") if rest.is_empty() || rest == [OsString::from("--json")] => {
-            let current = env!("CARGO_PKG_VERSION");
+            let current = env!("JARVIS_VERSION");
             let structured = !rest.is_empty();
             if !structured {
                 println!("Current version: {current}");

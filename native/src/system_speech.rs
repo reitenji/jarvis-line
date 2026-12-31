@@ -257,6 +257,12 @@ mod tests {
             cmd.get_args().collect::<Vec<_>>(),
             ["-v", "Daniel", "-r", "191"]
         );
+        // Check the actual bytes sent through the worker pipe independently of TTS.
+        let input = dir.join("input");
+        let mut tee = Command::new("/usr/bin/tee");
+        tee.arg(&input);
+        speak(tee, text.clone(), Instant::now() + TIMEOUT).unwrap();
+        assert_eq!(fs::read(input).unwrap(), sample.as_bytes());
         let path = dir.join("sample.wav");
         cmd.arg("-o").arg(&path).arg("--data-format=LEI16@22050");
         let result = speak(cmd, text, Instant::now() + TIMEOUT);
@@ -282,9 +288,21 @@ mod tests {
         result.unwrap();
         let wave = wave.unwrap();
         assert!(wave.starts_with(b"RIFF") && &wave[8..12] == b"WAVE" && wave.len() > 44);
+        // Independent system renders can vary at sample level. Check the PCM
+        // format and duration against the legacy invocation, not exact samples.
+        let pcm = |bytes: &[u8]| {
+            let fmt = bytes.windows(4).position(|w| w == b"fmt ").unwrap();
+            let data = bytes.windows(4).position(|w| w == b"data").unwrap();
+            let len = u32::from_le_bytes(bytes[data + 4..data + 8].try_into().unwrap()) as usize;
+            assert!(bytes[data + 8..data + 8 + len].iter().any(|&b| b != 0));
+            (bytes[fmt + 8..fmt + 24].to_vec(), len)
+        };
+        let (format, len) = pcm(&wave);
+        let (legacy_format, legacy_len) = pcm(&expected);
+        assert_eq!(format, legacy_format);
         assert!(
-            wave == expected,
-            "file output differs from the existing provider"
+            len.abs_diff(legacy_len) <= legacy_len / 20,
+            "{len} vs {legacy_len}"
         );
     }
 }

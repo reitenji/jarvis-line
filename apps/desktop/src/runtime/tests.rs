@@ -31,6 +31,39 @@ fn packaged_runtime_reports_desktop_state() {
                 .is_some_and(|arr| { arr.iter().any(|item| item["id"] == "piper") })
         );
     }
+    let profiles = cli
+        .execute(Action::ProfileVoices)
+        .expect("read profile choices");
+    assert!(profiles["items"].is_array());
+    #[cfg(target_os = "macos")]
+    {
+        let system = profiles["system"].as_array().expect("Mac voice names");
+        let languages = profiles["languages"]
+            .as_object()
+            .expect("Mac voice languages");
+        assert!(!system.is_empty());
+        assert_eq!(system.len(), languages.len());
+        for name in system {
+            assert!(languages[name.as_str().unwrap()].is_string());
+        }
+    }
+    let cfg = json!({"speech_profiles":[{"agent":"codex","language":"Turkish","pinned":true,"style":"Warm","instructions":"Keep sentences short."}]});
+    let text = cli
+        .execute(Action::instructions(Assistant::Codex, &cfg))
+        .unwrap();
+    assert_eq!(
+        text.as_str().unwrap(),
+        Action::instruction_preview(Assistant::Codex, &cfg)
+    );
+    let body = text
+        .as_str()
+        .unwrap()
+        .split_once("<!-- jarvis-line:end -->")
+        .unwrap()
+        .0;
+    assert!(
+        body.contains("Turkish") && body.contains("Warm") && body.contains("Keep sentences short.")
+    );
     let outputs = cli.execute(Action::Devices).expect("read playback devices");
     for device in outputs["devices"].as_array().expect("device catalog") {
         assert!(device["name"].is_string());
@@ -71,7 +104,7 @@ fn packaged_runtime_reports_desktop_state() {
             .contains("codex plugin marketplace add")
     );
     let text = cli
-        .execute(Action::Instructions(Assistant::Codex, "English".into()))
+        .execute(Action::instructions(Assistant::Codex, &json!({})))
         .expect("read instructions");
     assert!(text.as_str().unwrap().contains("Jarvis line:"));
     let integrations = cli
@@ -79,7 +112,7 @@ fn packaged_runtime_reports_desktop_state() {
         .expect("read integration state");
     assert!(integrations["claude"]["enabled"].is_boolean());
     let claude = cli
-        .execute(Action::Instructions(Assistant::Claude, "English".into()))
+        .execute(Action::instructions(Assistant::Claude, &json!({})))
         .expect("read Claude Code instructions");
     assert!(claude.as_str().unwrap().contains("Jarvis line:"));
 }
@@ -121,7 +154,7 @@ fn draft() -> Value {
     json!({
         "line_language":"English","tts":"system","speak_mode":"final_only",
         "speech_enabled":true,"attention_enabled":false,"quiet_hours":"",
-        "max_spoken_chars":240,"max_queue_size":8,"speak_without_prefix":false,
+        "max_spoken_chars":240,"max_queue_size":8,
         "command_editor":"","volume_percent":70,"final_chime_enabled":true,
         "chime_volume_percent":20,"maintenance":{"update_check_enabled":false,
         "update_check_interval_hours":48,"cleanup_enabled":true,"cleanup_interval_hours":168}
@@ -130,32 +163,58 @@ fn draft() -> Value {
 
 #[test]
 fn integration_patch_is_minimal_and_does_not_copy_registration() {
-    let before = json!({"codex":{"registered":true,"enabled":true,"speak_mode":"inherit","subagents":true},
-        "claude":{"registered":false,"enabled":false,"speak_mode":"inherit","subagents":false}});
+    let before = json!({"integration_codex_enabled":true,"integration_claude_enabled":false,"integration_codex_max_spoken_chars":240});
     let mut after = before.clone();
-    after["claude"]["enabled"] = true.into();
+    after["integration_claude_enabled"] = true.into();
+    after["integration_codex_max_spoken_chars"] = 120.into();
     let mut fresh = before.clone();
-    fresh["codex"]["subagents"] = false.into();
+    fresh["integration_codex_enabled"] = false.into();
     let request = json!({"before":before,"changes":after});
-    let mut modes = after.clone();
-    modes["claude"]["speak_mode"] = "commentary_and_final".into();
-    modes["codex"]["speak_mode"] = "off".into();
-    let multi = json!({"before":before,"changes":modes});
+    let edits = settings::changes(&request, &fresh).unwrap();
     assert_eq!(
-        settings::integration_edits(&multi, &fresh).unwrap(),
-        json!({"codex":{"speak_mode":"off"},"claude":{"enabled":true,"speak_mode":"commentary_and_final"}})
+        settings::patch(&edits).unwrap(),
+        json!({"integration_claude_enabled":true,"integration_codex_max_spoken_chars":120})
     );
-    let mut conflict = fresh.clone();
-    conflict["claude"]["speak_mode"] = "final_only".into();
-    assert!(settings::integration_edits(&multi, &conflict).is_err());
-    assert_eq!(
-        settings::integration_edits(&request, &fresh).unwrap(),
-        json!({"claude":{"enabled":true}})
-    );
-    after["codex"]["registered"] = false.into();
-    assert!(
-        settings::integration_edits(&json!({"before":before,"changes":after}), &fresh).is_err()
-    );
+    fresh["integration_codex_max_spoken_chars"] = 180.into();
+    assert!(settings::changes(&request, &fresh).is_err());
+    assert!(settings::patch(&json!({"integration_codex_registered":true})).is_err());
+    assert!(settings::patch(&json!({"integration_codex_enabled":"true"})).is_err());
+}
+
+#[test]
+fn setup_passes_only_the_reviewed_profile_and_detects_an_outdated_voice() {
+    let mut live = draft();
+    live["speech_profiles"] = json!([]);
+    live["integration_claude_instruction_mode"] = "manual".into();
+    let mut request = live.clone();
+    request["before"] = live.clone();
+    request["agent_target"] = "claude".into();
+    request["instruction_mode"] = "automatic".into();
+    request["tts"] = "system".into();
+    request["voice"] = json!({"tts":"system","system_voice":"Yelda"});
+    request["line_language"] = "Turkish".into();
+    let review = settings::reviewed(&request, &live).unwrap();
+    let mut partial = live.clone();
+    partial["speech_profiles"] = json!([{
+        "agent":"claude","language":"Turkish","pinned":true,"voice":request["voice"]
+    }]);
+    partial["integration_claude_instruction_mode"] = "automatic".into();
+    assert!(settings::reviewed(&request, &partial).is_ok());
+    partial["speech_profiles"][0]["instructions"] = "An external edit.".into();
+    assert!(settings::reviewed(&request, &partial).is_err());
+    for windows in [true, false] {
+        let plan = make_plan(&review, windows).unwrap();
+        assert_eq!(plan["profile_voice"], request["voice"]);
+        assert_eq!(plan["instruction_mode"], "automatic");
+        assert!(plan.get("speech_profiles").is_none());
+    }
+    live["speech_profiles"] = json!([{"agent":"codex","language":"German","pinned":true}]);
+    assert!(settings::reviewed(&request, &live).is_ok());
+    live["speech_profiles"][0]["agent"] = "claude".into();
+    assert!(settings::reviewed(&request, &live).is_err());
+    live["speech_profiles"] = json!([]);
+    live["integration_claude_instruction_mode"] = "off".into();
+    assert!(settings::reviewed(&request, &live).is_err());
 }
 
 #[test]
@@ -383,4 +442,177 @@ fn invalid_actions_and_relative_runtime_paths_are_rejected_before_invocation() {
     assert!(resolve(&exe, relative.into_iter()).is_err());
     let absolute = ["--runtime".into(), exe.clone().into_os_string()];
     assert_eq!(resolve(&exe, absolute.into_iter()).unwrap(), exe);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn stop_speaking_uses_the_runtime_and_leaves_a_pause_intact() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let cli = tmp.path().join("runtime");
+    std::fs::write(
+        &cli,
+        r#"#!/bin/sh
+[ "$*" = "watcher --stop-speaking" ] || exit 1
+echo '{"silence_before_ms":123}'
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let runtime = Runtime(cli);
+    assert_eq!(
+        runtime.execute(Action::Interrupt(None)).unwrap(),
+        json!({"silence_before_ms":123})
+    );
+    assert!(runtime.execute(Action::Interrupt(Some(15))).is_err());
+}
+
+#[test]
+fn speech_profile_instructions_apply_only_to_the_spoken_line() {
+    let cfg = json!({"line_language":"English","speech_profiles":[
+        {"agent":"codex","language":"Turkish","pinned":true,"style":"Warm","instructions":"Use short sentences."}
+    ]});
+    let instructions = |agent, cfg: &Value| {
+        let Action::Instructions(text) = Action::instructions(agent, cfg) else {
+            unreachable!()
+        };
+        assert_eq!(text, Action::instruction_preview(agent, cfg));
+        text
+    };
+    let text = instructions(Assistant::Codex, &cfg);
+    assert!(
+        text.contains("Turkish") && text.contains("Warm") && text.contains("Use short sentences.")
+    );
+    let other = instructions(Assistant::Claude, &cfg);
+    assert!(other.contains("English") && !other.contains("Warm"));
+    assert!(text.contains("summarizing the actual result"));
+}
+
+#[test]
+fn assistant_switches_survive_save_reload_and_later_global_changes() {
+    let mut before =
+        json!({"speak_mode":"final_only","attention_enabled":true,"volume_percent":70});
+    crate::desktop_settings::populate(&mut before, &json!({}));
+    let mut draft = before.clone();
+    draft["integration_codex_request_kind"] = "input_required".into();
+    let request = json!({"before":before,"changes":draft});
+    let saved = patch(&changes(&request, &before).unwrap()).unwrap();
+    let mut reloaded = json!({"speak_mode":"commentary_and_final","attention_enabled":false});
+    crate::desktop_settings::populate(&mut reloaded, &saved);
+    assert_eq!(reloaded["integration_codex_attention_enabled"], true);
+    assert_eq!(reloaded["integration_codex_request_kind"], "input_required");
+    assert_eq!(reloaded["integration_codex_speak_mode"], "final_only");
+    assert_eq!(reloaded["integration_claude_attention_enabled"], false);
+    let mut concurrent = before.clone();
+    concurrent["integration_codex_attention_enabled"] = false.into();
+    assert!(changes(&request, &concurrent).is_err());
+}
+
+#[test]
+fn saving_a_profile_keeps_delivery_independent_from_playback_defaults() {
+    let live = json!({
+        "speech_profiles":[{"agent":"claude","language":"English","pinned":true}],
+        "integration_codex_speak_mode":"final_only",
+        "integration_codex_volume_percent":45,"integration_codex_max_spoken_chars":180,
+        "integration_codex_attention_enabled":true,
+        "integration_claude_volume_percent":65
+    });
+    let draft = json!({"speech_profiles":[live["speech_profiles"][0],{"agent":"codex","language":"Turkish","pinned":true}],
+        "integration_codex_speak_mode":"requests_only","volume_percent":15});
+    let patch = changes(&draft, &live).unwrap();
+    assert_eq!(patch["integration_codex_speak_mode"], "requests_only");
+    assert_eq!(patch["integration_codex_volume_percent"], 45);
+    assert_eq!(patch["integration_codex_max_spoken_chars"], 180);
+    assert_eq!(patch["integration_codex_attention_enabled"], true);
+    assert!(patch.get("integration_claude_volume_percent").is_none());
+    assert!(patch.get("integration_codex_enabled").is_none());
+}
+
+#[test]
+fn profile_checks_read_only_known_rules_without_copying_the_file() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("AGENTS.md");
+    let content = format!(
+        "Private words\n{}\nUse English for prose.",
+        Action::instruction_preview(Assistant::Codex, &json!({"line_language":"Turkish"}))
+    );
+    assert!(profile_checks::rules(&path).is_null());
+    std::fs::write(&path, &content).unwrap();
+    let details = profile_checks::rules(&path);
+    assert_eq!(details["languages"], json!(["Turkish"]));
+    assert!(!details.to_string().contains("Private"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+    std::fs::write(&path, "Only comment in English.\n").unwrap();
+    assert!(profile_checks::rules(&path).is_null());
+    std::fs::write(&path,"- Any `Jarvis line` must be written in English.\n- Any `Jarvis line` must be written in Turkish.").unwrap();
+    assert_eq!(
+        profile_checks::rules(&path)["languages"],
+        json!(["English", "Turkish"])
+    );
+    std::fs::write(&path, vec![b'x'; 1024 * 1024 + 1]).unwrap();
+    assert_eq!(profile_checks::rules(&path)["unreadable"], true);
+}
+
+#[test]
+fn codex_hook_check_distinguishes_direct_registration_from_trust() {
+    let cli = Path::new("/Applications/Speech App/bin/jarvis-line");
+    let mut data = json!({"data":[{"hooks":[
+        {"eventName":"sessionStart","enabled":true,"command":"other-tool session-start","trustStatus":"trusted"},
+        {"eventName":"sessionStart","enabled":true,"pluginId":"jarvis-line@jarvis-line","trustStatus":"trusted"},
+        {"eventName":"sessionStart","enabled":true,"command":"'/Applications/Speech App/bin/jarvis-line' session-start","trustStatus":"modified"},
+        {"eventName":"permissionRequest","enabled":false,"pluginId":"jarvis-line@jarvis-line","trustStatus":"trusted"}
+    ],"errors":[]}]});
+    let review = codex_hooks::summary(&data, cli).unwrap();
+    assert_eq!(review["session"], "modified");
+    assert_eq!(review["permission"], "disabled");
+    let status = review["summary"].as_str().unwrap();
+    assert!(status.contains("SessionStart · review changes"));
+    assert!(status.contains("PermissionRequest · disabled"));
+    assert!(!status.contains("Applications"));
+    data["data"][0]["hooks"].as_array_mut().unwrap().remove(2);
+    assert!(
+        codex_hooks::summary(&data, cli).unwrap()["summary"]
+            .as_str()
+            .unwrap()
+            .contains("SessionStart · trusted (plugin)")
+    );
+    assert!(codex_hooks::summary(&json!({}), cli).is_none());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires Codex CLI with a test hook in a temporary home"]
+fn codex_hook_status_from_local_cli() {
+    let cli = PathBuf::from(std::env::var_os("JARVIS_DESKTOP_TEST_CLI").unwrap());
+    let review = codex_hooks::check(&cli).expect("read hooks/list");
+    assert_eq!(review["session"], "untrusted");
+    let summary = review["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("SessionStart · review required"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("PermissionRequest · not found"),
+        "{summary}"
+    );
+}
+
+#[test]
+fn event_voice_save_keeps_other_profiles_and_rejects_concurrent_replacement() {
+    let base = json!({"agent":"codex","pinned":true,"language":"English","voice":{"tts":"system","system_voice":"Ava"}});
+    let before = json!({"speech_profiles":[base],"line_language":"English","integration_codex_speak_mode":"final_only"});
+    let extra = json!({"agent":"codex","event":"questions","language":"Turkish","voice":{"tts":"system","system_voice":"Yelda"}});
+    let draft = json!({"speech_profiles":[base,extra]});
+    let req = json!({"before":before,"changes":draft});
+    let saved = patch(&changes(&req, &before).unwrap()).unwrap();
+    assert_eq!(saved, draft);
+    let mut reload = before.clone();
+    crate::desktop_settings::populate(&mut reload, &saved);
+    assert_eq!(crate::speech_profiles::selected(&reload, "codex"), &base);
+    assert_eq!(
+        crate::speech_profiles::event_profile(&reload, "codex", "questions"),
+        &extra
+    );
+    reload["speech_profiles"][1]["event"] = "permissions".into();
+    assert!(changes(&req, &reload).is_err());
 }

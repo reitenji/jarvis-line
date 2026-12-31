@@ -71,3 +71,51 @@ pub(super) fn save_taskbar(show: bool, _window: &Window, cx: &mut App) -> Result
     }
     Ok(())
 }
+
+/// Install once at window creation, behind the GPUI surface. Leave the
+/// standard blurred material in place when the OS has no glass class.
+pub(crate) fn glass_backdrop(window: &Window, quick: bool) {
+    use objc2::{
+        msg_send,
+        rc::Retained,
+        runtime::{AnyClass, AnyObject},
+    };
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Some(class) = AnyClass::get(c"NSGlassEffectView") else {
+        return;
+    };
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: GPUI calls the window constructor on the main thread. The
+    // borrowed AppKit view is valid for this call. Its superview retains
+    // the new sibling. No GPUI child is moved and no pointer escapes.
+    unsafe {
+        let surface = handle.ns_view.cast::<AnyObject>().as_ptr();
+        let parent: *mut AnyObject = msg_send![surface, superview];
+        if parent.is_null() {
+            return;
+        }
+        let mut frame: NSRect = msg_send![surface, frame];
+        // Cover the widest sidebar and the rounded seam, not the opaque page.
+        if !quick {
+            frame.size.width = 210.;
+        }
+        let glass: Retained<AnyObject> = msg_send![class, new];
+        // The rail already has a contrast scrim. Let the system refract the
+        // backdrop once, without a second regular glass tint over it.
+        let _: () = msg_send![&*glass, setStyle: 1_isize]; // NSGlassEffectViewStyleClear
+        let _: () = msg_send![&*glass, setFrame: frame];
+        let _: () = msg_send![&*glass, setCornerRadius: 18.0_f64];
+        const WIDTH: usize = 2;
+        const HEIGHT: usize = 16;
+        let mask = if quick { WIDTH | HEIGHT } else { HEIGHT };
+        let _: () = msg_send![&*glass, setAutoresizingMask: mask];
+        let _: () =
+            msg_send![parent, addSubview: &*glass, positioned: -1_isize, relativeTo: surface];
+    }
+    window.set_background_appearance(gpui::WindowBackgroundAppearance::Transparent);
+}

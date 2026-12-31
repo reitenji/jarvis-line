@@ -110,7 +110,7 @@ pub(super) fn run(args: &[OsString]) -> Result<()> {
         .as_str()
         .filter(|s| !s.is_empty())
         .unwrap_or("kokoro");
-    let queue = files::object(files::HOOKS, files::QUEUE)?.unwrap_or_default();
+    let queue = files::object(files::RUNTIME, files::QUEUE)?.unwrap_or_default();
     let jobs = queue["jobs"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let mut phases = BTreeMap::from([
         ("attention", 0),
@@ -129,9 +129,9 @@ pub(super) fn run(args: &[OsString]) -> Result<()> {
             .or_default() += 1;
     }
     let latest = "jarvis_line_latest_messages.json";
-    let sessions = match files::read(files::HOOKS, latest)? {
+    let sessions = match files::read(files::RUNTIME, latest)? {
         Some(f) if f.metadata()?.len() > 16 * 1024 * 1024 => Value::Null,
-        _ => json!(files::object(files::HOOKS, latest)?
+        _ => json!(files::object(files::RUNTIME, latest)?
             .as_ref()
             .and_then(|v| v["sessions"].as_object())
             .map_or(0, |s| s.len())),

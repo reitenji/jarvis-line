@@ -13,11 +13,15 @@ For Codex integration, the watcher reads session output under
 It does not need to send session transcripts to the Jarvis Line project or its
 maintainers.
 
+With **Automatic** [instruction mode](apps/desktop/README.md#instruction-mode), the SessionStart hook passes spoken-line rules, language, style and any extra directions to the selected assistant. These can enter its model requests and transcript. First setup proposes Automatic and direct hooks for Codex or Claude Code. Use **Review setup → Show instructions** before applying. Change these choices in **Advanced settings**. Manual and Off send no hook instructions.
+
+The development desktop checks standard account files for speech rules when loading voice profiles. It checks `~/.codex/AGENTS.override.md` or `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md` and `~/.gemini/GEMINI.md`. Only regular files of at most 1 MiB are eligible. The check reports recognized languages and warnings locally. It does not scan projects, rewrite instructions or send file contents to an assistant.
+
+In the development build, **Check approval** starts the installed Codex CLI on demand and requests the hook list for your home directory. It does not change trust decisions. The optional Codex Stop adapter accepts a final message on standard input. Only a marked summary is eligible for playback.
+
 When optional attention alerts are enabled, the Codex `PermissionRequest` hook
 reads the bounded tool name and input needed for local intent classification.
-The session watcher recognizes exact structured `request_user_input` calls and
-uses only the first question's bounded header and question. Raw tool arguments,
-question options, user answers, and call IDs are not retained.
+The session watcher recognizes structured `request_user_input` and `request_user_input_async` calls. Only the first bounded question and header, or the first asynchronous title, are used for speech. The watcher matches reply identifiers to cancel pending audio. It does not read question options or answers aloud.
 
 When you enable Claude Code, Jarvis can read local session records under `~/.claude/projects` and process `SessionStart`, `Stop` and `PermissionRequest` events through its hooks. Permission alerts describe the kind of action and omit raw commands, paths and URLs. The watcher can detect `AskUserQuestion` requests. The [Claude Code guide](docs/CLAUDE-CODE.md) explains the hook settings and backup.
 
@@ -27,6 +31,22 @@ Each assistant has its own speech and subagent controls. Delegated sessions are 
 
 Scripts can also submit a short event with `jarvis-line emit`. Each script controls which text it passes to the speech runtime.
 
+### Optional audio ducking on macOS
+
+**Settings → Sound → Audio ducking** is off by default.
+After confirmation, this Mac remembers your choice across restarts and updates.
+The choice is separate from macOS permission and is not exported with profiles.
+Only after you confirm, Jarvis Line uses a private Core Audio tap to process
+other applications on the default stereo output, including calls and notifications.
+It processes audio in memory even between messages while enabled. It does not
+record audio to disk, transmit it, use microphone input, or change system volume.
+
+Closing Settings leaves the manager running. Switch ducking off or quit the
+manager to end processing. Switching off also prevents automatic startup. To revoke permission separately, open System Settings
+→ Privacy & Security → Screen & System Audio Recording. macOS can remember your
+choice. The switch stays on during silence. Other apps are only attenuated
+after the mixer receives an audio signal. An unsupported output pauses processing without clearing your choice.
+
 ## What Jarvis Line Stores Locally
 
 Jarvis Line keeps runtime data on your machine:
@@ -34,6 +54,7 @@ Jarvis Line keeps runtime data on your machine:
 | Location | Contents |
 |---|---|
 | `~/Library/Application Support/Jarvis Line/config.json` (macOS) | Per-user settings shared by the app and CLI |
+| `~/Library/Application Support/Jarvis Line Import` (macOS development CLI) | An [explicitly staged, inactive copy](docs/COMMANDS.md#preview-an-isolated-settings-import-on-mac) of selected preferences and a receipt for the newly created file. A preview writes nothing. Interrupted staging can leave a private temporary directory beside the destination. |
 | `~/Library/Application Support/Jarvis Line/Voices` (macOS app) | Optional downloaded voice models |
 | `~/.codex/hooks/jarvis_line_config.json` | Windows settings and legacy settings on macOS or Linux |
 | `$XDG_CONFIG_HOME/jarvis-line/config.json` (Linux) | Native settings; defaults to `~/.config/jarvis-line/config.json` |
@@ -43,7 +64,7 @@ Jarvis Line keeps runtime data on your machine:
 | `~/.gemini/config/hooks.json.jarvis-line.bak` | Backup of existing hooks on the first installation that changes the file |
 | `~/.codex/hooks/jarvis_line_audio_queue.json` | Pending short lines and up to 4,096 timestamped hashes of session/message ID pairs for restart deduplication. Hashes contain no speech text, are used for 90 seconds and are pruned on the next nonempty claim. |
 | `~/.codex/hooks/jarvis_line_latest_messages.json` | Latest-message cache used to avoid rescanning long sessions |
-| `~/.codex/hooks/.jarvis_line_state.json` | Runtime process state |
+| `~/.codex/hooks/.jarvis_line_state.json` | Process state, transcript file positions and short hashes used to avoid repeating Codex completions after a restart. The positions and hashes contain no message text. |
 | `~/.codex/hooks/jarvis_line_trace.jsonl` | Bounded lifecycle events and timing metadata |
 | `~/.codex/hooks/*.log` | Watcher and audio-worker diagnostics |
 | `~/.jarvis-line/tts` | Legacy model files and temporary audio |
@@ -68,13 +89,17 @@ shutdown can leave temporary files behind under `~/.jarvis-line/tts/generated`.
 
 Project rules store your selected folder paths in local settings. Queued rules use a folder fingerprint. The optional repeat filter remembers digests of completed lines. Delivery diagnostics use fixed labels for the assistant, speech mode, rule and outcome. A short-lived `.jarvis-speaking` marker in the hooks folder drives the waveform.
 
-On macOS and Linux, adding `{project}` to the [message template](docs/CONFIGURATION.md#message-template) includes the working folder's name in the spoken text, even for folders without project rules. The pending audio queue stores that text on disk. A custom TTS command receives the same text and may send it to its provider. The default `{line}` template adds no folder name.
+SessionStart records the latest event time and whether it sent new instructions. The app tracks the last successful playback time by assistant. To avoid repeating an unchanged profile on resume it keeps up to 512 session and profile fingerprints, pruned after 30 days. The fingerprints do not include readable prompt text or session identifiers.
+
+Speaker announcements are off by default. When enabled, the app retains a bounded list of 128 session fingerprints with local number assignments, known roles and last-used times. A matching session keeps its number even after the audio worker restarts.
+
+Enabling **Announce project** or adding `{project}` to the [message template](docs/CONFIGURATION.md#message-template) includes the working folder's name in the spoken text, even for folders without project rules. The pending audio queue stores that text on disk. Project announcements use a fingerprint of the last working folder name to detect changes after playback. A custom TTS command receives the same text and may send it to its provider. The default `{line}` template and default announcement settings add no folder name.
 
 Full-screen detection compares window bounds with display bounds. It takes no screenshots and saves no titles. The desktop registers a single stop shortcut. Device names and identifiers come from the local operating system. A chosen output identifier and custom Piper paths stay in the local profile.
 
 When macOS system speech needs a specific device or a volume adjustment, Jarvis can render a temporary WAV in a private directory before playback. Normal cleanup removes it. A crash may leave audio files behind.
 
-Exported settings include speech choices and schedules. The export excludes commands, device identifiers, project folders, model paths, hook registrations, transcripts and timers. Import validates allowed fields before showing a draft.
+Exported settings include speech choices and schedules. The export excludes commands, device identifiers, project folders, model paths, speech profiles, instruction modes, hook registrations, transcripts and timers. Import validates allowed fields before showing a draft.
 
 ## Network Activity
 

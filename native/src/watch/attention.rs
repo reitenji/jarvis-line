@@ -124,8 +124,8 @@ const ACTIONS: &[(&str, [&str; 6])] = &[
         ],
     ),
 ];
-fn lang(cfg: &Value) -> usize {
-    let name = cfg["line_language"].as_str().unwrap_or("").trim();
+fn lang(cfg: &Value, agent: &str, event: &str) -> usize {
+    let name = jarvis_line_native::speech_profiles::event_language(cfg, agent, event).trim();
     [
         "English", "Turkish", "French", "Italian", "Japanese", "Chinese",
     ]
@@ -157,26 +157,22 @@ fn safe_part(s: Option<&str>) -> String {
         return String::new();
     }
     text.trim_matches(|c: char| c.is_whitespace() || "-:;,.".contains(c))
-        .chars()
-        .take(160)
-        .collect()
+        .to_owned()
 }
-pub(super) fn input(cfg: &Value, q: &Value) -> String {
-    let l = lang(cfg);
-    let h = safe_part(q["header"].as_str());
+pub(super) fn input(cfg: &Value, agent: &str, q: &Value) -> String {
+    let l = lang(cfg, agent, "questions");
+    // Bound the input itself, before adding the localized prompt.
     let question = safe_part(q["question"].as_str());
-    let mut q = if h.eq_ignore_ascii_case(&question) {
-        h
+    let mut q = if !question.is_empty() && question.chars().count() <= 4096 {
+        question
     } else {
-        [h, question]
-            .into_iter()
-            .filter(|v| !v.is_empty())
-            .collect::<Vec<_>>()
-            .join(". ")
-    }
-    .chars()
-    .take(160)
-    .collect::<String>();
+        let header = safe_part(q["header"].as_str());
+        if header.chars().count() <= 160 {
+            header
+        } else {
+            String::new()
+        }
+    };
     if q.is_empty() {
         return [
             "Your input is needed to continue.",
@@ -203,8 +199,8 @@ pub(super) fn input(cfg: &Value, q: &Value) -> String {
         ][l]
     )
 }
-pub(super) fn permission(cfg: &Value, p: &Value) -> String {
-    let l = lang(cfg);
+pub(super) fn permission(cfg: &Value, agent: &str, p: &Value) -> String {
+    let l = lang(cfg, agent, "permissions");
     let tool = p["tool_name"]
         .as_str()
         .unwrap_or("")
@@ -251,19 +247,18 @@ pub(super) fn permission(cfg: &Value, p: &Value) -> String {
                 ("curl" | "wget" | "http" | "https", _)
                     if words.iter().skip(1).any(|s| !s.starts_with('-')) =>
                 {
+                    // An option value can look like a URL. Only name a destination
+                    // for the unambiguous single-URL form.
                     host = words
-                        .iter()
-                        .filter_map(|s| s.split_once("://"))
-                        .filter_map(|(_, s)| {
-                            s.split(['/', '?', '#'])
-                                .next()?
-                                .rsplit('@')
-                                .next()?
-                                .split(':')
-                                .next()
+                        .get(1)
+                        .filter(|_| words.len() == 2)
+                        .and_then(|s| {
+                            s.strip_prefix("https://")
+                                .or_else(|| s.strip_prefix("http://"))
                         })
+                        .and_then(|s| s.split(['/', '?', '#']).next()?.split(':').next())
                         .map(|s| s.trim_end_matches('.').to_ascii_lowercase())
-                        .find(|s| {
+                        .filter(|s| {
                             !s.is_empty()
                                 && s.len() <= 253
                                 && s.bytes()
@@ -335,4 +330,49 @@ pub(super) fn permission(cfg: &Value, p: &Value) -> String {
         _ if kind == "tool" => format!("Permission is required for {a}."),
         _ => format!("Permission is needed to {a}."),
     }
+}
+
+#[test]
+fn permission_never_announces_payload_as_a_destination() {
+    let say = |command: &str| {
+        permission(
+            &serde_json::json!({}),
+            "codex",
+            &serde_json::json!({"tool_name":"exec_command","tool_input":{"command":command}}),
+        )
+    };
+    assert!(say("curl https://example.invalid/items?name=private").contains("example.invalid"));
+    for command in [
+        "curl https://example.invalid;contact=demo@canary.invalid",
+        "curl --data note=demo://canary https://example.invalid",
+        "curl -d https://canary.invalid https://example.invalid",
+        "wget --header=Note:https://canary.invalid https://example.invalid",
+        "curl https://example.invalid/path?name=canary",
+    ] {
+        assert!(!say(command).contains("canary"));
+    }
+}
+
+#[test]
+fn event_voice_localizes_requests_without_translating_or_exposing_the_question() {
+    use serde_json::json;
+    let mut cfg = json!({"line_language":"English","speech_profiles":[
+        {"agent":"codex","event":"questions","language":"Turkish","voice":{"tts":"system","system_voice":"Yelda"}}
+    ]});
+    let q = json!({"question":"Devam edelim mi?","header":"secret"});
+    assert_eq!(
+        input(&cfg, "codex", &q),
+        "Yanıtınız gerekiyor: Devam edelim mi?"
+    );
+    let q = json!({"question":"secret", "header":"Plan"});
+    assert_eq!(input(&cfg, "codex", &q), "Yanıtınız gerekiyor: Plan.");
+    assert_eq!(
+        input(&cfg, "codex", &json!({"question":"x".repeat(4097)})),
+        "Devam etmek için yanıtınız gerekiyor."
+    );
+    assert!(input(&cfg, "claude", &q).starts_with("Your input"));
+    assert!(permission(&cfg, "codex", &json!({})).starts_with("Permission"));
+    cfg["speech_profiles"][0]["event"] = "permissions".into();
+    assert!(permission(&cfg, "codex", &json!({})).ends_with("izin gerekiyor."));
+    assert!(input(&cfg, "codex", &q).starts_with("Your input"));
 }
